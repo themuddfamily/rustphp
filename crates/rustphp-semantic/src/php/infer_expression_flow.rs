@@ -1,6 +1,13 @@
 //! Expression-local normal/abrupt paths. Values describe continuing paths only;
 //! abrupt environments feed the existing statement try/catch/finally worklist.
 use super::*;
+/// Truthy/falsey environments a lazy boolean operator produced while it was
+/// evaluated, tagged with that evaluation's serial.
+pub(super) struct LazyPaths {
+    pub(super) serial: u64,
+    pub(super) truthy: Option<Env>,
+    pub(super) falsey: Option<Env>,
+}
 #[derive(Clone)]
 pub(super) struct ChainState {
     pub active: Option<(PhpType, Env)>,
@@ -259,6 +266,7 @@ impl Analyzer<'_> {
         env: &mut Env,
     ) -> PhpType {
         self.operation_envs.insert(key(node), None);
+        let serial = self.expression_serial;
         let unset_local = unset_local(left, env);
         let lhs = self.expr(left, env);
         let lhs = if operator == T::Coalesce && unset_local {
@@ -287,7 +295,14 @@ impl Analyzer<'_> {
             )
         };
         let (yes, no) = self.narrow(left, env.clone());
+        let mut truthy = Vec::new();
+        let mut falsey = Vec::new();
         if skip {
+            if and {
+                falsey.push(Some(no.clone()));
+            } else if !coalesce {
+                truthy.push(Some(yes.clone()));
+            }
             exits.push(Some(if coalesce {
                 let mut normal = env.clone();
                 if let Some(place) = place_key(left).filter(|place| normal.contains_key(place)) {
@@ -323,6 +338,15 @@ impl Analyzer<'_> {
             }
             let rhs = self.expr(right, &mut branch);
             if rhs != PhpType::Never {
+                if !coalesce {
+                    let (yes, no) = self.evaluated_paths(right, &branch, serial);
+                    if rhs.truthy() != PhpType::Never {
+                        truthy.push(Some(yes));
+                    }
+                    if rhs.falsey() != PhpType::Never {
+                        falsey.push(Some(no));
+                    }
+                }
                 exits.push(Some(branch));
                 types.push(if coalesce {
                     rhs
@@ -335,70 +359,77 @@ impl Analyzer<'_> {
                 });
             }
         }
+        if !coalesce {
+            self.lazy_paths.insert(
+                key(node),
+                LazyPaths {
+                    serial,
+                    truthy: merge(truthy),
+                    falsey: merge(falsey),
+                },
+            );
+        }
         if let Some(normal) = merge(exits) {
             *env = normal;
         }
         PhpType::union(types)
     }
-    fn match_predicate_call_is_pure(&self, call: &PhpSyntaxNode) -> bool {
-        let Some(name) = call_name(call) else {
-            return false;
-        };
-        let candidates = self
-            .names
-            .resolve_function_or_constant(&name, NameRole::Function);
-        let selected = self.db.first_function(&candidates);
-        if selected
-            .as_ref()
-            .is_some_and(|function| !symbols::runtime(&function.location.path))
-        {
-            return false;
+    /// Truthy/falsey environments of a condition that has already been
+    /// evaluated (its writes and lazy effects are in `env`), reusing the paths
+    /// recorded by lazy operators and the operand types evaluated after
+    /// `since` instead of evaluating any operand a second time.
+    pub(super) fn evaluated_paths(
+        &mut self,
+        condition: &PhpSyntaxNode,
+        env: &Env,
+        since: u64,
+    ) -> (Env, Env) {
+        let parts = exprs(condition);
+        match kind(condition) {
+            Some(N::ParenExpr) => {
+                if let Some(inner) = parts.first() {
+                    return self.evaluated_paths(inner, env, since);
+                }
+            }
+            Some(N::PrefixExpr)
+                if first_token(condition).is_some_and(|token| token.kind() == T::Bang) =>
+            {
+                if let Some(inner) = parts.first() {
+                    let (yes, no) = self.evaluated_paths(inner, env, since);
+                    return (no, yes);
+                }
+            }
+            Some(N::BinaryExpr)
+                if matches!(
+                    first_token(condition).and_then(|token| token.kind().token()),
+                    Some(T::BooleanAnd | T::LogicalAnd | T::BooleanOr | T::LogicalOr)
+                ) =>
+            {
+                let key = key(condition);
+                if let Some(paths) = self.lazy_paths.get(&key) {
+                    // Only paths recorded by this very evaluation apply.
+                    if paths.serial > since
+                        && self
+                            .evaluated
+                            .get(&key)
+                            .is_some_and(|(serial, _)| *serial == paths.serial)
+                    {
+                        return (
+                            paths.truthy.clone().unwrap_or_else(|| env.clone()),
+                            paths.falsey.clone().unwrap_or_else(|| env.clone()),
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
-        let Some(name) = selected
-            .as_ref()
-            .map(|function| function.fqn.as_str())
-            .or_else(|| candidates.last().map(String::as_str))
-        else {
-            return false;
-        };
-        matches!(
-            name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
-            "is_int"
-                | "is_integer"
-                | "is_long"
-                | "is_string"
-                | "is_float"
-                | "is_double"
-                | "is_real"
-                | "is_bool"
-                | "is_null"
-                | "is_array"
-                | "is_object"
-                | "is_numeric"
-                | "is_callable"
-                | "is_iterable"
-                | "is_resource"
-                | "array_is_list"
-                | "count"
-                | "sizeof"
-        )
-    }
-    fn match_predicate_paths(&mut self, condition: &PhpSyntaxNode, env: &Env) -> (Env, Env) {
         // The predicate has already executed. Reapplying a pre-write test after
         // a nested assignment/increment could invent stale facts. Keep its
         // actual effects while withholding only that additional narrowing.
+        // Calls never write locals here (narrowing reads their contracts and
+        // operands without evaluating them again), so they keep narrowing.
         if condition.descendants().any(|node| {
-            matches!(
-                kind(&node),
-                Some(
-                    N::AssignExpr
-                        | N::PostfixExpr
-                        | N::MethodCall
-                        | N::NullsafeMethodCall
-                        | N::StaticCall
-                        | N::NewExpr
-                )
-            ) || kind(&node) == Some(N::FuncCall) && !self.match_predicate_call_is_pure(&node)
+            matches!(kind(&node), Some(N::AssignExpr | N::PostfixExpr))
                 || kind(&node) == Some(N::PrefixExpr)
                     && ast::significant_tokens(&node)
                         .any(|token| matches!(token.kind().token(), Some(T::Inc | T::Dec)))
@@ -411,7 +442,10 @@ impl Analyzer<'_> {
             .descendants()
             .filter_map(|node| {
                 let key = key(&node);
-                self.evaluated.get(&key).map(|(_, ty)| (key, ty.clone()))
+                self.evaluated
+                    .get(&key)
+                    .filter(|(serial, _)| *serial > since)
+                    .map(|(_, ty)| (key, ty.clone()))
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -459,6 +493,7 @@ impl Analyzer<'_> {
                 let Some((subject_type, mut pending)) = remaining.take() else {
                     break;
                 };
+                let since = self.expression_serial;
                 let compared = self.expr(condition.syntax(), &mut pending);
                 if compared == PhpType::Never {
                     continue;
@@ -466,13 +501,17 @@ impl Analyzer<'_> {
                 // `match (true) { cond => … }`: a boolean arm matches exactly
                 // when its condition is truthy, so the condition narrows the
                 // arm like an `if` and its negation narrows the later arms.
-                if subject_type == PhpType::True
+                // Non-boolean arms fall through to strict comparison below:
+                // `1` or `'yes'` never match `true`. The predicate has already
+                // run, so its narrowing reuses the evaluated operands and is
+                // withheld when re-reading them could invent stale facts.
+                if match_true
                     && compared
                         .members()
                         .iter()
                         .all(|m| matches!(m, PhpType::Bool | PhpType::True | PhpType::False))
                 {
-                    let (yes, no) = self.narrow(condition.syntax(), pending.clone());
+                    let (yes, no) = self.evaluated_paths(condition.syntax(), &pending, since);
                     if compared.truthy() != PhpType::Never {
                         let mut branch = yes;
                         let result = self.expr(body.syntax(), &mut branch);
@@ -498,22 +537,10 @@ impl Analyzer<'_> {
                         }
                     }
                 }
-                // Strict match(true) accepts only boolean true, not arbitrary
-                // truthy values. Boolean predicates can additionally refine
-                // their operands on both the chosen and remaining paths.
-                let predicate = match_true
-                    && compared
-                        .members()
-                        .iter()
-                        .all(|ty| matches!(ty, PhpType::Bool | PhpType::True | PhpType::False));
-                let narrowed =
-                    predicate.then(|| self.match_predicate_paths(condition.syntax(), &pending));
                 let yes = PhpType::union(matched);
                 let no = PhpType::union(unmatched);
                 if yes != PhpType::Never {
-                    let mut branch = narrowed
-                        .as_ref()
-                        .map_or_else(|| pending.clone(), |(yes, _)| yes.clone());
+                    let mut branch = pending.clone();
                     if let Some(place) = place_key(&subject) {
                         branch.refine(place, yes);
                     }
@@ -524,9 +551,6 @@ impl Analyzer<'_> {
                     }
                 }
                 if no != PhpType::Never {
-                    if let Some((_, no)) = narrowed {
-                        pending = no;
-                    }
                     if let Some(place) = place_key(&subject) {
                         pending.refine(place, no.clone());
                     }
@@ -561,7 +585,7 @@ impl Analyzer<'_> {
         PhpType::union(types)
     }
 }
-fn strict_equal(left: &PhpType, right: &PhpType) -> Option<bool> {
+pub(super) fn strict_equal(left: &PhpType, right: &PhpType) -> Option<bool> {
     if let Some(result) = enums::enum_compare(left, right, T::IsIdentical) {
         return match result {
             PhpType::True => Some(true),

@@ -133,6 +133,9 @@ pub struct Analyzer<'a> {
     cached_expressions: FxHashMap<(TextRange, u16), PhpType>,
     chain_states: FxHashMap<(TextRange, u16), expression_flow::ChainState>,
     operation_envs: FxHashMap<(TextRange, u16), Option<Env>>,
+    /// Truthy/falsey environments recorded while a lazy boolean operator
+    /// evaluated, keyed by its node and tagged with the evaluation serial.
+    lazy_paths: FxHashMap<(TextRange, u16), expression_flow::LazyPaths>,
     flow_steps: usize,
     unwind_depth: usize,
     flow_scopes: FxHashMap<TextRange, usize>,
@@ -227,6 +230,7 @@ impl<'a> Analyzer<'a> {
             cached_expressions: FxHashMap::default(),
             chain_states: FxHashMap::default(),
             operation_envs: FxHashMap::default(),
+            lazy_paths: FxHashMap::default(),
             flow_steps: 0,
             unwind_depth: 0,
             flow_scopes: FxHashMap::default(),
@@ -2056,6 +2060,17 @@ impl<'a> Analyzer<'a> {
             }
             if let Some(result) = scalar_inference::integer_arithmetic(&lhs, &rhs, operator) {
                 return result;
+            }
+            // Two literal operands decide `===`/`!==` statically.
+            if let Some(equal) = matches!(operator, T::IsIdentical | T::IsNotIdentical)
+                .then(|| expression_flow::strict_equal(&lhs, &rhs))
+                .flatten()
+            {
+                return if equal == (operator == T::IsIdentical) {
+                    PhpType::True
+                } else {
+                    PhpType::False
+                };
             }
         }
         match op {
