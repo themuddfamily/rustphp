@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub const XDEBUG_PORT: u16 = 9003;
 /// IDE key sent with `XDEBUG_SESSION` / `xdebug.idekey`.
 pub const DEFAULT_IDE_KEY: &str = "RUSTPHP";
+/// Default port of a DBGp proxy (`dbgpProxy -i 0.0.0.0:9001`).
+pub const DBGP_PROXY_PORT: u16 = 9001;
 
 /// One `-d name=value` interpreter directive.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +51,15 @@ pub struct PhpOptions {
     pub method: String,
     pub query: String,
     pub body: String,
-    /// PHP Remote Debug: proxy host:port used for explicit IDE registration.
+    /// PHP Remote Debug: legacy proxy `host:port`; superseded by
+    /// `proxy_host` / `proxy_port` and read only when those are blank.
     pub proxy_address: String,
+    /// PHP Remote Debug: DBGp proxy host (blank: no proxy registration).
+    pub proxy_host: String,
+    /// PHP Remote Debug: DBGp proxy port (0: [`DBGP_PROXY_PORT`]).
+    pub proxy_port: u16,
+    /// PHP Remote Debug: IDE key registered with the proxy (blank: `ide_key`).
+    pub proxy_ide_key: String,
     /// PHP Remote Debug: accept only connections carrying `ide_key`.
     pub filter_by_ide_key: bool,
     /// PHPUnit / Pest: `--configuration` (blank: the Test Frameworks default / auto).
@@ -89,6 +98,9 @@ impl Default for PhpOptions {
             query: String::new(),
             body: String::new(),
             proxy_address: String::new(),
+            proxy_host: String::new(),
+            proxy_port: 0,
+            proxy_ide_key: String::new(),
             filter_by_ide_key: true,
             test_configuration: String::new(),
             test_bootstrap: String::new(),
@@ -212,6 +224,67 @@ impl PhpOptions {
         Ok(())
     }
 
+    /// The DBGp proxy (`host:port`) a Remote Debug configuration registers
+    /// with: `proxy_host` / `proxy_port`, else the legacy `proxy_address`,
+    /// else none.
+    pub fn proxy_endpoint(&self) -> Option<String> {
+        let host = self.proxy_host.trim();
+        if !host.is_empty() {
+            let port = if self.proxy_port == 0 {
+                DBGP_PROXY_PORT
+            } else {
+                self.proxy_port
+            };
+            return Some(format!("{host}:{port}"));
+        }
+        let legacy = self.proxy_address.trim();
+        if legacy.is_empty() {
+            return None;
+        }
+        match legacy.rsplit_once(':') {
+            Some((host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => {
+                Some(legacy.to_string())
+            }
+            Some(_) => None,
+            None => Some(format!("{legacy}:{DBGP_PROXY_PORT}")),
+        }
+    }
+
+    /// The IDE key registered with the DBGp proxy: `proxy_ide_key`, else the
+    /// configuration's own `ide_key`.
+    pub fn proxy_registration_key(&self) -> &str {
+        let key = self.proxy_ide_key.trim();
+        if key.is_empty() {
+            self.ide_key.trim()
+        } else {
+            key
+        }
+    }
+
+    /// Problems of the PHP Remote Debug fields (IDE key filter and DBGp proxy).
+    pub fn validate_remote_debug(&self) -> Result<(), String> {
+        if self.filter_by_ide_key && self.ide_key.trim().is_empty() {
+            return Err("Specify the IDE key to filter debug connections by".into());
+        }
+        if self.ide_key.contains(char::is_whitespace) {
+            return Err("The Xdebug IDE key cannot contain spaces".into());
+        }
+        let host = self.proxy_host.trim();
+        if host.contains(char::is_whitespace) || host.contains('/') {
+            return Err("Specify the DBGp proxy host name or address".into());
+        }
+        if host.is_empty() && self.proxy_port != 0 {
+            return Err("Specify the DBGp proxy host for its port".into());
+        }
+        if self.proxy_ide_key.contains(char::is_whitespace) {
+            return Err("The DBGp proxy IDE key cannot contain spaces".into());
+        }
+        if self.proxy_endpoint().is_some() && self.proxy_registration_key().is_empty() {
+            return Err("Specify the IDE key to register with the DBGp proxy".into());
+        }
+        Ok(())
+    }
+
     /// `server_url` without a trailing slash (`http://localhost:8000`).
     pub fn base_url(&self) -> String {
         let base = self.server_url.trim();
@@ -271,6 +344,7 @@ mod tests {
     fn remote_proxy_address_roundtrips_without_breaking_old_php_configs() {
         let old: PhpOptions = serde_json::from_str("{}").unwrap();
         assert!(old.proxy_address.is_empty());
+        assert_eq!(old.proxy_endpoint(), None);
         let configured = PhpOptions {
             proxy_address: "debug-proxy:9001".into(),
             ide_key: "TEAM".into(),
@@ -279,6 +353,83 @@ mod tests {
         let restored: PhpOptions =
             serde_json::from_str(&serde_json::to_string(&configured).unwrap()).unwrap();
         assert_eq!(restored, configured);
+        // The legacy host:port still registers until the new fields are set.
+        assert_eq!(
+            restored.proxy_endpoint().as_deref(),
+            Some("debug-proxy:9001")
+        );
+        assert_eq!(restored.proxy_registration_key(), "TEAM");
+    }
+
+    #[test]
+    fn remote_debug_proxy_fields_persist_and_resolve_defaults() {
+        let configured = PhpOptions {
+            proxy_host: "proxy.internal".into(),
+            proxy_port: 9010,
+            proxy_ide_key: "team-ada".into(),
+            ide_key: "ADA".into(),
+            filter_by_ide_key: false,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&configured).unwrap();
+        let restored: PhpOptions = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, configured);
+        assert_eq!(
+            restored.proxy_endpoint().as_deref(),
+            Some("proxy.internal:9010")
+        );
+        assert_eq!(restored.proxy_registration_key(), "team-ada");
+        // Explicit fields win over a stale legacy address; port 0 is the default.
+        let defaults = PhpOptions {
+            proxy_host: " proxy ".into(),
+            proxy_address: "old:9999".into(),
+            ..Default::default()
+        };
+        assert_eq!(defaults.proxy_endpoint().as_deref(), Some("proxy:9001"));
+        assert_eq!(defaults.proxy_registration_key(), DEFAULT_IDE_KEY);
+        let bare_legacy = PhpOptions {
+            proxy_address: "legacy-host".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            bare_legacy.proxy_endpoint().as_deref(),
+            Some("legacy-host:9001")
+        );
+        let bad_legacy = PhpOptions {
+            proxy_address: "host:notaport".into(),
+            ..Default::default()
+        };
+        assert_eq!(bad_legacy.proxy_endpoint(), None);
+        // Older JSON without the new fields deserializes to the defaults.
+        let old: PhpOptions = serde_json::from_str(r#"{"proxy_address":"p:1"}"#).unwrap();
+        assert!(old.proxy_host.is_empty() && old.proxy_port == 0);
+        assert!(old.proxy_ide_key.is_empty());
+    }
+
+    #[test]
+    fn remote_debug_validation_covers_filter_and_proxy_fields() {
+        let mut options = PhpOptions::default();
+        assert!(options.validate_remote_debug().is_ok());
+        options.ide_key.clear();
+        assert!(options.validate_remote_debug().is_err());
+        options.filter_by_ide_key = false;
+        assert!(options.validate_remote_debug().is_ok());
+        options.proxy_host = "proxy".into();
+        // No IDE key at all: nothing could be registered.
+        assert!(options.validate_remote_debug().is_err());
+        options.proxy_ide_key = "team".into();
+        assert!(options.validate_remote_debug().is_ok());
+        options.proxy_ide_key = "team key".into();
+        assert!(options.validate_remote_debug().is_err());
+        options.proxy_ide_key = "team".into();
+        options.proxy_host = "bad host".into();
+        assert!(options.validate_remote_debug().is_err());
+        options.proxy_host.clear();
+        options.proxy_port = 9001;
+        assert!(options.validate_remote_debug().is_err());
+        options.proxy_port = 0;
+        options.ide_key = "A B".into();
+        assert!(options.validate_remote_debug().is_err());
     }
 
     #[test]
