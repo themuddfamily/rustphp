@@ -197,6 +197,7 @@ impl Cx<'_> {
         let level = self.options.level();
         let func = FunctionLike::cast(decl.clone());
         let mut names = NameContext::at(&root, decl.text_range().start());
+        let mut class_templates = Vec::new();
         for owner in decl.ancestors().skip(1).filter(|node| {
             matches!(
                 kind(node),
@@ -204,16 +205,27 @@ impl Cx<'_> {
             )
         }) {
             if let Some(doc) = doc_comment(&owner) {
-                names
-                    .templates
-                    .extend(rustphp_semantic::php::phpdoc::template_names(doc.text()));
+                class_templates.extend(rustphp_semantic::php::phpdoc::template_names(doc.text()));
             }
         }
-        if let Some(doc) = doc_comment(&decl) {
-            names
-                .templates
-                .extend(rustphp_semantic::php::phpdoc::template_names(doc.text()));
-        }
+        names.templates.extend(class_templates.iter().cloned());
+        let local_templates = doc_comment(&decl)
+            .map(|doc| rustphp_semantic::php::phpdoc::template_names(doc.text()))
+            .unwrap_or_default();
+        names.templates.extend(local_templates.iter().cloned());
+        // Class templates are receiver contracts (`Collection<TKey, TValue>`
+        // binds `TValue $element`); method-local templates shadow them and
+        // remain call-inferred.
+        let receiver_erasure: Vec<(String, PhpType)> = class_templates
+            .iter()
+            .filter(|name| !local_templates.contains(name))
+            .map(|name| (name.clone(), PhpType::Mixed))
+            .collect();
+        let receiver_contract = |refined: &PhpType| {
+            !receiver_erasure.is_empty()
+                && *refined != refined.erase_templates()
+                && refined.substitute(None, &receiver_erasure) == refined.erase_templates()
+        };
         let doc =
             doc_comment(&decl).map(|doc| rustphp_semantic::php::phpdoc::parse(doc.text(), &names));
         let mut params = Vec::new();
@@ -249,7 +261,7 @@ impl Cx<'_> {
                             self.db.evaluate_dependent_type(ty, &context)
                         })
                         .filter(|refined| {
-                            documented_contract(refined)
+                            (documented_contract(refined) || receiver_contract(refined))
                                 && ty.as_ref().is_none_or(|native| {
                                     self.db.template_default_compatible(refined, native)
                                 })

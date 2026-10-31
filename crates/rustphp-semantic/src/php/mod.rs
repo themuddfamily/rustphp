@@ -62,3 +62,6 @@ mod enum_types;
 
 /// Proven framework Related Symbol relationships.
 pub mod related;
+
+/// Proven native ArrayAccess method contracts, retaining receiver generics.
+pub mod generic_offsets;

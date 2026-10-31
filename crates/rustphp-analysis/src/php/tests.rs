@@ -1697,3 +1697,6 @@ fn redundant_casts_preserve_literal_kinds_and_collection_facts() {
         .collect();
     assert_eq!(replacements, ["42", "1.5", "'text'", "true", "[1]"]);
 }
+
+#[path = "generic_collection_contract_tests.rs"]
+mod generic_collection_contract_tests;
