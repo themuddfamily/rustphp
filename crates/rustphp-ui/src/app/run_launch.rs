@@ -1009,7 +1009,8 @@ impl IdeApp {
             return;
         }
         if language == Language::Http {
-            self.run_http_at(i, line);
+            // Debug / Profile send the request with the Xdebug trigger cookie.
+            self.run_http_at_with(i, line, mode);
             return;
         }
         if language == Language::Python

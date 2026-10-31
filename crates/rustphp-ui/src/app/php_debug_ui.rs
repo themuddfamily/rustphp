@@ -143,6 +143,11 @@ pub(super) struct PhpDebugState {
     sessions: Vec<(u64, bool)>,
     next_key: u64,
     auto_listener: bool,
+    /// Connections accepted so far (HTTP Client debug runs compare counts).
+    pub(super) accepted: u64,
+    /// HTTP Client requests sent with an Xdebug trigger cookie, until their
+    /// response arrives.
+    pub(super) http_runs: Vec<super::http_workspace::HttpXdebugRun>,
 }
 
 impl PhpDebugState {
@@ -219,6 +224,7 @@ impl IdeApp {
                 accepted.push(incoming.connection);
             }
         }
+        self.php_debug.accepted += accepted.len() as u64;
         for connection in accepted {
             self.route_php_connection(connection);
         }

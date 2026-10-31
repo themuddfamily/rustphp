@@ -5084,6 +5084,19 @@ impl IdeApp {
 
     /// Sends the HTTP request whose block contains `line` of tab `i`.
     fn run_http_at(&mut self, i: usize, line: usize) {
+        self.run_http_at_with(i, line, crate::run_context::RunMode::Run);
+    }
+
+    /// Sends the HTTP request whose block contains `line` of tab `i`: plain
+    /// (`Run`), with the PHP debugger (`Debug`: `XDEBUG_SESSION` cookie and
+    /// the IDE listener) or with the Xdebug profiler (`Profile`).
+    pub(crate) fn run_http_at_with(
+        &mut self,
+        i: usize,
+        line: usize,
+        mode: crate::run_context::RunMode,
+    ) {
+        use crate::run_context::RunMode;
         if self.project_safe_mode() {
             self.notify_safe_mode("HTTP requests and scripts");
             return;
@@ -5106,11 +5119,40 @@ impl IdeApp {
             .map(|p| p.root.clone())
             .unwrap_or_default();
         self.http_panel.set_file(&path, &text);
-        if self.http_panel.run_at_line(&text, line, &root).is_none() && self.http_panel.is_running()
-        {
-            self.bottom = Some(BottomTool::HttpClient);
-        } else {
-            self.set_status("No request at this line");
+        let profile = match mode {
+            RunMode::Run => {
+                if self.http_panel.run_at_line(&text, line, &root).is_none()
+                    && self.http_panel.is_running()
+                {
+                    self.bottom = Some(BottomTool::HttpClient);
+                } else {
+                    self.set_status("No request at this line");
+                }
+                return;
+            }
+            RunMode::Debug => false,
+            RunMode::Profile => true,
+            other => {
+                self.set_status(format!(
+                    "{} is not available for HTTP requests",
+                    other.label()
+                ));
+                return;
+            }
+        };
+        let request = rustphp_http::parse(&text).into_iter().find(|request| {
+            let start = request.line.saturating_sub(1);
+            let end = text[..usize::from(request.range.end()).min(text.len())]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count();
+            line >= start && line <= end
+        });
+        match request {
+            Some(request) => {
+                self.run_http_with_xdebug(request, profile);
+            }
+            None => self.set_status("No request at this line"),
         }
     }
 
@@ -8088,13 +8130,18 @@ impl IdeApp {
             ImportPhpDataSources => self.import_php_data_sources(),
             FrameworkConsole => self.open_framework_console(),
             DrupalImplementHook => self.open_drupal_implement_hook(),
-            RunHttpRequest => {
+            RunHttpRequest | RunHttpRequestWithDebugger | RunHttpRequestWithProfiler => {
                 if let Some(i) = self.active {
                     let line = self.tabs[i]
                         .state
                         .doc
                         .line_of(self.tabs[i].state.primary().head());
-                    self.run_http_at(i, line);
+                    let mode = match action {
+                        RunHttpRequestWithDebugger => crate::run_context::RunMode::Debug,
+                        RunHttpRequestWithProfiler => crate::run_context::RunMode::Profile,
+                        _ => crate::run_context::RunMode::Run,
+                    };
+                    self.run_http_at_with(i, line, mode);
                 }
             }
             RunWithConcurrencyDiagram => {
@@ -9305,7 +9352,7 @@ impl IdeApp {
                     ui.separator();
                     if ui.button(crate::i18n::tr_static("Import Ruff diagnostics")).clicked() { self.start_external_formatter("ruff", true); ui.close(); }
                 }); }
-                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::SymfonyConsole, Action::DoctrineMigrations, Action::PhingBuild, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
+                for a in [Action::ToggleTerminal, Action::OpenEditorTerminal, Action::SendSelectionToTerminal, Action::TogglePythonConsole, Action::ManagePythonPackages, Action::RunSetupPyTask, Action::BuildPythonDistribution, Action::ShowPythonDependencies, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunDatabaseSql, Action::DatabaseResolutionScope, Action::RunHttpRequest, Action::RunHttpRequestWithDebugger, Action::RunHttpRequestWithProfiler, Action::SymfonyConsole, Action::DoctrineMigrations, Action::PhingBuild, Action::FrameworkConsole, Action::DrupalImplementHook, Action::PhpConsole, Action::ExecuteInPhpConsole, Action::ImportPhpDataSources] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();

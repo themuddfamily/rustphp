@@ -441,6 +441,8 @@ actions! {
     ExecuteInPhpConsole => ("PHP.ExecuteSelectionInConsole", "Execute Selection in PHP Console", []),
     DatabaseResolutionScope => ("Database.ResolutionScope", "SQL Dialect and Resolution Scope…", []),
     RunHttpRequest => ("HttpClient.RunRequest", "Run HTTP Request at Caret", []),
+    RunHttpRequestWithDebugger => ("HttpClient.RunRequestWithPhpDebugger", "Run HTTP Request at Caret with PHP Debugger", []),
+    RunHttpRequestWithProfiler => ("HttpClient.RunRequestWithXdebugProfiler", "Run HTTP Request at Caret with Xdebug Profiler", []),
     SymfonyConsole => ("Symfony.RunCommand", "Run Symfony Command…", []),
     DoctrineMigrations => ("Doctrine.Migrations", "Doctrine Migrations", []),
     PhingBuild => ("Phing.Build", "Phing Build", []),
