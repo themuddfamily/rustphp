@@ -33,24 +33,101 @@ use crate::{Framework, TestEvent, TestRun, TestRunOptions};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CoverageDriver {
-    /// Xdebug 3 (`xdebug.mode=coverage`; loaded with `-dzend_extension=xdebug` when needed).
+    /// Pick a driver for the interpreter when the run starts: PCOV when it
+    /// is loaded, else Xdebug when it is loaded or its extension is
+    /// installed, else phpdbg (see [`CoverageDriver::resolve`]).
     #[default]
+    Auto,
+    /// Xdebug 3 (`xdebug.mode=coverage`; loaded with `-dzend_extension=xdebug` when needed).
     Xdebug,
-    /// PCOV (`-dextension=pcov -dpcov.enabled=1`).
+    /// PCOV (`-dpcov.enabled=1 -dpcov.directory=<root>`; loaded with `-dextension=pcov` when needed).
     Pcov,
-    /// phpdbg (`phpdbg -qrr`).
+    /// phpdbg (`phpdbg -qrr`; PHPUnit ≤ 9 / php-code-coverage ≤ 9 only).
     Phpdbg,
 }
 
 impl CoverageDriver {
-    pub const ALL: [Self; 3] = [Self::Xdebug, Self::Pcov, Self::Phpdbg];
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Xdebug, Self::Pcov, Self::Phpdbg];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Auto (PCOV, Xdebug, phpdbg)",
             Self::Xdebug => "Xdebug",
             Self::Pcov => "PCOV",
             Self::Phpdbg => "phpdbg",
         }
     }
+
+    /// The concrete driver of `Auto` for an interpreter: PCOV when loaded,
+    /// else Xdebug when loaded or installed (`xdebug.so` next to the other
+    /// extensions), else phpdbg. Other drivers resolve to themselves.
+    pub fn resolve(self, pcov_loaded: bool, xdebug_available: bool) -> Self {
+        match self {
+            Self::Auto if pcov_loaded => Self::Pcov,
+            Self::Auto if xdebug_available => Self::Xdebug,
+            Self::Auto => Self::Phpdbg,
+            other => other,
+        }
+    }
+
+    /// Resolves `Auto` by probing a local PHP (`php -m`, then whether
+    /// `-dzend_extension=xdebug` loads).
+    pub fn detect(self, php: &Path, prefix: &[String]) -> Self {
+        if self != Self::Auto {
+            return self;
+        }
+        let pcov = has_module(php, prefix, "pcov");
+        let xdebug = !pcov
+            && (has_module(php, prefix, "xdebug") || {
+                let mut with_xdebug = prefix.to_vec();
+                with_xdebug.push("-dzend_extension=xdebug".into());
+                has_module(php, &with_xdebug, "xdebug")
+            });
+        self.resolve(pcov, xdebug)
+    }
+}
+
+/// Why phpdbg cannot produce line coverage with the project's PHPUnit:
+/// php-code-coverage 10 (PHPUnit 10) removed the phpdbg driver, so PHPUnit
+/// reports "No code coverage driver available" and writes no Clover file.
+/// `None` when the installed version is unknown or still supports phpdbg.
+pub fn phpdbg_unsupported(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("vendor/composer/installed.json")).ok()?;
+    let installed: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let packages = installed
+        .get("packages")
+        .and_then(|p| p.as_array())
+        .or_else(|| installed.as_array())?;
+    let version_of = |name: &str| {
+        packages
+            .iter()
+            .find(|p| p["name"].as_str() == Some(name))
+            .and_then(|p| p["version"].as_str())
+            .map(|v| v.trim_start_matches('v').to_string())
+    };
+    let major = |version: &str| {
+        version
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let coverage = version_of("phpunit/php-code-coverage");
+    let phpunit = version_of("phpunit/phpunit");
+    let unsupported = coverage.as_deref().is_some_and(|v| major(v) >= 10)
+        || (coverage.is_none() && phpunit.as_deref().is_some_and(|v| major(v) >= 10));
+    unsupported.then(|| {
+        let versions = [
+            phpunit.map(|v| format!("PHPUnit {v}")),
+            coverage.map(|v| format!("php-code-coverage {v}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" / ");
+        format!(
+            "phpdbg is not supported by this PHPUnit/php-code-coverage version ({versions}: the phpdbg driver was removed in php-code-coverage 10); use PCOV or Xdebug as the coverage driver"
+        )
+    })
 }
 
 /// PHPUnit / Pest process options (from Settings › PHP › Test Frameworks and
@@ -283,7 +360,10 @@ fn has_module(php: &Path, prefix: &[String], module: &str) -> bool {
 pub type PhpCommand = (PathBuf, Vec<String>, Vec<(String, String)>);
 
 /// The PHP command line (`php [-d…] runner --teamcity …`) of a run, before
-/// wrapping for a remote interpreter. `php` is the local executable.
+/// wrapping for a remote interpreter. `php` is the local executable;
+/// `xdebug_loaded` / `pcov_loaded` say which coverage extensions it already
+/// has (see [`PhpTestOptions::coverage`], resolved from `Auto` by the caller).
+#[allow(clippy::too_many_arguments)]
 pub fn command_args(
     framework: Framework,
     php: &Path,
@@ -292,6 +372,7 @@ pub fn command_args(
     extra_args: &[String],
     options: &PhpTestOptions,
     xdebug_loaded: bool,
+    pcov_loaded: bool,
 ) -> anyhow::Result<PhpCommand> {
     profile::validate(framework, options, extra_args)?;
     let mut program = php.to_path_buf();
@@ -337,7 +418,11 @@ pub fn command_args(
             env.push(("XDEBUG_MODE".into(), "coverage".into()));
         }
         (Some(CoverageDriver::Pcov), _) => {
-            args.extend(["-dextension=pcov".into(), "-dpcov.enabled=1".into()]);
+            // Loading an extension twice is a PHP warning on every run.
+            if !pcov_loaded {
+                args.push("-dextension=pcov".into());
+            }
+            args.push("-dpcov.enabled=1".into());
             args.push(format!("-dpcov.directory={}", root.display()));
         }
         (Some(CoverageDriver::Phpdbg), _) => {
@@ -483,11 +568,27 @@ pub(crate) fn start(
         profile::validate(framework, &php_options, extra_args)?;
         std::fs::create_dir_all(directory)?;
     }
+    if php_options.coverage == Some(CoverageDriver::Auto) {
+        // A remote interpreter cannot be probed: Xdebug, like the debugger.
+        php_options.coverage = Some(if remote.is_some() {
+            CoverageDriver::Xdebug
+        } else {
+            CoverageDriver::Auto.detect(&local_php, &interpreter_options)
+        });
+    }
+    if php_options.coverage == Some(CoverageDriver::Phpdbg) && remote.is_none() {
+        if let Some(reason) = phpdbg_unsupported(root) {
+            anyhow::bail!(reason);
+        }
+    }
     let xdebug_loaded = (php_options.profile_dir.is_some()
         || php_options.coverage == Some(CoverageDriver::Xdebug)
         || php_options.debug.is_some())
         && remote.is_none()
         && has_module(&local_php, &interpreter_options, "xdebug");
+    let pcov_loaded = php_options.coverage == Some(CoverageDriver::Pcov)
+        && remote.is_none()
+        && has_module(&local_php, &interpreter_options, "pcov");
     let reporter_dir = tempfile::Builder::new()
         .prefix("rustphp-phptest-")
         .tempdir()
@@ -512,6 +613,7 @@ pub(crate) fn start(
             extra_args,
             &php_options,
             xdebug_loaded || remote.is_some(),
+            pcov_loaded,
         )?;
         (program, args, env, None)
     };

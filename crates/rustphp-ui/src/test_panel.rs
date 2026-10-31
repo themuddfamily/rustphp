@@ -213,6 +213,16 @@ impl TestPanel {
     }
 
     /// The settings of the last run (for debugging one of its tests).
+    /// Does a line of the run's output contain `needle`?
+    pub fn output_contains(&self, needle: &str) -> bool {
+        self.output.iter().any(|(line, _)| line.contains(needle))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_output(&mut self, line: &str, stderr: bool) {
+        self.output.push((line.to_string(), stderr));
+    }
+
     pub fn last_run(&self) -> Option<&LastRun> {
         self.last.as_ref()
     }
@@ -1595,6 +1605,127 @@ mod tests {
             out.extend(ids(&n.children));
         }
         out
+    }
+
+    /// Real PHPUnit through PCOV (installed and loaded for the system PHP):
+    /// Clover XML into gutter line coverage and class/method symbols; the
+    /// Auto driver picks PCOV without loading the extension twice.
+    #[test]
+    fn phpunit_pcov_clover_gutter_and_symbols() {
+        use rustphp_test::php::{CoverageDriver, PhpTestOptions};
+
+        let root = std::env::var_os("RUSTPHP_PHP_TEST_PROJECT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p3fx"));
+        if !root.join("vendor/bin/phpunit").is_file() {
+            eprintln!("SKIP PHPUnit PCOV fixture: installed vendor/bin/phpunit is unavailable");
+            return;
+        }
+        let Ok(php) = which::which("php") else {
+            eprintln!("SKIP PHPUnit PCOV fixture: PHP CLI is unavailable");
+            return;
+        };
+        let pcov_loaded = std::process::Command::new(&php)
+            .args(["-r", "echo extension_loaded('pcov') ? 'yes' : 'no';"])
+            .output()
+            .map(|o| o.stdout == b"yes")
+            .unwrap_or(false);
+        if !pcov_loaded {
+            eprintln!("SKIP PHPUnit PCOV fixture: the PCOV extension is not loaded");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let class = "tests/Unit/CalcTest.php::Tests\\Unit\\CalcTest";
+        for driver in [CoverageDriver::Pcov, CoverageDriver::Auto] {
+            let clover = dir.path().join(format!("{}-clover.xml", driver.label()));
+            let options = TestRunOptions {
+                php: Some(PhpTestOptions {
+                    coverage: Some(driver),
+                    coverage_file: Some(clover.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut panel = TestPanel::default();
+            panel
+                .start_with(
+                    Framework::PhpUnit,
+                    &php,
+                    &root,
+                    vec![format!("{class}::testAddPasses")],
+                    Vec::new(),
+                    options,
+                )
+                .unwrap();
+            wait(&mut panel);
+            assert!(
+                !panel.is_running(),
+                "PHPUnit did not finish: {:?}",
+                panel.output
+            );
+            assert_eq!(
+                panel
+                    .results
+                    .get(&format!("{class}::testAddPasses"))
+                    .map(|r| r.outcome),
+                Some(Outcome::Passed),
+                "{:?}",
+                panel.output
+            );
+            assert!(
+                panel.output_contains("-dpcov.enabled=1"),
+                "{:?}",
+                panel.output
+            );
+            assert!(
+                !panel.output_contains("-dextension=pcov"),
+                "PCOV is loaded already: {:?}",
+                panel.output
+            );
+            assert!(
+                !panel.output_contains("already loaded"),
+                "{:?}",
+                panel.output
+            );
+            let report = rustphp_run::coverage_clover::load_clover_xml(
+                &std::fs::read_to_string(&clover).expect("PHPUnit wrote Clover coverage"),
+                &root,
+            )
+            .unwrap();
+            let calc = root.join("src/Calc.php");
+            let file = report
+                .files
+                .iter()
+                .find(|f| f.path == calc)
+                .expect("src/Calc.php measured");
+            assert_eq!(file.executed, [8], "add() ran");
+            assert!(file.missing.contains(&13), "div() did not run");
+            let symbols: Vec<(&str, &str, usize, usize)> = report
+                .symbols
+                .iter()
+                .map(|s| (s.name.as_str(), s.kind.as_str(), s.covered, s.statements))
+                .collect();
+            assert_eq!(
+                symbols,
+                [
+                    ("App\\Calc", "class", 1, 4),
+                    ("App\\Calc::add", "method", 1, 1),
+                    ("App\\Calc::div", "method", 0, 3),
+                ],
+                "{driver:?}"
+            );
+            let mut coverage = crate::coverage_panel::CoveragePanel::default();
+            coverage.accept_external("PHPUnit".into(), report);
+            let lines = coverage.lines_for(&calc);
+            assert!(
+                lines.contains(&(7, rustphp_run::LineCoverage::Covered)),
+                "src/Calc.php line 8 is covered in the editor gutter: {lines:?}"
+            );
+            assert!(
+                lines.contains(&(12, rustphp_run::LineCoverage::Missed)),
+                "src/Calc.php line 13 is missed in the editor gutter: {lines:?}"
+            );
+        }
     }
 
     #[test]
