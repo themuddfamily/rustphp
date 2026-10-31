@@ -6,6 +6,7 @@
 //! persistence, the Run/Debug dialog preview and every launcher lower them the
 //! same way); this module adds what happens around the process: choosing the
 //! interpreter, built-in server readiness and URLs, and output hyperlinks.
+pub mod composer_launcher;
 pub mod configured_server;
 pub mod console_filters;
 pub mod debug_connection;
@@ -25,6 +26,7 @@ pub mod xhprof_serialized;
 
 use std::path::Path;
 
+pub use composer_launcher::InterpreterLauncher;
 pub use console_filters::{php_file_links, PathMapper};
 pub use interpreter::{
     bind_launch, debug_launch_key, local_php, select_runtime, BoundLaunch, PathInterpreter,

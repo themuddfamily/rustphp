@@ -16,6 +16,8 @@ rustphp-project.workspace = true
 rustphp-syntax.workspace = true
 rustphp-core.workspace = true
 rustphp-settings.workspace = true
+# Composer through a configured PHP interpreter (local or remote transport).
+rustphp-packages.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 crossbeam-channel.workspace = true
