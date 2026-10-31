@@ -831,6 +831,31 @@ impl IdeApp {
                 cfg.name
             ));
         }
+        // DBGp proxy: register this IDE's port under the proxy IDE key so the
+        // proxy forwards matching engine connections here.
+        if let Some(proxy) = spec.php.proxy_endpoint() {
+            let proxy_key = spec.php.proxy_registration_key().to_string();
+            let status = match rustphp_debug::php::proxy::register(&proxy, port, &proxy_key) {
+                Ok(reply) => format!(
+                    "{}; registered IDE key '{proxy_key}' with the DBGp proxy {proxy}{}",
+                    self.status
+                        .as_ref()
+                        .map(|(message, _)| message.clone())
+                        .unwrap_or_default(),
+                    reply
+                        .address
+                        .as_deref()
+                        .filter(|a| !a.is_empty())
+                        .map(|a| format!(" (seen as {a})"))
+                        .unwrap_or_default()
+                ),
+                Err(error) => format!(
+                    "{}: listening on port {port}, but the DBGp proxy {proxy} refused '{proxy_key}': {error}",
+                    cfg.name
+                ),
+            };
+            self.set_status(status);
+        }
     }
 
     /// Debug for a PHP Web Page / HTTP Request: make sure the IDE listens
@@ -1201,6 +1226,68 @@ mod tests {
         }
         app.debug.as_mut().unwrap().stop();
         let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A fake DBGp proxy answering one command; returns what it received.
+    fn fake_dbgp_proxy() -> (std::net::SocketAddr, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut byte = [0u8; 1];
+            while stream.read(&mut byte).unwrap() == 1 && byte[0] != 0 {
+                got.push(byte[0]);
+            }
+            let reply =
+                r#"<proxyinit success="1" idekey="team-ada" address="127.0.0.1" port="9003"/>"#;
+            stream
+                .write_all(format!("{}\0{reply}\0", reply.len()).as_bytes())
+                .unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        (address, handle)
+    }
+
+    /// PHP Remote Debug with DBGp proxy settings: Debug starts listening and
+    /// registers the proxy IDE key (not the session key) with the proxy port.
+    #[test]
+    fn remote_debug_configuration_registers_its_proxy_ide_key_with_the_proxy() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-remote-debug-proxy");
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        app.settings_ui.php.ensure_loaded(Some(&dir.0));
+        app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+        let (proxy, received) = fake_dbgp_proxy();
+        let mut cfg = RunConfig {
+            name: "Remote".into(),
+            ..Default::default()
+        };
+        let mut spec = rustphp_project::configuration_types::ConfigurationSpec::new(
+            ConfigurationType::PhpRemoteDebug,
+        );
+        spec.php.ide_key = "SESSION".into();
+        spec.php.proxy_host = proxy.ip().to_string();
+        spec.php.proxy_port = proxy.port();
+        spec.php.proxy_ide_key = "team-ada".into();
+        cfg.type_options = Some(spec);
+        assert!(app.launch_php_configuration(&cfg, crate::run_context::RunMode::Debug));
+        let port = app.php_debug_listening.expect("listening");
+        let command = received.join().unwrap();
+        assert_eq!(command, format!("proxyinit -p {port} -k team-ada -m 1"));
+        let status = app
+            .status
+            .as_ref()
+            .map(|(message, _)| message.clone())
+            .unwrap_or_default();
+        assert!(
+            status.contains("registered IDE key 'team-ada'") && status.contains("SESSION"),
+            "{status}"
+        );
+        assert_eq!(app.php_debug.launches.len(), 1);
+        assert_eq!(app.php_debug.launches[0].key, "SESSION");
+        app.toggle_php_listening();
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
