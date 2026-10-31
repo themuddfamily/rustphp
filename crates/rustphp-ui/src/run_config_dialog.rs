@@ -210,6 +210,13 @@ fn proxy_controls_ready(spec: &ConfigurationSpec) -> bool {
         && spec.php.validate_remote_debug().is_ok()
 }
 
+/// Height budget of the "+ Add" configuration-type menu on a display whose
+/// content area is `content_height` tall: the menu keeps clear of the screen
+/// edges and scrolls when the type list is taller than that.
+fn add_menu_max_height(content_height: f32) -> f32 {
+    (content_height - 80.0).max(120.0)
+}
+
 /// Draws the dialog; `open` becomes false when it is closed.
 pub fn show(
     ctx: &egui::Context,
@@ -230,18 +237,25 @@ pub fn show(
         .show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button("+ Add", |ui| {
-                    for kind in ConfigurationType::ALL
-                        .iter()
-                        .map(|kind| NewKind::Typed(*kind))
-                    {
-                        if ui.button(kind.label()).clicked() {
-                            let cfg = new_config(kind, store, input.root);
-                            store.selected = Some(cfg.name.clone());
-                            store.configs.push(cfg);
-                            events.push(RunCfgEvent::Changed);
-                            ui.close();
-                        }
-                    }
+                    // Every configuration type is listed: on a short display
+                    // the menu scrolls instead of running off the screen
+                    // (egui menus do not scroll by themselves).
+                    egui::ScrollArea::vertical()
+                        .max_height(add_menu_max_height(ui.ctx().content_rect().height()))
+                        .show(ui, |ui| {
+                            for kind in ConfigurationType::ALL
+                                .iter()
+                                .map(|kind| NewKind::Typed(*kind))
+                            {
+                                if ui.button(kind.label()).clicked() {
+                                    let cfg = new_config(kind, store, input.root);
+                                    store.selected = Some(cfg.name.clone());
+                                    store.configs.push(cfg);
+                                    events.push(RunCfgEvent::Changed);
+                                    ui.close();
+                                }
+                            }
+                        });
                 });
                 let selected = store
                     .selected
@@ -900,6 +914,16 @@ fn typed_form(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_menu_fits_short_displays_and_never_collapses() {
+        // 46 configuration types at ~22 px each exceed a 900 px display: the
+        // menu is bounded below the screen height and keeps a usable minimum.
+        let menu = add_menu_max_height(900.0);
+        assert!((700.0..900.0).contains(&menu), "{menu}");
+        assert_eq!(add_menu_max_height(100.0), 120.0);
+        assert!((ConfigurationType::ALL.len() as f32) * 22.0 > menu);
+    }
 
     #[test]
     fn remote_debug_proxy_controls_require_a_routable_ide_key_and_address() {
