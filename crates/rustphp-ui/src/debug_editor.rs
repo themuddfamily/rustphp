@@ -159,7 +159,14 @@ impl InlineState {
             .line
             .saturating_sub(1)
             .min(line_count.saturating_sub(1));
-        let lines = frame_lines(&line_text, exec, &frame.name);
+        let php = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("php"));
+        let lines = if php {
+            frame_lines_php(&line_text, exec, &frame.name)
+        } else {
+            frame_lines(&line_text, exec, &frame.name)
+        };
         inline_values(
             &snap.values,
             snap.previous.as_ref(),
@@ -303,6 +310,33 @@ fn logical_line_state(
 }
 
 /// First line of the code of the function `name` executing at `exec` (0-based).
+/// PHP frames: the lines from the `function name(` header (the start of the
+/// scanned window for `{main}`) to the execution line. `Class->method` and
+/// `Class::method` frame names match their short method name.
+fn frame_lines_php(line_text: &impl Fn(usize) -> String, exec: usize, name: &str) -> Vec<usize> {
+    let lowest = exec.saturating_sub(MAX_SCAN_LINES);
+    let short = name.rsplit(['>', ':']).next().unwrap_or(name);
+    let start = if name.starts_with('{') || short.is_empty() {
+        lowest
+    } else {
+        (lowest..=exec)
+            .rev()
+            .find(|&l| php_function_header(&line_text(l), short))
+            .unwrap_or_else(|| exec.saturating_sub(50))
+    };
+    (start..=exec).collect()
+}
+
+/// Whether `text` declares the PHP function or method `name`.
+fn php_function_header(text: &str, name: &str) -> bool {
+    text.match_indices("function").any(|(i, _)| {
+        let before_ok = i == 0 || !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let rest = text[i + "function".len()..].trim_start();
+        let rest = rest.strip_prefix('&').unwrap_or(rest).trim_start();
+        before_ok && rest.starts_with(name) && rest[name.len()..].trim_start().starts_with('(')
+    })
+}
+
 fn function_start(line_text: &impl Fn(usize) -> String, exec: usize, name: &str) -> usize {
     let lowest = exec.saturating_sub(MAX_SCAN_LINES);
     if name == "<module>" {
@@ -443,6 +477,21 @@ fn identifiers(text: &str, in_string: &mut Option<String>) -> Vec<String> {
                 i += 1;
             }
             prev_sig = Some('0');
+            continue;
+        }
+        // PHP variables keep their `$` (the locals are named `$x`).
+        if c == '$'
+            && chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_alphabetic() || *n == '_')
+        {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push(chars[start..i].iter().collect());
+            prev_sig = Some('a');
             continue;
         }
         if c.is_alphabetic() || c == '_' {
@@ -1336,6 +1385,61 @@ mod tests {
         ));
         session.stop();
         assert!(wait_until(&mut session, |s| !s.is_active(), 10));
+    }
+
+    /// PHP frames: `$` names are looked up as they are, the scanned window
+    /// starts at the method's `function` header and `{main}` scans from the
+    /// top of the window.
+    #[test]
+    fn php_inline_values_use_dollar_names_and_function_headers() {
+        let src = [
+            "<?php",
+            "class Cart",
+            "{",
+            "    public int $count = 2;",
+            "    public function total(int $price): int",
+            "    {",
+            "        $sum = $this->count * $price;",
+            "        $tax = apply_tax($sum);",
+            "        return $sum + $tax;",
+            "    }",
+            "}",
+            "$cart = new Cart();",
+            "$answer = $cart->total(21);",
+        ];
+        let text = |l: usize| src.get(l).map_or(String::new(), |s| s.to_string());
+        assert_eq!(frame_lines_php(&text, 7, "Cart->total"), vec![4, 5, 6, 7]);
+        assert_eq!(frame_lines_php(&text, 7, "Cart::total"), vec![4, 5, 6, 7]);
+        assert_eq!(
+            frame_lines_php(&text, 12, "{main}"),
+            (0..=12).collect::<Vec<_>>()
+        );
+        assert!(php_function_header(
+            "    public static function &total(int $p)",
+            "total"
+        ));
+        assert!(!php_function_header(
+            "        $sum = my_function($x);",
+            "my_function"
+        ));
+        let values = vals(&[
+            ("$sum", "42", "int"),
+            ("$price", "21", "int"),
+            ("$this", "{Cart}", "Cart"),
+        ]);
+        let out = inline_values(
+            &values,
+            None,
+            frame_lines_php(&text, 7, "Cart->total")
+                .into_iter()
+                .map(|l| (l, text(l))),
+        );
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(out[0].line, 4);
+        assert_eq!(out[0].text, "$price: 21");
+        assert_eq!(out[1].line, 6);
+        assert_eq!(out[1].text, "$sum: 42, $this: {Cart}, $price: 21");
+        assert_eq!(out[2].text, "$sum: 42");
     }
 
     #[test]

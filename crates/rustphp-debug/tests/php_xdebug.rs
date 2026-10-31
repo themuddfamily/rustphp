@@ -611,3 +611,304 @@ fn typemap_lists_the_engine_types() {
     );
     run.backend.disconnect(true);
 }
+
+/// Xdebug 3 advertises `line conditional call return exception` breakpoint
+/// types only: watch breakpoints are reported unsupported instead of being
+/// faked, and no variable is offered for a data breakpoint.
+#[test]
+fn xdebug_reports_watch_breakpoints_unsupported() {
+    use rustphp_debug::php::backend::DataBreakpointRequest;
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    assert!(!b.supports_data_breakpoints());
+    b.set_breakpoints(&script, &[bp(14)]);
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    let scopes = b.scopes(1).unwrap();
+    assert_eq!(b.data_breakpoint_info(scopes[0].reference, "$x"), None);
+    let results = b.set_data_breakpoints(&[DataBreakpointRequest {
+        data_id: "$x".into(),
+        access_type: Some("write".into()),
+        condition: None,
+        hit_condition: None,
+    }]);
+    assert!(!results[0].verified, "{results:?}");
+    assert!(
+        results[0]
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("watch")),
+        "{results:?}"
+    );
+    b.disconnect(true);
+}
+
+/// Moving a line breakpoint while paused goes through `breakpoint_update`
+/// (same file and condition): the engine stops at the new line, the IDE id
+/// is retained and the old line no longer breaks.
+#[test]
+fn breakpoint_update_moves_an_installed_breakpoint() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    let first = b.set_breakpoints(&script, &[bp(17)]);
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "breakpoint");
+    assert_eq!(b.evaluate("$i", Some(1), "watch").unwrap().value, "0");
+    let moved = b.set_breakpoints(&script, &[bp(19)]);
+    assert!(moved[0].verified, "{moved:?}");
+    assert_eq!(moved[0].line, 19);
+    assert_eq!(moved[0].id, first[0].id, "the IDE id survives the update");
+    b.resume(Resume::Continue).unwrap();
+    assert_eq!(wait_stop(b), "breakpoint");
+    assert_eq!(top_line(b), ("compute".into(), 19));
+    assert_eq!(b.evaluate("$total", Some(1), "watch").unwrap().value, "45");
+    b.disconnect(true);
+}
+
+/// The `Warning` category stops on PHP warnings (an undefined variable
+/// here) with the category as the exception id and the message.
+#[test]
+fn warning_category_breakpoints_stop_on_php_warnings() {
+    let Some(_) = php() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("warn.php");
+    std::fs::write(
+        &script,
+        "<?php\nfunction w() {\n    $x = $undefined + 1;\n    return $x;\n}\necho w(), \"\\n\";\n",
+    )
+    .unwrap();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_exception_breakpoints(&["Warning".into()]).unwrap();
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "exception");
+    let (id, description) = b.exception_info().unwrap();
+    assert_eq!(id, "Warning");
+    assert!(description.contains("Undefined variable"), "{description}");
+    assert_eq!(top_line(b), ("w".into(), 3));
+    b.disconnect(true);
+}
+
+/// Script output copied into the debug console (`stdout -c 1`).
+#[test]
+fn script_output_is_copied_to_the_console() {
+    let script = fixture();
+    let options = DbgpOptions {
+        redirect_output: true,
+        ..Default::default()
+    };
+    let Some(mut run) = start(&script, PathMapper::default(), options) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.configuration_done().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut output = String::new();
+    let mut ended = false;
+    while !ended && Instant::now() < deadline {
+        for event in b.poll_events(Duration::from_millis(100)) {
+            match event {
+                BackendEvent::Output { text, .. } => output.push_str(&text),
+                BackendEvent::Terminated => ended = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(ended);
+    assert!(
+        output.contains("result=") && output.contains("finished"),
+        "{output:?}"
+    );
+}
+
+/// "Resolve breakpoints if unavailable on current line": a breakpoint on
+/// the `{` line of a function moves to its first statement; without the
+/// option the engine never breaks there.
+#[test]
+fn resolved_breakpoints_move_to_the_next_line_with_code() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    let results = b.set_breakpoints(&script, &[bp(11)]);
+    assert!(results[0].verified, "{results:?}");
+    b.configuration_done().unwrap();
+    assert_eq!(wait_stop(b), "breakpoint");
+    assert_eq!(top_line(b), ("compute".into(), 12));
+    b.disconnect(true);
+    drop(run);
+
+    let options = DbgpOptions {
+        resolve_breakpoints: false,
+        ..Default::default()
+    };
+    let Some(mut run) = start(&script, PathMapper::default(), options) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(&script, &[bp(11)]);
+    b.configuration_done().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut ended = false;
+    while !ended && Instant::now() < deadline {
+        for event in b.poll_events(Duration::from_millis(100)) {
+            match event {
+                BackendEvent::Stopped { reason, .. } => {
+                    panic!("unresolved breakpoint stopped ({reason})")
+                }
+                BackendEvent::Terminated => ended = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(ended, "script did not finish");
+}
+
+/// Set Value on nested data (`property_set` with a property path): array
+/// elements and object members, observed again through `eval`.
+#[test]
+fn set_value_changes_array_elements_and_object_members() {
+    let script = fixture();
+    let Some(mut run) = start(&script, PathMapper::default(), DbgpOptions::default()) else {
+        return;
+    };
+    let b = &mut run.backend;
+    b.set_breakpoints(&script, &[bp(14)]);
+    b.configuration_done().unwrap();
+    wait_stop(b);
+    let vars = locals(b, 1);
+    let arr = vars.iter().find(|v| v.name == "$arr").cloned().unwrap();
+    let changed = b.set_variable(arr.reference, "s", "\"bye\"").unwrap();
+    assert_eq!(changed.value, "\"bye\"");
+    let children = b.variables(arr.reference).unwrap();
+    let object = children.iter().find(|v| v.name == "o").cloned().unwrap();
+    let member = b.set_variable(object.reference, "x", "7").unwrap();
+    assert_eq!(member.value, "7");
+    assert_eq!(
+        b.evaluate("$arr['s']", Some(1), "watch").unwrap().value,
+        "\"bye\""
+    );
+    assert_eq!(
+        b.evaluate("$arr['o']->x * 2", Some(1), "repl")
+            .unwrap()
+            .value,
+        "14"
+    );
+    b.disconnect(true);
+}
+
+fn spawn_php(php: &Path, port: u16, idekey: &str, script: &Path, arg: &str) -> Child {
+    let env = debug_environment(
+        DebuggerKind::Xdebug3,
+        "127.0.0.1",
+        port,
+        idekey,
+        xdebug_extension_to_load(php).as_deref(),
+    );
+    Command::new(php)
+        .args(&env.php_args)
+        .arg(script)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// "Max. simultaneous connections": a second engine is refused (and runs
+/// undebugged) while the limit is reached; with room for two, both sessions
+/// pause and step independently.
+#[test]
+fn simultaneous_sessions_are_capped_by_max_connections() {
+    let Some(php) = php() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("multi.php");
+    std::fs::write(
+        &script,
+        "<?php\nfunction work($n) {\n    $v = $n * 3;\n    xdebug_break();\n    return $v;\n}\necho work((int) $argv[1]), \"\\n\";\n",
+    )
+    .unwrap();
+    let listener = XdebugListener::start(&[0], true, 1).unwrap();
+    let port = listener.port();
+    let one = ChildGuard(spawn_php(&php, port, "ONE", &script, "1"));
+    let incoming = listener.next_timeout(Duration::from_secs(20)).unwrap();
+    let mut first = DbgpBackend::new(
+        incoming.connection,
+        PathMapper::default(),
+        DbgpOptions::default(),
+    )
+    .unwrap();
+    first.configuration_done().unwrap();
+    assert_eq!(wait_stop(&mut first), "breakpoint");
+    // Refused: the script finishes on its own while the first one is paused.
+    let mut two = ChildGuard(spawn_php(&php, port, "TWO", &script, "2"));
+    let output = two.0.wait_with_output_ref();
+    assert_eq!(output.trim(), "6", "{output:?}");
+    assert!(listener.next_timeout(Duration::from_millis(500)).is_none());
+    first.disconnect(true);
+    drop(one);
+    drop(listener);
+
+    let listener = XdebugListener::start(&[0], true, 2).unwrap();
+    let port = listener.port();
+    let _a = ChildGuard(spawn_php(&php, port, "A", &script, "1"));
+    let _b = ChildGuard(spawn_php(&php, port, "B", &script, "2"));
+    let mut sessions: Vec<DbgpBackend> = (0..2)
+        .map(|_| {
+            let incoming = listener.next_timeout(Duration::from_secs(20)).unwrap();
+            DbgpBackend::new(
+                incoming.connection,
+                PathMapper::default(),
+                DbgpOptions::default(),
+            )
+            .unwrap()
+        })
+        .collect();
+    sessions.sort_by_key(|s| s.init().idekey.clone());
+    assert_eq!(sessions[0].init().idekey.as_deref(), Some("A"));
+    assert_eq!(sessions[1].init().idekey.as_deref(), Some("B"));
+    // `xdebug_break()` pauses on the statement after the call.
+    for session in &mut sessions {
+        session.configuration_done().unwrap();
+        assert_eq!(wait_stop(session), "breakpoint");
+        assert_eq!(top_line(session), ("work".into(), 5));
+    }
+    assert_eq!(
+        sessions[0].evaluate("$n", Some(1), "watch").unwrap().value,
+        "1"
+    );
+    assert_eq!(
+        sessions[1].evaluate("$n", Some(1), "watch").unwrap().value,
+        "2"
+    );
+    // Stepping one session leaves the other paused where it was.
+    sessions[0].resume(Resume::StepOver).unwrap();
+    assert_eq!(wait_stop(&mut sessions[0]), "step");
+    assert_eq!(top_line(&mut sessions[0]).0, "{main}");
+    assert_eq!(top_line(&mut sessions[1]), ("work".into(), 5));
+    for session in &mut sessions {
+        session.resume(Resume::Continue).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut ended = false;
+        while !ended && Instant::now() < deadline {
+            ended = session
+                .poll_events(Duration::from_millis(100))
+                .contains(&BackendEvent::Terminated);
+        }
+        assert!(ended);
+    }
+}

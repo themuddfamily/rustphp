@@ -14249,6 +14249,14 @@ impl eframe::App for IdeApp {
                     "reader" => settings_ui::SettingsPage::ReaderMode,
                     "updates" => settings_ui::SettingsPage::Updates,
                     "debugger" => settings_ui::SettingsPage::Debugger,
+                    "php" => settings_ui::SettingsPage::Php,
+                    "php-interpreters" => settings_ui::SettingsPage::PhpInterpreters,
+                    "php-debug" => {
+                        settings_ui::SettingsPage::PhpSection(php_settings_ui::PhpSection::Debug)
+                    }
+                    "php-servers" => {
+                        settings_ui::SettingsPage::PhpSection(php_settings_ui::PhpSection::Servers)
+                    }
                     "concurrency" => settings_ui::SettingsPage::Concurrency,
                     "project-structure" => settings_ui::SettingsPage::ProjectStructure,
                     "notifications" => settings_ui::SettingsPage::Notifications,
