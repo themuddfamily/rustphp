@@ -57,6 +57,20 @@ impl TextStyle {
         self.bold = true;
         self
     }
+    /// A line through the text in its own color (deprecated symbols).
+    pub const fn strikeout() -> Self {
+        let mut style = Self::fg(0);
+        style.fg = None;
+        style.strikeout = true;
+        style
+    }
+    /// A background-only attribute layered under the lexical foreground.
+    pub const fn background(c: u32) -> Self {
+        let mut style = Self::fg(0);
+        style.fg = None;
+        style.bg = Some(Rgb::hex(c));
+        style
+    }
     pub const fn italic(mut self) -> Self {
         self.italic = true;
         self
@@ -145,6 +159,20 @@ impl ColorScheme {
     }
 
     /// Style of a rustphp `PHP_*` attribute key (see [`crate::PHP_ATTRIBUTE_KEYS`]).
+    /// Style of an inspection-driven general key (see [`crate::GENERAL_ATTRIBUTE_KEYS`]).
+    pub fn general_attribute_style(&self, key: &str) -> Option<TextStyle> {
+        crate::general_attribute_tag(key).map(|tag| self.style(tag))
+    }
+
+    pub fn set_general_attribute_style(&mut self, key: &str, style: TextStyle) -> bool {
+        let Some(tag) = crate::general_attribute_tag(key) else {
+            return false;
+        };
+        self.inherits.remove(&tag);
+        self.styles.insert(tag, style);
+        true
+    }
+
     pub fn php_attribute_style(&self, key: &str) -> Option<TextStyle> {
         crate::php_attribute_tag(key).map(|tag| self.style(tag))
     }
@@ -277,6 +305,15 @@ impl ColorScheme {
                 fg: self.styles.get(&HighlightTag::Comment).and_then(|c| c.fg),
                 ..Default::default()
             },
+            // Schemes saved before the inspection-driven tags existed keep
+            // rustphp's defaults for them.
+            None if tag == HighlightTag::Deprecated => TextStyle::strikeout(),
+            None if tag == HighlightTag::UnknownSymbol => {
+                TextStyle::fg(if self.dark { 0xBC3F3C } else { 0xFF0000 })
+            }
+            None if tag == HighlightTag::Warning => {
+                TextStyle::background(if self.dark { 0x52503A } else { 0xF6EBBC })
+            }
             None if tag == HighlightTag::DocCommentTag => {
                 let mut value = self.style_unlayered(HighlightTag::Docstring);
                 value.bold = true;
@@ -432,6 +469,9 @@ impl ColorScheme {
             ),
             (T::Variable, TextStyle::fg(0x9876AA)),
             (T::Unused, TextStyle::fg(0x72737A)),
+            (T::Deprecated, TextStyle::strikeout()),
+            (T::UnknownSymbol, TextStyle::fg(0xBC3F3C)),
+            (T::Warning, TextStyle::background(0x52503A)),
         ];
         let mut scheme = ColorScheme {
             name: "Darcula".into(),
@@ -553,6 +593,9 @@ impl ColorScheme {
             ),
             (T::Variable, TextStyle::fg(0x871094)),
             (T::Unused, TextStyle::fg(0x8C8C8C)),
+            (T::Deprecated, TextStyle::strikeout()),
+            (T::UnknownSymbol, TextStyle::fg(0xFF0000)),
+            (T::Warning, TextStyle::background(0xF6EBBC)),
         ];
         let mut scheme = ColorScheme {
             name: "IntelliJ Light".into(),
@@ -643,6 +686,9 @@ impl ColorScheme {
             ),
             (T::Variable, TextStyle::fg(0xC792EA)),
             (T::Unused, TextStyle::fg(0x9A9A9A)),
+            (T::Deprecated, TextStyle::strikeout()),
+            (T::UnknownSymbol, TextStyle::fg(0xFF6B68)),
+            (T::Warning, TextStyle::background(0x4B4A2A)),
             (T::Rainbow1, TextStyle::fg(0xB4FF7A)),
             (T::Rainbow2, TextStyle::fg(0x7AC8FF)),
             (T::Rainbow3, TextStyle::fg(0xFFB37A)),
@@ -681,6 +727,65 @@ mod tests {
             s.style(HighlightTag::Unused).fg,
             s.style(HighlightTag::Comment).fg
         );
+    }
+
+    #[test]
+    fn inspection_driven_attributes_have_rustphp_defaults_in_every_scheme() {
+        for name in ColorScheme::builtin_names() {
+            let s = ColorScheme::by_name(name).unwrap();
+            let deprecated = s.style(HighlightTag::Deprecated);
+            assert!(deprecated.strikeout && deprecated.fg.is_none(), "{name}");
+            let unknown = s.style(HighlightTag::UnknownSymbol);
+            assert!(
+                unknown.fg.is_some_and(|fg| fg != s.editor.foreground),
+                "{name}"
+            );
+            let warning = s.style(HighlightTag::Warning);
+            assert!(warning.bg.is_some() && warning.fg.is_none(), "{name}");
+        }
+        // Schemes saved before the tags existed fall back to rustphp's defaults.
+        let mut dark = ColorScheme::darcula();
+        let mut light = ColorScheme::intellij_light();
+        for s in [&mut dark, &mut light] {
+            for tag in [
+                HighlightTag::Deprecated,
+                HighlightTag::UnknownSymbol,
+                HighlightTag::Warning,
+            ] {
+                s.styles.remove(&tag);
+            }
+        }
+        assert!(dark.style(HighlightTag::Deprecated).strikeout);
+        assert_eq!(
+            dark.style(HighlightTag::UnknownSymbol).fg,
+            Some(Rgb::hex(0xBC3F3C))
+        );
+        assert_eq!(
+            light.style(HighlightTag::UnknownSymbol).fg,
+            Some(Rgb::hex(0xFF0000))
+        );
+        assert_eq!(
+            dark.style(HighlightTag::Warning).bg,
+            Some(Rgb::hex(0x52503A))
+        );
+        assert_eq!(
+            light.style(HighlightTag::Warning).bg,
+            Some(Rgb::hex(0xF6EBBC))
+        );
+        assert_eq!(
+            crate::general_attribute_tag("DEPRECATED_ATTRIBUTES"),
+            Some(HighlightTag::Deprecated)
+        );
+        assert_eq!(
+            crate::general_attribute_key(HighlightTag::Unused),
+            Some("NOT_USED_ELEMENT_ATTRIBUTES")
+        );
+        assert!(dark.set_general_attribute_style("WRONG_REFERENCES_ATTRIBUTES", TextStyle::fg(1)));
+        assert_eq!(
+            dark.general_attribute_style("WRONG_REFERENCES_ATTRIBUTES"),
+            Some(TextStyle::fg(1))
+        );
+        assert!(!dark.set_general_attribute_style("PHP_VAR", TextStyle::fg(1)));
     }
 
     #[test]

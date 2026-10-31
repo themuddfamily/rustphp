@@ -206,8 +206,10 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
             continue;
         };
         let python = scheme.python_attribute_style(key).is_some();
+        let general = !python && scheme.general_attribute_style(key).is_some();
         let found = scheme
             .python_attribute_style(key)
+            .or_else(|| scheme.general_attribute_style(key))
             .or_else(|| scheme.php_attribute_style(key));
         if let Some(mut style) = found {
             if let Some(base_key) = option.attribute("baseAttributes") {
@@ -256,6 +258,8 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
             }
             if python {
                 scheme.set_python_attribute_style(key, style);
+            } else if general {
+                scheme.set_general_attribute_style(key, style);
             } else {
                 scheme.set_php_attribute_style(key, style);
             }
@@ -270,6 +274,7 @@ fn external_key_tag(key: &str) -> Option<HighlightTag> {
         .iter()
         .find(|(name, _)| *name == key)
         .map(|(_, tag)| *tag)
+        .or_else(|| rustphp_highlight::general_attribute_tag(key))
         .or_else(|| rustphp_highlight::php_attribute_tag(key))
 }
 fn hex(value: &str) -> Result<Rgb, String> {
@@ -297,6 +302,11 @@ fn export_icls(scheme: &ColorScheme) -> String {
     let keys = rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
         .iter()
         .copied()
+        .chain(
+            rustphp_highlight::GENERAL_ATTRIBUTE_KEYS
+                .iter()
+                .map(|(key, tag, _)| (*key, *tag)),
+        )
         .chain(
             rustphp_highlight::PHP_ATTRIBUTE_KEYS
                 .iter()
@@ -412,6 +422,53 @@ mod tests {
             import_icls(&exported).unwrap().style(HighlightTag::PhpVar),
             var
         );
+    }
+    #[test]
+    fn general_error_and_warning_keys_import_and_export_through_icls() {
+        let source = r#"<scheme name="Semantic" parent_scheme="Darcula"><attributes><option name="DEPRECATED_ATTRIBUTES"><value><option name="FOREGROUND" value="777777"/><option name="EFFECT_COLOR" value="777777"/><option name="EFFECT_TYPE" value="3"/></value></option><option name="WRONG_REFERENCES_ATTRIBUTES"><value><option name="FOREGROUND" value="ff3333"/><option name="EFFECT_TYPE" value="2"/></value></option><option name="NOT_USED_ELEMENT_ATTRIBUTES"><value><option name="FOREGROUND" value="606060"/></value></option><option name="WARNING_ATTRIBUTES"><value><option name="BACKGROUND" value="665500"/></value></option></attributes></scheme>"#;
+        let scheme = import_icls(source).unwrap();
+        let deprecated = scheme.style(HighlightTag::Deprecated);
+        assert!(deprecated.strikeout);
+        assert_eq!(deprecated.fg, Some(Rgb::hex(0x777777)));
+        let unknown = scheme.style(HighlightTag::UnknownSymbol);
+        assert_eq!(unknown.fg, Some(Rgb::hex(0xff3333)));
+        assert!(unknown.wave);
+        assert_eq!(
+            scheme.style(HighlightTag::Unused).fg,
+            Some(Rgb::hex(0x606060))
+        );
+        assert_eq!(
+            scheme.style(HighlightTag::Warning).bg,
+            Some(Rgb::hex(0x665500))
+        );
+        let exported = export_icls(&scheme);
+        for key in [
+            "NOT_USED_ELEMENT_ATTRIBUTES",
+            "DEPRECATED_ATTRIBUTES",
+            "WRONG_REFERENCES_ATTRIBUTES",
+            "WARNING_ATTRIBUTES",
+        ] {
+            assert_eq!(
+                exported
+                    .matches(&format!("<option name=\"{key}\">"))
+                    .count(),
+                1
+            );
+        }
+        let restored = import_icls(&exported).unwrap();
+        for tag in [
+            HighlightTag::Unused,
+            HighlightTag::Deprecated,
+            HighlightTag::UnknownSymbol,
+            HighlightTag::Warning,
+        ] {
+            assert_eq!(restored.style(tag), scheme.style(tag), "{tag:?}");
+        }
+        // Untouched schemes still export rustphp's strike-through default.
+        let darcula = ColorScheme::by_name("Darcula").unwrap();
+        assert!(export_icls(&darcula).contains(
+            r#"<option name="DEPRECATED_ATTRIBUTES"><value><option name="FONT_TYPE" value="0"/><option name="EFFECT_TYPE" value="3"/>"#
+        ));
     }
     #[test]
     fn canonical_parameter_style_is_independent_unless_import_declares_inheritance() {

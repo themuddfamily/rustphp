@@ -3,11 +3,79 @@
 mod demo_markup;
 use super::IdeApp;
 use demo_markup::Segment;
+use rustphp_core::{TextRange, TextSize};
 use rustphp_highlight::{
-    php_attribute_page, php_attribute_tag, HighlightTag, PhpSchemePage,
+    php_attribute_page, php_attribute_tag, HighlightTag, PhpSchemePage, GENERAL_ATTRIBUTE_KEYS,
     PHP_REFERENCE_ATTRIBUTE_KEYS,
 };
 use std::{collections::BTreeMap, sync::OnceLock};
+
+/// Inspection-driven attributes shown on the PHP page below rustphp's
+/// pinned lexical catalogue: a native sample re-tagged the way the editor
+/// paints unused, deprecated, unresolved and `@internal` symbols.
+const SEMANTIC_DEMO: &str = "<?php\nuse App\\Unused;\nuse Acme\\Lib\\Thing;\n\n$x = 1;\nlegacy();\nnew Thing();\nmissing_fn();\n";
+
+/// Sorted, disjoint `(range, attribute)` pairs.
+type Attributed = Vec<(TextRange, HighlightTag)>;
+
+/// `(range, attribute)` pairs of [`SEMANTIC_DEMO`]: replacements first,
+/// then the background overlays.
+fn semantic_demo_ranges() -> (Attributed, Attributed) {
+    let at = |needle: &str, from: &str| {
+        let base = SEMANTIC_DEMO.find(from).expect("demo text");
+        let start = base + SEMANTIC_DEMO[base..].find(needle).expect("demo text");
+        TextRange::at(
+            TextSize::new(start as u32),
+            TextSize::new(needle.len() as u32),
+        )
+    };
+    (
+        vec![
+            (at("App\\Unused", "use "), HighlightTag::Unused),
+            (at("$x", "$x"), HighlightTag::Unused),
+            (at("legacy", "legacy"), HighlightTag::Deprecated),
+            (at("missing_fn", "missing_fn"), HighlightTag::UnknownSymbol),
+        ],
+        vec![(at("Thing", "new "), HighlightTag::Warning)],
+    )
+}
+
+fn semantic_demo() -> &'static RenderedDemo {
+    static DEMO: OnceLock<RenderedDemo> = OnceLock::new();
+    DEMO.get_or_init(|| {
+        use crate::editor::diag_style::{overlay_segments, with_semantic};
+        let (ranges, overlays) = semantic_demo_ranges();
+        let spans = with_semantic(rustphp_highlight::highlight_php(SEMANTIC_DEMO), &ranges);
+        let mut segments = Vec::new();
+        let mut cursor = TextSize::new(0);
+        let end = TextSize::new(SEMANTIC_DEMO.len() as u32);
+        let mut push = |range: TextRange, foreground: Option<HighlightTag>| {
+            for (piece, background) in overlay_segments(&overlays, range) {
+                segments.push(Segment {
+                    range: piece,
+                    foreground,
+                    background,
+                });
+            }
+        };
+        for span in spans.iter().filter(|span| span.range.end() <= end) {
+            if span.range.start() > cursor {
+                push(TextRange::new(cursor, span.range.start()), None);
+            }
+            if span.range.start() >= cursor {
+                push(span.range, Some(span.tag));
+                cursor = span.range.end();
+            }
+        }
+        if cursor < end {
+            push(TextRange::new(cursor, end), None);
+        }
+        RenderedDemo {
+            text: SEMANTIC_DEMO,
+            segments,
+        }
+    })
+}
 
 const PHP_MARKUP: &str = include_str!("scheme_php_pages/reference/php-combined.markup.php");
 pub(super) const PHP_DEMO: &str = include_str!("scheme_php_pages/reference/php-combined.plain.php");
@@ -121,6 +189,13 @@ impl LanguagePage {
             .map(|(_, tag, _)| *tag)
             .collect()
     }
+    /// The inspection-driven general keys the PHP page also edits.
+    pub(super) fn semantic_entries(self) -> &'static [(&'static str, HighlightTag, &'static str)] {
+        match self {
+            Self::Php => GENERAL_ATTRIBUTE_KEYS,
+            _ => &[],
+        }
+    }
 }
 
 fn segment_style(
@@ -131,8 +206,13 @@ fn segment_style(
         .foreground
         .map(|tag| scheme.style(tag))
         .unwrap_or_default();
-    if style.bg.is_none() {
-        style.bg = segment.background.and_then(|tag| scheme.style(tag).bg);
+    if let Some(tag) = segment.background {
+        // Inspection markers (general keys) sit above the language background
+        // a lexical attribute inherits; language backgrounds only fill gaps.
+        let marker = php_attribute_page(tag).is_none();
+        if marker || style.bg.is_none() {
+            style.bg = scheme.style(tag).bg.or(style.bg);
+        }
     }
     style
 }
@@ -176,7 +256,8 @@ impl IdeApp {
         ui.separator();
         self.scheme_reference_preview(ui, page.rendered());
         ui.separator();
-        let tags = page.attributes();
+        let mut tags = page.attributes();
+        tags.extend(page.semantic_entries().iter().map(|(_, tag, _)| *tag));
         if self
             .settings_ui
             .scheme_tag
@@ -209,6 +290,42 @@ impl IdeApp {
                 });
             self.scheme_tag_editor(&mut cols[1]);
         });
+        if !page.semantic_entries().is_empty() {
+            self.scheme_semantic_section(ui, page);
+        }
+    }
+
+    /// Errors and Warnings attributes the native PHP inspections drive, with
+    /// a sample painted the way the editor paints them.
+    fn scheme_semantic_section(&mut self, ui: &mut egui::Ui, page: LanguagePage) {
+        let theme = self.theme.clone();
+        ui.separator();
+        ui.label(egui::RichText::new(crate::i18n::tr_static("Errors and Warnings")).strong());
+        ui.label(
+            egui::RichText::new(crate::i18n::tr_static(
+                "Native inspections gray unused symbols, strike through deprecated ones, color unresolved ones and mark '@internal' usages; language servers never drive these.",
+            ))
+            .color(theme.text_dim)
+            .small(),
+        );
+        self.scheme_reference_preview(ui, semantic_demo());
+        for (_, tag, label) in page.semantic_entries() {
+            let style = self.scheme.style(*tag);
+            let color = style.fg.map(crate::theme::rgb).unwrap_or(theme.text);
+            let mut text = egui::RichText::new(crate::i18n::tr(label)).color(color);
+            if style.strikeout {
+                text = text.strikethrough();
+            }
+            if let Some(bg) = style.bg {
+                text = text.background_color(crate::theme::rgb(bg));
+            }
+            if ui
+                .selectable_label(self.settings_ui.scheme_tag == Some(*tag), text)
+                .clicked()
+            {
+                self.settings_ui.scheme_tag = Some(*tag);
+            }
+        }
     }
 
     /// Background-only reference attributes layer under native/semantic text
@@ -316,6 +433,53 @@ mod tests {
             LanguagePage::Php.rendered(),
             LanguagePage::PhpDoc.rendered()
         ));
+    }
+    #[test]
+    fn php_page_semantic_section_paints_general_keys_without_touching_the_pinned_catalogue() {
+        assert_eq!(LanguagePage::Php.semantic_entries().len(), 4);
+        assert!(LanguagePage::Twig.semantic_entries().is_empty());
+        assert!(LanguagePage::PhpDoc.semantic_entries().is_empty());
+        let demo = semantic_demo();
+        let text = |segment: &Segment| &demo.text[std::ops::Range::<usize>::from(segment.range)];
+        let with = |tag: HighlightTag| -> Vec<&str> {
+            demo.segments
+                .iter()
+                .filter(|segment| segment.foreground == Some(tag))
+                .map(text)
+                .collect()
+        };
+        assert_eq!(with(HighlightTag::Unused), vec!["App\\Unused", "$x"]);
+        assert_eq!(with(HighlightTag::Deprecated), vec!["legacy"]);
+        assert_eq!(with(HighlightTag::UnknownSymbol), vec!["missing_fn"]);
+        let internal: Vec<(&str, Option<HighlightTag>)> = demo
+            .segments
+            .iter()
+            .filter(|segment| segment.background == Some(HighlightTag::Warning))
+            .map(|segment| (text(segment), segment.foreground))
+            .collect();
+        assert_eq!(internal, vec![("Thing", Some(HighlightTag::PhpClass))]);
+        // The segments tile the whole sample in order.
+        let mut cursor = 0;
+        for segment in &demo.segments {
+            assert_eq!(usize::from(segment.range.start()), cursor);
+            cursor = usize::from(segment.range.end());
+        }
+        assert_eq!(cursor, demo.text.len());
+        let scheme = rustphp_highlight::ColorScheme::darcula();
+        let struck = demo
+            .segments
+            .iter()
+            .find(|segment| segment.foreground == Some(HighlightTag::Deprecated))
+            .unwrap();
+        assert!(segment_style(&scheme, struck).strikeout);
+        let marked = demo
+            .segments
+            .iter()
+            .find(|segment| segment.background == Some(HighlightTag::Warning))
+            .unwrap();
+        let style = segment_style(&scheme, marked);
+        assert_eq!(style.bg, scheme.style(HighlightTag::Warning).bg);
+        assert_eq!(style.fg, scheme.style(HighlightTag::PhpClass).fg);
     }
     #[test]
     fn canonical_attribute_order_keys_and_english_labels_match_actual_descriptors() {

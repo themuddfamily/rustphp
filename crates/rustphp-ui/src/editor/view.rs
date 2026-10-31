@@ -1232,13 +1232,18 @@ pub fn show(
             ui.ctx().request_repaint();
         }
         let todo_paint = state.todo_paint(&spans);
-        // Unused imports and locals read gray instead of underlined.
-        let spans = if diagnostics.iter().any(|d| super::diag_style::look(d) == super::diag_style::Look::Unused) {
-            let ranges = super::diag_style::unused_ranges(&diagnostics, state.frame_syntax());
-            super::diag_style::with_unused(spans, &ranges)
+        // Native inspections re-tag their text: unused symbols read gray,
+        // deprecated ones struck through, unresolved ones in the unknown-symbol
+        // color; `@internal` usages get a background layered under the lexical
+        // color (see `diag_style`).
+        let spans = if diagnostics.iter().any(|d| super::diag_style::semantic_tag(super::diag_style::look(d)).is_some()) {
+            let parse = (state.language == super::Language::Python).then(|| state.frame_syntax());
+            let ranges = super::diag_style::semantic_ranges(&diagnostics, parse);
+            super::diag_style::with_semantic(spans, &ranges)
         } else {
             spans
         };
+        let overlays = super::diag_style::overlay_ranges(&diagnostics);
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
@@ -1299,8 +1304,11 @@ pub fn show(
                 let color = style.fg.map(rgb).unwrap_or(default_color);
                 for (range, todo_color) in super::state::todo_highlights::segments(&todo_paint, super::state::todo_highlights::source_range(line_start, a, b)) {
                     let color = todo_color.map(|color| Color32::from_rgb(color[0], color[1], color[2])).unwrap_or(color);
-                    let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, background: style.bg.map(rgb).unwrap_or(Color32::TRANSPARENT), strikethrough: if style.strikeout { Stroke::new(1.0, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, italics: style.italic, underline: if style.underline || style.bold_underline { Stroke::new(if style.bold_underline {2.0}else{1.0}, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
-                    append_reader_segment(job, &text, usize::from(range.start()) - line_start, usize::from(range.end()) - line_start, fmt, hidden_comment, tab_size);
+                    for (range, overlay) in super::diag_style::overlay_segments(&overlays, range) {
+                        let background = overlay.and_then(|tag| cfg.scheme.style(tag).bg).or(style.bg).map(rgb).unwrap_or(Color32::TRANSPARENT);
+                        let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, background, strikethrough: if style.strikeout { Stroke::new(1.0, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, italics: style.italic, underline: if style.underline || style.bold_underline { Stroke::new(if style.bold_underline {2.0}else{1.0}, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
+                        append_reader_segment(job, &text, usize::from(range.start()) - line_start, usize::from(range.end()) - line_start, fmt, hidden_comment, tab_size);
+                    }
                 }
             };
             let push_hint = |job: &mut LayoutJob, label: &str| {
@@ -1613,7 +1621,8 @@ pub fn show(
             }
         }
 
-        // ---- diagnostics: wavy underlines (strike-through for deprecations) ----
+        // ---- diagnostics: wavy underlines (grayed and struck-through text
+        // come from the semantic attributes above) ----
         // Only problems on the laid-out lines are painted: a range test first
         // keeps a file with thousands of them from mapping each one per frame.
         let laid_out = layouts.first().zip(layouts.last()).map(|(first, last)| {
@@ -1624,15 +1633,14 @@ pub fn show(
             if laid_out.is_none_or(|r| d.range.end() < r.start() || d.range.start() > r.end()) {
                 continue;
             }
-            let look = super::diag_style::look(d);
-            if look == super::diag_style::Look::Unused {
+            if matches!(super::diag_style::look(d), super::diag_style::Look::Unused | super::diag_style::Look::StrikeOut) {
                 continue;
             }
             let s = state.doc.offset_to_position(d.range.start());
             let e = state.doc.offset_to_position(d.range.end());
             let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) else { continue };
             let text = state.doc.line_text(s.line as usize);
-            if ll.visual.is_some(){let end_col=if e.line==s.line{e.column as usize}else{text.chars().count()};let color=match d.severity{rustphp_core::Severity::Error=>rgb(cfg.scheme.editor.error_underline),rustphp_core::Severity::Warning=>rgb(cfg.scheme.editor.warning_underline),rustphp_core::Severity::Typo=>rgb(cfg.scheme.editor.typo_underline),_=>rgb(cfg.scheme.editor.weak_warning_underline)};for rect in visual_source_rects(ll,&text,s.column as usize,end_col,tab_size){let rect=rect.translate(ll.origin.to_vec2());if look==super::diag_style::Look::StrikeOut{painter.line_segment([Pos2::new(rect.left(),rect.center().y),Pos2::new(rect.right(),rect.center().y)],Stroke::new(1.0,default_color));}else{let mut points=Vec::new();let mut x=rect.left();while x<=rect.right(){points.push(Pos2::new(x,rect.bottom()-2.0-if points.len()%2==0{0.0}else{2.0}));x+=2.0;}painter.add(egui::Shape::line(points,Stroke::new(1.0,color)));}}continue;}
+            if ll.visual.is_some(){let end_col=if e.line==s.line{e.column as usize}else{text.chars().count()};let color=match d.severity{rustphp_core::Severity::Error=>rgb(cfg.scheme.editor.error_underline),rustphp_core::Severity::Warning=>rgb(cfg.scheme.editor.warning_underline),rustphp_core::Severity::Typo=>rgb(cfg.scheme.editor.typo_underline),_=>rgb(cfg.scheme.editor.weak_warning_underline)};for rect in visual_source_rects(ll,&text,s.column as usize,end_col,tab_size){let rect=rect.translate(ll.origin.to_vec2());let mut points=Vec::new();let mut x=rect.left();while x<=rect.right(){points.push(Pos2::new(x,rect.bottom()-2.0-if points.len()%2==0{0.0}else{2.0}));x+=2.0;}painter.add(egui::Shape::line(points,Stroke::new(1.0,color)));}continue;}
             let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
             let x0 = p0.x;
             let end_col = if e.line == s.line { e.column as usize } else { text.chars().count() };
@@ -1640,11 +1648,6 @@ pub fn show(
             let mut x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
             if x1 - x0 < char_w * 0.6 {
                 x1 = x0 + char_w;
-            }
-            if look == super::diag_style::Look::StrikeOut {
-                let y = ll.origin.y + p0.y + line_h * 0.55;
-                painter.line_segment([Pos2::new(ll.origin.x + x0, y), Pos2::new(ll.origin.x + x1, y)], Stroke::new(1.0, default_color));
-                continue;
             }
             let color = match d.severity {
                 rustphp_core::Severity::Error => rgb(cfg.scheme.editor.error_underline),
