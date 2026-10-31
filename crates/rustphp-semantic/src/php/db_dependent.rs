@@ -219,6 +219,7 @@ impl PhpDb {
                 templates,
                 native: &native,
                 defaults: &[],
+                declarations: &[],
             },
             call,
             args,
@@ -237,6 +238,7 @@ impl PhpDb {
             templates,
             native,
             defaults,
+            declarations: value_declarations,
         } = parameters;
         let mut context = self.dependent_context(origin, receiver);
         // Method-local templates shadow class templates. Class arguments are
@@ -359,6 +361,9 @@ impl PhpDb {
                 call,
                 &converted_args,
             ));
+        let declarations = origin
+            .map(|origin| self.call_template_declarations(origin, receiver))
+            .unwrap_or_default();
         if !spread {
             for (index, param) in params.iter().enumerate() {
                 if !supplied[index]
@@ -370,12 +375,28 @@ impl PhpDb {
                         .iter()
                         .find(|(name, _)| *name == param.name)
                     {
+                        // `$default = null` widened the documented `T` to
+                        // `T|null`; the omitted argument binds `T` to null
+                        // itself rather than being stripped as a nullable,
+                        // unless the template declares its own default.
+                        let null_default = matches!(value, PhpType::Null);
+                        let documented = if null_default {
+                            param.ty.without_null()
+                        } else {
+                            param.ty.clone()
+                        };
                         for (name, ty) in crate::php::infer::bind_templates(
                             templates,
-                            std::iter::once(&param.ty),
+                            std::iter::once(&documented),
                             std::slice::from_ref(value),
                         ) {
-                            if !context.bindings.iter().any(|(bound, _)| *bound == name) {
+                            let declared_default = declarations
+                                .iter()
+                                .chain(value_declarations)
+                                .any(|d| d.name == name && d.default.is_some());
+                            if !(null_default && declared_default)
+                                && !context.bindings.iter().any(|(bound, _)| *bound == name)
+                            {
                                 context.bindings.push((name, ty));
                             }
                         }
@@ -383,9 +404,6 @@ impl PhpDb {
                 }
             }
         }
-        let declarations = origin
-            .map(|origin| self.call_template_declarations(origin, receiver))
-            .unwrap_or_default();
         let mut symbolic = context.clone();
         symbolic.preserve_unbound = true;
         let declarations = declarations
@@ -470,6 +488,13 @@ impl Evaluation<'_> {
                     return ty.clone();
                 }
                 let mapped = match operator.as_ref() {
+                    DependentType::Instance { receiver, args } => DependentType::Instance {
+                        receiver: self.ty(receiver, context, depth + 1),
+                        args: args
+                            .iter()
+                            .map(|argument| self.ty(argument, context, depth + 1))
+                            .collect(),
+                    },
                     DependentType::KeyOf(value) => {
                         DependentType::KeyOf(self.ty(value, context, depth + 1))
                     }

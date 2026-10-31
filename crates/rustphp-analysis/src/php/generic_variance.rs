@@ -18,6 +18,22 @@ fn classlike(node: &PhpSyntaxNode) -> bool {
         Some(N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl)
     )
 }
+fn variance_name(variance: TemplateVariance) -> &'static str {
+    match variance {
+        TemplateVariance::Covariant => "covariant",
+        TemplateVariance::Contravariant => "contravariant",
+        TemplateVariance::Invariant => "invariant",
+    }
+}
+/// The polarity a template occurrence has: contravariant ones are
+/// parameter-like, covariant ones return-like, invariant ones read-write.
+fn polarity_name(polarity: TemplateVariance) -> &'static str {
+    match polarity {
+        TemplateVariance::Contravariant => "a parameter",
+        TemplateVariance::Covariant => "a return",
+        TemplateVariance::Invariant => "an invariant",
+    }
+}
 fn parsed(node: &PhpSyntaxNode, names: &NameContext) -> DocBlock {
     doc_comment(node)
         .map(|doc| phpdoc::parse(doc.text(), names))
@@ -68,8 +84,11 @@ impl Cx<'_> {
         let mut check = |ty: &PhpType, position: Position| {
             for violation in check_template_variance(ty, position, &declarations, &lookup) {
                 violations.insert(format!(
-                    "Template '{}' is declared {:?} but occurs in {:?} position ({:?})",
-                    violation.template, violation.declared, violation.actual, violation.position
+                    "Template '{}' is {} and cannot be used in {} position ({:?})",
+                    violation.template,
+                    variance_name(violation.declared),
+                    polarity_name(violation.actual),
+                    violation.position
                 ));
             }
         };
