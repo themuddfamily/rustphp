@@ -106,6 +106,9 @@ pub const DOLLAR_BRACE_INTERPOLATION: &str = "PhpDeprecatedStringInterpolationIn
 pub const DYNAMIC_PROPERTY: &str = "PhpDynamicPropertyInspection";
 pub const REMOVED_ELEMENT: &str = "PhpRemovedFunctionInspection";
 pub const UNAVAILABLE_ELEMENT: &str = "PhpElementNotAvailableInLanguageLevelInspection";
+pub const DEPRECATED_SYNTAX: &str = "PhpDeprecatedSyntaxInspection";
+pub const REMOVED_SYNTAX: &str = "PhpRemovedSyntaxInspection";
+pub const OPTIONAL_BEFORE_REQUIRED: &str = "PhpOptionalBeforeRequiredParametersInspection";
 pub const DEPRECATED: &str = "PhpDeprecationInspection";
 pub const INTERNAL_USAGE: &str = "PhpInternalEntityUsedInspection";
 pub const MISSING_DOC: &str = "PhpMissingDocCommentInspection";
@@ -317,6 +320,12 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports a function or class the runtime stubs mark as removed at or before the project's language level (for example <code>each()</code> and <code>create_function()</code> in 8.0).</p>"),
     php!("PhpElementNotAvailableInLanguageLevelInspection", "Function or class not available at the language level", "PHP|Language level and deprecations", Error,
         "<p>Reports a runtime function or class introduced after the project's language level (for example <code>str_contains()</code> before 8.0).</p>"),
+    php!("PhpDeprecatedSyntaxInspection", "Syntax deprecated at the language level", "PHP|Language level and deprecations", Warning,
+        "<p>Reports syntax deprecated at or before the project's PHP language level: <code>(real)</code> (7.4), <code>continue</code> targeting a <code>switch</code> (7.3), returning by reference from a <code>void</code> function and static trait member access (8.1), <code>'self::method'</code> callables (8.2), <code>get_class()</code> without arguments (8.3), <code>_</code> as a class name (8.4), non-canonical cast names such as <code>(integer)</code> and the backtick operator (8.5). Quick-fixes rewrite to the supported form where that keeps the behaviour.</p>"),
+    php!("PhpRemovedSyntaxInspection", "Syntax removed at the language level", "PHP|Language level and deprecations", Error,
+        "<p>Reports syntax removed at or before the project's PHP language level, such as the <code>(real)</code> and <code>(unset)</code> casts in 8.0. Quick-fix: the replacement.</p>"),
+    php!("PhpOptionalBeforeRequiredParametersInspection", "Optional parameter before a required one", "PHP|Language level and deprecations", Warning,
+        "<p>Reports <code>function f($a = 1, $b)</code>: the default is ignored, deprecated since PHP 8.0 (<code>?T $a = null</code> before a required parameter since 8.3). Quick-fix: remove the default value.</p>"),
     php!("PhpDeprecationInspection", "Deprecated element", "PHP|Language level and deprecations", WeakWarning,
         "<p>Reports uses of functions, methods and classes marked <code>@deprecated</code> or <code>#[Deprecated]</code> (for runtime functions: deprecated at the project's language level). Quick-fix: the stubs' replacement, when given.</p>"),
     php!("PhpInternalEntityUsedInspection", "'@internal' element used outside its package", "PHP|Language level and deprecations", Warning,

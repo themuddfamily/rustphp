@@ -6,6 +6,7 @@
 15:19 PhpSecurityUnserializeInspection: 'unserialize()' without 'allowed_classes' can instantiate arbitrary objects [fix: Add ['allowed_classes' => false]]
 17:9 PhpSecurityShellInjectionInspection: 'exec()' with a command built from variables: escape them with escapeshellarg()
 19:9 PhpSecurityShellInjectionInspection: 'shell_exec()' with a command built from variables: escape them with escapeshellarg()
+20:16 PhpDeprecatedSyntaxInspection: The backtick operator is deprecated since PHP 8.5; call shell_exec() instead [fix: Replace with 'shell_exec()']
 20:16 PhpSecurityShellInjectionInspection: Shell command built from variables: escape them with escapeshellarg()
 21:9 PhpSecurityExtractInspection: 'extract()' of request data lets the client overwrite any variable
 22:18 PhpSecuritySqlInjectionInspection: SQL built from request data: use a prepared statement with bound parameters

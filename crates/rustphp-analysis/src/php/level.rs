@@ -6,7 +6,10 @@
 //! to functions the runtime stubs mark `@since` / `@removed` /
 //! `#[Deprecated]` relative to the level (with the stubs' replacement as a
 //! quick-fix), uses of `@deprecated` / `#[\Deprecated]` project elements,
-//! and `@internal` elements of a Composer package used outside it.
+//! and `@internal` elements of a Composer package used outside it. PHP 8.5
+//! syntax lives in `level_85.rs`; the remaining 7.0 – 8.4 gates and the
+//! syntax deprecated or removed at the level (casts, backticks, `continue`
+//! in `switch`, optional-before-required parameters, …) in `level_gates.rs`.
 
 use std::path::{Component, Path};
 
@@ -24,6 +27,8 @@ use crate::inspections::QuickFix;
 
 #[path = "deprecation.rs"]
 mod attributes;
+#[path = "level_gates.rs"]
+mod gates;
 #[path = "level_85.rs"]
 mod php85;
 
@@ -79,6 +84,8 @@ impl Cx<'_> {
         let range = node.text_range();
         let head = super::first_token(node).map_or(range, |t| t.text_range());
         self.php85_language_level(node);
+        self.gates_language_level(node);
+        self.syntax_deprecations(node);
         self.attribute_member_deprecation(node);
         match k {
             N::MatchExpr => self.unavailable(head, "'match' expressions", (8, 0)),
@@ -101,10 +108,25 @@ impl Cx<'_> {
                     .parent()
                     .is_some_and(|p| kind(&p) != Some(N::UnionType))
                 {
-                    self.unavailable(range, "Union types", (8, 0));
+                    if node
+                        .children()
+                        .any(|c| kind(&c) == Some(N::IntersectionType))
+                    {
+                        self.unavailable(range, "DNF types", (8, 2));
+                    } else {
+                        self.unavailable(range, "Union types", (8, 0));
+                    }
                 }
             }
-            N::IntersectionType => self.unavailable(range, "Intersection types", (8, 1)),
+            N::IntersectionType => {
+                // Inside a DNF union the 8.2 gate covers the whole type.
+                if node
+                    .parent()
+                    .is_some_and(|p| kind(&p) != Some(N::UnionType))
+                {
+                    self.unavailable(range, "Intersection types", (8, 1));
+                }
+            }
             N::NullableType => self.unavailable(head, "Nullable types", (7, 1)),
             N::NamedType => {
                 let text = node.text().to_string().trim().to_ascii_lowercase();
@@ -552,7 +574,9 @@ impl Cx<'_> {
             );
             return;
         }
-        if let Some(since) = meta.since.filter(|s| *s > level && !method) {
+        // A runtime method's `@since` holds for every receiver: a project
+        // subclass declaring it earlier resolves to its own declaration.
+        if let Some(since) = meta.since.filter(|s| *s > level && (!method || in_stubs)) {
             if in_stubs {
                 self.problem(
                     UNAVAILABLE_ELEMENT,
