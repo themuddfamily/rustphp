@@ -1507,6 +1507,13 @@ impl IdeApp {
             ui.label(tr_static("Max. simultaneous connections"));
             ui.add(egui::DragValue::new(&mut d.max_connections).range(1..=100));
         });
+        ui.horizontal(|ui| {
+            ui.label(tr_static("Trigger value (xdebug.trigger_value)"));
+            ui.add(egui::TextEdit::singleline(&mut d.trigger_value).desired_width(160.0))
+                .on_hover_text(tr_static(
+                    "Sent as the XDEBUG_TRIGGER cookie by HTTP Client \"Run with PHP debugger / profiler\" when the server restricts trigger values; leave empty when it accepts any",
+                ));
+        });
         ui.checkbox(
             &mut d.accept_external,
             tr_static("Can accept external connections"),

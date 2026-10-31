@@ -559,6 +559,8 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Action::RunDatabaseSql,
             Action::DatabaseResolutionScope,
             Action::RunHttpRequest,
+            Action::RunHttpRequestWithDebugger,
+            Action::RunHttpRequestWithProfiler,
             Action::OpenInBrowser,
             Action::OpenWebPreview,
             Action::ToggleWebPreview,

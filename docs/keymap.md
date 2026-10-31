@@ -377,6 +377,8 @@ changing base action metadata.
 | Run SQL from Selection / Python String | `Database.RunSqlFromEditor` | Unbound |
 | SQL Dialect and Resolution Scope… | `Database.ResolutionScope` | Unbound |
 | Run HTTP Request at Caret | `HttpClient.RunRequest` | Ctrl+Alt+R |
+| Run HTTP Request at Caret with PHP Debugger | `HttpClient.RunRequestWithPhpDebugger` | Unbound |
+| Run HTTP Request at Caret with Xdebug Profiler | `HttpClient.RunRequestWithXdebugProfiler` | Unbound |
 | Services | `ActivateServicesToolWindow` | Alt+Num8 |
 | Branches | `ActivateBranchesToolWindow` | Unbound |
 | Git | `ActivateVersionControlToolWindow` | Alt+Num9 |

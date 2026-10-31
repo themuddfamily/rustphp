@@ -17,35 +17,25 @@ pub enum HttpEvent {
     /// "Run with PHP debugger" (or with the Xdebug profiler): the IDE starts
     /// listening and runs the request with the Xdebug cookie.
     RunWithPhpDebugger(Box<HttpRequest>, bool),
+    /// Open the `cachegrind.out.*` snapshot a profiled request produced.
+    OpenXdebugSnapshot(PathBuf),
 }
 
 /// The request with the Xdebug trigger cookie (`XDEBUG_SESSION`, or
-/// `XDEBUG_PROFILE` for profiling) merged into its `Cookie` header.
-pub fn with_xdebug_cookie(mut request: HttpRequest, idekey: &str, profile: bool) -> HttpRequest {
-    let cookie = if profile {
-        format!("XDEBUG_PROFILE={idekey}")
+/// `XDEBUG_PROFILE` for profiling) merged into its `Cookie` header, plus
+/// `XDEBUG_TRIGGER=<trigger>` when the project configures a trigger value.
+pub fn with_xdebug_cookie(
+    request: HttpRequest,
+    idekey: &str,
+    profile: bool,
+    trigger: Option<&str>,
+) -> HttpRequest {
+    let mode = if profile {
+        rustphp_http::XdebugMode::Profile
     } else {
-        format!("XDEBUG_SESSION={idekey}")
+        rustphp_http::XdebugMode::Debug
     };
-    let name = cookie.split('=').next().unwrap_or_default().to_string();
-    match request
-        .headers
-        .iter_mut()
-        .find(|(header, _)| header.eq_ignore_ascii_case("cookie"))
-    {
-        Some((_, value)) => {
-            let kept: Vec<&str> = value
-                .split(';')
-                .map(str::trim)
-                .filter(|part| !part.is_empty() && part.split('=').next() != Some(name.as_str()))
-                .collect();
-            let mut parts: Vec<String> = kept.into_iter().map(str::to_string).collect();
-            parts.push(cookie);
-            *value = parts.join("; ");
-        }
-        None => request.headers.push(("Cookie".into(), cookie)),
-    }
-    request
+    rustphp_http::with_xdebug_cookies(request, mode, idekey, trigger)
 }
 pub struct Execution {
     pub id: u64,
@@ -104,6 +94,8 @@ pub struct HttpPanel {
     auth_json: String,
     ws_message: String,
     image: Option<(u64, egui::TextureHandle)>,
+    /// The Xdebug snapshot produced by a profiled execution: `(execution id, path)`.
+    pub xdebug_snapshot: Option<(u64, PathBuf)>,
 }
 impl HttpPanel {
     pub fn owns_keyboard(&self) -> bool {
@@ -377,11 +369,21 @@ impl HttpPanel {
         Ok(id)
     }
     pub fn run(&mut self, request: HttpRequest, text: &str, root: &Path) {
+        let _ = self.run_request(request, text, root);
+    }
+    /// Runs `request` of the current file; the execution id, or the error
+    /// shown as the panel notice.
+    pub fn run_request(
+        &mut self,
+        request: HttpRequest,
+        text: &str,
+        root: &Path,
+    ) -> Result<u64, String> {
         let name = request
             .name
             .clone()
             .unwrap_or_else(|| format!("{} {}", request.method, request.url));
-        if let Err(error) = self.launch(
+        let result = self.launch(
             request,
             text,
             root,
@@ -389,9 +391,32 @@ impl HttpPanel {
             &name,
             true,
             rustphp_http::runtime::ProcessEnvironment::default(),
-        ) {
-            self.notice = error;
+        );
+        if let Err(error) = &result {
+            self.notice = error.clone();
         }
+        result
+    }
+    /// Whether execution `id` exists and has finished (its response arrived
+    /// or it failed).
+    pub fn is_finished(&self, id: u64) -> bool {
+        self.executions
+            .iter()
+            .any(|execution| execution.id == id && execution.job.is_none())
+    }
+    /// The request and response of execution `id`.
+    pub fn execution(&self, id: u64) -> Option<(&HttpRequest, Option<&HttpResponse>)> {
+        self.executions
+            .iter()
+            .find(|execution| execution.id == id)
+            .map(|execution| (&execution.request, execution.response.as_ref()))
+    }
+    /// When execution `id` started.
+    pub fn started_at(&self, id: u64) -> Option<Instant> {
+        self.executions
+            .iter()
+            .find(|execution| execution.id == id)
+            .map(|execution| execution.started)
     }
     pub fn poll(&mut self, root: &Path) -> bool {
         let mut changed = false;
@@ -572,13 +597,19 @@ impl HttpPanel {
             .show(ui, |ui| {
                 for request in self.requests.clone() {
                     ui.horizontal(|ui| {
-                        if ui.button("▶").clicked() {
+                        if ui
+                            .button("▶")
+                            .on_hover_text(crate::i18n::tr_static("Run request"))
+                            .clicked()
+                        {
                             let text = self.file_text.clone();
                             self.run(request.clone(), &text, root);
                         }
                         if ui
                             .button("🐞")
-                            .on_hover_text("Run with PHP debugger (XDEBUG_SESSION cookie)")
+                            .on_hover_text(crate::i18n::tr_static(
+                                "Run with PHP debugger (XDEBUG_SESSION cookie)",
+                            ))
                             .clicked()
                         {
                             events.push(HttpEvent::RunWithPhpDebugger(
@@ -588,7 +619,9 @@ impl HttpPanel {
                         }
                         if ui
                             .button("◴")
-                            .on_hover_text("Run with the Xdebug profiler (XDEBUG_PROFILE cookie)")
+                            .on_hover_text(crate::i18n::tr_static(
+                                "Run with the Xdebug profiler (XDEBUG_PROFILE cookie)",
+                            ))
                             .clicked()
                         {
                             events.push(HttpEvent::RunWithPhpDebugger(
@@ -596,21 +629,65 @@ impl HttpPanel {
                                 true,
                             ));
                         }
-                        if ui
-                            .link(
-                                request.name.clone().unwrap_or_else(|| {
-                                    format!("{} {}", request.method, request.url)
-                                }),
-                            )
-                            .clicked()
-                        {
+                        let label = request
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("{} {}", request.method, request.url));
+                        let link = ui.link(label);
+                        if link.clicked() {
                             if let Some(path) = &self.requests_path {
                                 events.push(HttpEvent::Navigate(path.clone(), request.line));
                             }
                         }
+                        link.context_menu(|ui| {
+                            if ui.button(crate::i18n::tr_static("Run request")).clicked() {
+                                let text = self.file_text.clone();
+                                self.run(request.clone(), &text, root);
+                                ui.close();
+                            }
+                            if ui
+                                .button(crate::i18n::tr_static("Run with PHP debugger"))
+                                .clicked()
+                            {
+                                events.push(HttpEvent::RunWithPhpDebugger(
+                                    Box::new(request.clone()),
+                                    false,
+                                ));
+                                ui.close();
+                            }
+                            if ui
+                                .button(crate::i18n::tr_static("Run with the Xdebug profiler"))
+                                .clicked()
+                            {
+                                events.push(HttpEvent::RunWithPhpDebugger(
+                                    Box::new(request.clone()),
+                                    true,
+                                ));
+                                ui.close();
+                            }
+                        });
                     });
                 }
             });
+        if let Some((id, snapshot)) = self.xdebug_snapshot.clone() {
+            if self.selected == Some(id) {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(crate::i18n::tr_static("Open Xdebug snapshot in Profiler"))
+                        .on_hover_text(snapshot.display().to_string())
+                        .clicked()
+                    {
+                        events.push(HttpEvent::OpenXdebugSnapshot(snapshot.clone()));
+                    }
+                    ui.label(
+                        snapshot
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    );
+                });
+            }
+        }
         if let Some(execution) = self
             .selected
             .and_then(|id| self.executions.iter().find(|execution| execution.id == id))
@@ -899,7 +976,7 @@ mod php_debug_cookie_tests {
             .into_iter()
             .next()
             .unwrap();
-        let debug = with_xdebug_cookie(request.clone(), "RUSTPHP", false);
+        let debug = with_xdebug_cookie(request.clone(), "RUSTPHP", false, None);
         assert!(debug
             .headers
             .contains(&("Cookie".to_string(), "XDEBUG_SESSION=RUSTPHP".to_string())));
@@ -907,15 +984,16 @@ mod php_debug_cookie_tests {
         with_cookie
             .headers
             .push(("cookie".into(), "a=1; XDEBUG_SESSION=old".into()));
-        let merged = with_xdebug_cookie(with_cookie, "K", true);
+        let merged = with_xdebug_cookie(with_cookie, "K", true, None);
         assert_eq!(
             merged.headers.last().unwrap().1,
             "a=1; XDEBUG_SESSION=old; XDEBUG_PROFILE=K"
         );
-        let replaced = with_xdebug_cookie(merged, "K2", false);
+        let replaced = with_xdebug_cookie(merged, "K2", false, Some("team"));
         assert_eq!(
             replaced.headers.last().unwrap().1,
-            "a=1; XDEBUG_PROFILE=K; XDEBUG_SESSION=K2"
+            "a=1; XDEBUG_SESSION=K2; XDEBUG_PROFILE=K; XDEBUG_TRIGGER=team"
         );
+        assert_eq!(replaced.headers.len(), 1, "no duplicate Cookie header");
     }
 }

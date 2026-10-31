@@ -8,6 +8,8 @@
 //!   environments and substitutes `{{variables}}` and `{{$builtins}}`.
 //! * [`exec`] runs a request with `ureq` (blocking, or on a background thread).
 //! * [`history`] appends executed requests to `.rustphp/http-history.log`.
+//! * [`xdebug`] adds the `XDEBUG_SESSION` / `XDEBUG_PROFILE` trigger cookies
+//!   for "Run with PHP debugger" and "Run with the Xdebug profiler".
 
 pub mod env;
 pub mod exec;
@@ -24,3 +26,6 @@ pub mod protocols;
 pub mod runtime;
 pub mod scripts;
 pub mod workspace;
+pub mod xdebug;
+
+pub use xdebug::{with_xdebug_cookies, XdebugMode};

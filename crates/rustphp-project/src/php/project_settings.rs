@@ -227,6 +227,9 @@ pub struct PhpDebugSettings {
     /// DBGp proxy (`host:port`) and the IDE key registered there.
     pub proxy_address: String,
     pub proxy_idekey: String,
+    /// The server's `xdebug.trigger_value` (Xdebug 3): sent as
+    /// `XDEBUG_TRIGGER` with HTTP Client debug / profile requests when set.
+    pub trigger_value: String,
 }
 
 impl Default for PhpDebugSettings {
@@ -247,6 +250,7 @@ impl Default for PhpDebugSettings {
             skipped_functions: Vec::new(),
             proxy_address: String::new(),
             proxy_idekey: String::new(),
+            trigger_value: String::new(),
         }
     }
 }
@@ -428,6 +432,7 @@ impl PhpProjectSettings {
             d.skipped_functions = list("skipped_functions");
             d.proxy_address = c.attr("proxy_address").unwrap_or_default().to_string();
             d.proxy_idekey = c.attr("proxy_idekey").unwrap_or_default().to_string();
+            d.trigger_value = c.attr("trigger_value").unwrap_or_default().to_string();
         }
         Some(settings)
     }
@@ -562,6 +567,7 @@ impl PhpProjectSettings {
             c.set_attr("skipped_functions", &d.skipped_functions.join(";"));
             c.set_attr("proxy_address", &d.proxy_address);
             c.set_attr("proxy_idekey", &d.proxy_idekey);
+            c.set_attr("trigger_value", &d.trigger_value);
         }
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         document.write(&mut out, 0);
@@ -850,6 +856,7 @@ mod debug_settings_tests {
         settings.debug.skipped_functions = vec!["Logger::log".into()];
         settings.debug.proxy_address = "proxy:9001".into();
         settings.debug.proxy_idekey = "ada".into();
+        settings.debug.trigger_value = "team-secret".into();
         settings.debug.zend_port = 0;
         let xml = settings.to_xml();
         assert!(

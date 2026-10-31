@@ -188,6 +188,8 @@ pub(crate) fn requires_visible_source(action: Action) -> bool {
             | RunContext
             | DebugContext
             | RunHttpRequest
+            | RunHttpRequestWithDebugger
+            | RunHttpRequestWithProfiler
             | AiExplainCode
             | CheckRegExp
             | EvaluateExpression
