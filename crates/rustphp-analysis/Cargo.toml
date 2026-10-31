@@ -12,8 +12,11 @@ required-features = ["python"]
 
 [features]
 default = ["python"]
-# Python-only code smells, deprecation, argument/type and version compatibility
-# inspections. Native PHP inspections and shared policy/quick-fix APIs remain.
+# Python-only inspection passes (core names, style, security, smells,
+# deprecation, type/argument checks, version compatibility, framework and
+# package tools), their quick fixes, intentions and registry metadata.
+# Native PHP inspections, language-neutral document checks and the shared
+# policy/quick-fix APIs remain in PHP-only builds.
 python = ["rustphp-semantic/python", "rustphp-packages/python", "rustphp-project/python", "rustphp-format/python", "rustphp-refactor/python", "rustphp-search/python", "rustphp-spell/python", "rustphp-regex/python", "rustphp-grammar/python"]
 
 [dependencies]

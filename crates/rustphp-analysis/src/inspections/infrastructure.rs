@@ -19,103 +19,202 @@ pub struct Inspection {
     pub cleanup: bool,
     pub options: &'static [&'static str],
 }
+/// Built-in inspection metadata. Python inspections (`Py*`, `PEP8:*`, Django,
+/// Jinja and Python package/template documents) are registered only with the
+/// `python` feature; language-neutral document, proofreading and syntax
+/// entries remain in PHP-only builds.
 pub static REGISTRY: &[Inspection] = &[
     Inspection { id:"JsonSchemaNonFinite",name:"Non-finite JSON5 number cannot satisfy JSON Schema",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>JSON5 Infinity and NaN do not belong to the finite-number data model used by JSON Schema. Choose a finite value or change the document contract; no replacement value is guessed.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"TemplateSyntax",name:"Template syntax error",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>The selected template parser found an unmatched delimiter or malformed control block. Repair the highlighted syntax using the configured template engine. Structural checks do not execute the renderer or guess template expressions.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"UnresolvedStaticFile",name:"Unresolved static resource",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>A literal static resource cannot be found in the configured static roots. Correct the path or add the intended asset. No empty asset is created automatically.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"UnresolvedTemplate",name:"Unresolved template resource",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>A literal template resource cannot be found in the captured project template roots. Correct its path or use Create template for a safe project-relative target; that action requires project file creation and is not a text cleanup edit.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyPydanticValidator",name:"Validator references an unknown field",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>A canonical Pydantic validator names a field absent from the captured model. Correct the field name, declare the field, or explicitly use check_fields=False for inherited validators. Dynamic model fields are not invented.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDeprecatedRequirementSpecifier",name:"Deprecated pip requirement syntax",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>Reports legacy #egg URLs, --install-option and the legacy resolver. Use a PEP 508 named direct reference or current build settings. Migration needs package/build intent, so no blind replacement is offered.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyRequirementConflict",name:"Conflicting exact package pins",group:"Frameworks and tools",default_severity:Severity::Warning,description_html:"<p>Two unconditional requirements pin normalized versions of the same package differently. Choose the intended version or use disjoint environment markers. No automatic rewrite chooses a dependency version.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection{id:"PyNestedDefinition",name:"Nested definition can be static",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports nested definitions without enclosing function dependencies.</p>",cleanup:false,options:&[]},
+    #[cfg(feature = "python")]
     Inspection { id:"PyStyleBackend",name:"Full PEP 8 backend",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports a configured full style backend that could not run.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDocstringStyle",name:"Docstring style and section format",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Checks quote style and misspelled structured documentation headings.</p>",cleanup:false,options:&["single_quoted_docstrings"] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDocstringType",name:"Docstring type differs from annotation",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Compares captured canonical documented types against annotations, preserving aliases and declaration identity.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PySourceStyle",name:"Source file style",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Configurable encoding/shebang, string quotes, del parentheses and trailing commas.</p>",cleanup:false,options:&["mandatory_encoding", "missing_shebang", "quote_style", "trailing_comma"] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyNonAscii",name:"Non-ASCII identifier or comment",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Optional source-text convention for identifiers and comments.</p>",cleanup:false,options:&["non_ascii_identifiers", "non_ascii_comments"] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyFunctionMetrics",name:"Function complexity limits",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Optional function arguments, branches, returns, statements and local-variable limits.</p>",cleanup:false,options:&["max_arguments", "max_branches", "max_returns", "max_statements", "max_locals"] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDuplicatedCode",name:"Duplicated project code",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Finds non-overlapping exact token fragments across project sources and unsaved buffers within a bounded scan.</p>",cleanup:false,options:&["duplicate_code", "duplicate_min_lines", "duplicate_min_tokens"] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyRedundantDictDefault",name:"Redundant dict.get None default",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports the redundant default on an actual builtin dictionary.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDictKeysIteration",name:"Dictionary keys iteration",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports explicit keys() when iteration can use the dictionary itself.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDeprecatedHasKey",name:"Obsolete dictionary has_key",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Suggests membership for the obsolete has_key method.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyUnnecessaryPass",name:"Unnecessary pass",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports pass when the suite contains other statements.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyNoElseReturn",name:"Unnecessary else after return",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports else after a terminating branch.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyRedundantIf",name:"Identical conditional branches",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports redundant conditionals with identical branch bodies.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PySimplifyBoolean",name:"Simplifiable boolean return",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Offers the existing guarded boolean-return rewrite.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyEnumerate",name:"Use enumerate",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Suggests enumerate for range(len(sequence)) index loops.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyLoopToComprehension",name:"Loop can be simplified",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Offers existing guarded comprehension, any, all and sum transformations.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyUnnecessaryLambda",name:"Unnecessary forwarding lambda",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports lambdas which only forward their arguments.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyDeprecatedRaise",name:"Deprecated raise syntax",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports old comma exception syntax.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PyPrintRedirect",name:"Python 2 print redirection",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>Reports print >> use and suggests print(file=...).</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E101",name:"PEP 8 E101",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E101: indentation contains mixed spaces and tabs.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E111",name:"PEP 8 E111",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E111: indentation is not a multiple of four.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E112",name:"PEP 8 E112",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E112: expected an indented block.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E113",name:"PEP 8 E113",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E113: unexpected indentation.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E114",name:"PEP 8 E114",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E114: comment indentation is not a multiple of four.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E115",name:"PEP 8 E115",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E115: expected an indented comment block.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E116",name:"PEP 8 E116",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E116: unexpected comment indentation.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E121",name:"PEP 8 E121",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E121: continuation line under-indented for hanging indent.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E122",name:"PEP 8 E122",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E122: continuation line missing indentation or outdented.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E123",name:"PEP 8 E123",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E123: closing bracket does not match the indentation of its opening bracket.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E124",name:"PEP 8 E124",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E124: closing bracket does not match visual indentation.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E125",name:"PEP 8 E125",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E125: continuation line has the same indentation as the next logical line.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E126",name:"PEP 8 E126",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E126: continuation line over-indented for hanging indent.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E127",name:"PEP 8 E127",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E127: continuation line over-indented for visual indent.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E128",name:"PEP 8 E128",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E128: continuation line is under-indented for visual indentation.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E129",name:"PEP 8 E129",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E129: visually indented continuation has the same indentation as the next logical line.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E131",name:"PEP 8 E131",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E131: continuation line unaligned for hanging indent.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E133",name:"PEP 8 E133",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E133: closing bracket is missing indentation.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E201",name:"PEP 8 E201",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E201: whitespace immediately after an opening delimiter.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E202",name:"PEP 8 E202",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E202: whitespace before a closing delimiter.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E203",name:"PEP 8 E203",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E203: whitespace before punctuation.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E204",name:"PEP 8 E204",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E204: whitespace between the decorator marker and its expression.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E211",name:"PEP 8 E211",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E211: whitespace before an opening parenthesis or bracket.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E221",name:"PEP 8 E221",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E221: multiple spaces before operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E222",name:"PEP 8 E222",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E222: multiple spaces after operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E223",name:"PEP 8 E223",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E223: tab before operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E224",name:"PEP 8 E224",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E224: tab after operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E226",name:"PEP 8 E226",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E226: missing whitespace around an arithmetic operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E227",name:"PEP 8 E227",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E227: missing whitespace around a bitwise or shift operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E228",name:"PEP 8 E228",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E228: missing whitespace around modulo operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E241",name:"PEP 8 E241",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E241: multiple spaces after a comma, semicolon or colon.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E242",name:"PEP 8 E242",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E242: tab after a comma, semicolon or colon.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E251",name:"PEP 8 E251",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E251: unexpected spaces around keyword / parameter equals.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E252",name:"PEP 8 E252",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E252: missing whitespace around parameter equals.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E262",name:"PEP 8 E262",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E262: inline comment should start with a hash and one space.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E265",name:"PEP 8 E265",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E265: block comment should start with a hash and one space.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E266",name:"PEP 8 E266",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E266: too many leading hash characters in a block comment.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E271",name:"PEP 8 E271",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E271: multiple spaces after keyword.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E272",name:"PEP 8 E272",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E272: multiple spaces before keyword.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E273",name:"PEP 8 E273",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E273: tab after keyword.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E274",name:"PEP 8 E274",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E274: tab before keyword.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E275",name:"PEP 8 E275",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E275: missing whitespace after keyword.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E301",name:"PEP 8 E301",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E301: missing blank line between method definitions.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E304",name:"PEP 8 E304",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E304: blank lines found after function decorator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E305",name:"PEP 8 E305",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E305: missing blank lines after a function or class definition.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E306",name:"PEP 8 E306",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E306: missing blank line before a nested definition.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E402",name:"PEP 8 E402",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E402: module level import not at top of file.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E502",name:"PEP 8 E502",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E502: the backslash is redundant between brackets.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E701",name:"PEP 8 E701",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E701: multiple statements on one line (colon).</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E702",name:"PEP 8 E702",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E702: multiple statements on one line (semicolon).</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E703",name:"PEP 8 E703",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E703: statement ends with a semicolon.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E704",name:"PEP 8 E704",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E704: multiple statements on one line (def).</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E713",name:"PEP 8 E713",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E713: membership test should use not in instead of not ... in.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E714",name:"PEP 8 E714",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E714: identity test should use is not instead of not ... is.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E721",name:"PEP 8 E721",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E721: use isinstance for subclass-aware type checks or is/is not for deliberate exact type identity.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E722",name:"PEP 8 E722",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E722: bare except catches all exceptions including process-control exceptions.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E731",name:"PEP 8 E731",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E731: prefer a def statement to assigning a lambda expression.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E741",name:"PEP 8 E741",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E741: ambiguous variable name such as l, O or I.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E742",name:"PEP 8 E742",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E742: ambiguous class name such as l, O or I.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E743",name:"PEP 8 E743",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E743: ambiguous function name such as l, O or I.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E901",name:"PEP 8 E901",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E901: source tokenization failed with a syntax or indentation error.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:E902",name:"PEP 8 E902",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>E902: source could not be read because of an I/O error.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:W191",name:"PEP 8 W191",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>W191: indentation contains tabs.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:W391",name:"PEP 8 W391",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>W391: blank line at end of file.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:W503",name:"PEP 8 W503",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>W503: line break before binary operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:W504",name:"PEP 8 W504",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>W504: line break after binary operator.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:W505",name:"PEP 8 W505",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>W505: doc line too long.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
+    #[cfg(feature = "python")]
     Inspection { id:"PEP8:W605",name:"PEP 8 W605",group:"Python",default_severity:Severity::WeakWarning,description_html:"<p>W605: invalid escape sequence.</p><p>Use the highlighted source location to correct this style rule. A source edit is offered only when the maintained checker has a safe rewrite; formatting and profile options may be preferable for layout changes.</p>",cleanup:false,options:&[] },
 
+    #[cfg(feature = "python")]
     Inspection {
         id: "NamespacePackage",
         name: "Incompatible implicit namespace package",
@@ -197,6 +296,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["dialect"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDjangoMigration",
         name: "PyDjangoMigration",
@@ -206,6 +306,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDjangoSetting",
         name: "PyDjangoSetting",
@@ -215,6 +316,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDjangoUrl",
         name: "PyDjangoUrl",
@@ -224,6 +326,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "DjangoTemplate",
         name: "DjangoTemplate",
@@ -233,6 +336,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "JinjaTemplate",
         name: "Jinja2 template",
@@ -242,6 +346,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PytestUnknownFixture",
         name: "Unknown pytest fixture",
@@ -251,6 +356,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["check_unknown_fixtures", "known_fixtures"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PytestUnknownMark",
         name: "Unknown pytest mark",
@@ -260,6 +366,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PytestParametrize",
         name: "Invalid pytest parametrization",
@@ -269,6 +376,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PytestYieldFixture",
         name: "Invalid yield fixture",
@@ -278,6 +386,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PytestUnusedFixture",
         name: "Unused private fixture",
@@ -350,6 +459,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDjangoModel",
         name: "Py Django Model",
@@ -359,6 +469,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDjangoOrmLookup",
         name: "Py Django Orm Lookup",
@@ -368,6 +479,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyFastApiDependency",
         name: "Py Fast Api Dependency",
@@ -377,6 +489,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyFastApiResponseModel",
         name: "Py Fast Api Response Model",
@@ -386,6 +499,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyInterpreter",
         name: "Py Interpreter",
@@ -395,6 +509,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyPackageRequirements",
         name: "Py Package Requirements",
@@ -404,6 +519,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["require_requirements_file", "active_extras"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyProjectSchema",
         name: "Py Project Schema",
@@ -413,6 +529,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyPydantic",
         name: "Py Pydantic",
@@ -422,6 +539,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRequirementSpecifier",
         name: "Py Requirement Specifier",
@@ -431,6 +549,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRoute",
         name: "Py Route",
@@ -440,6 +559,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySetupSchema",
         name: "Py Setup Schema",
@@ -449,6 +569,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySqlAlchemyModel",
         name: "Py Sql Alchemy Model",
@@ -458,6 +579,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnittestDeprecatedAlias",
         name: "Py Unittest Deprecated Alias",
@@ -467,6 +589,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnlistedDependency",
         name: "Py Unlisted Dependency",
@@ -476,6 +599,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyVulnerablePackage",
         name: "Py Vulnerable Package",
@@ -512,6 +636,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityAssert",
         name: "Security: Assert",
@@ -521,6 +646,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["warn_assertions"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityAutoescape",
         name: "Security: Autoescape",
@@ -530,6 +656,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityBindAll",
         name: "Security: Bind All",
@@ -539,6 +666,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityDjango",
         name: "Security: Django",
@@ -548,6 +676,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityInput",
         name: "Security: Input",
@@ -557,6 +686,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityRandom",
         name: "Security: Random",
@@ -566,6 +696,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["warn_all_uses"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecuritySqlInjection",
         name: "Security: Sql Injection",
@@ -575,6 +706,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityTarExtraction",
         name: "Security: Tar Extraction",
@@ -584,6 +716,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityTls",
         name: "Security: Tls",
@@ -593,6 +726,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityWeakHash",
         name: "Security: Weak Hash",
@@ -602,6 +736,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyAugmentedAssignment",
         name: "Augmented Assignment",
@@ -611,6 +746,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyCollectionLiteral",
         name: "Collection Literal",
@@ -620,6 +756,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyComparisonWithCallable",
         name: "Comparison With Callable",
@@ -629,6 +766,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDataclass",
         name: "Dataclass",
@@ -638,6 +776,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDivisionByZero",
         name: "Division By Zero",
@@ -647,6 +786,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDunderSignature",
         name: "Dunder Signature",
@@ -656,6 +796,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyEnum",
         name: "Enum",
@@ -665,6 +806,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyException",
         name: "Exception",
@@ -674,6 +816,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyFinallyTransfer",
         name: "Finally Transfer",
@@ -683,6 +826,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyHashDefinition",
         name: "Hash Definition",
@@ -692,6 +836,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyIncompatibleOverride",
         name: "Incompatible Override",
@@ -701,6 +846,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyInitCall",
         name: "Init Call",
@@ -710,6 +856,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyModernTypeHint",
         name: "Modern Type Hint",
@@ -719,6 +866,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyMutableDefaultCall",
         name: "Mutable Default Call",
@@ -728,6 +876,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyNamedTuple",
         name: "Named Tuple",
@@ -737,6 +886,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyOldStyleClass",
         name: "Old Style Class",
@@ -746,6 +896,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyOverloads",
         name: "Overloads",
@@ -755,6 +906,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyProperty",
         name: "Property",
@@ -764,6 +916,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRedundantBoolean",
         name: "Redundant Boolean",
@@ -773,6 +926,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRedundantUnion",
         name: "Redundant Union",
@@ -782,6 +936,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySlotsConflict",
         name: "Slots Conflict",
@@ -791,6 +946,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyStringFormat",
         name: "String Format",
@@ -800,6 +956,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTrailingCommaTuple",
         name: "Trailing Comma Tuple",
@@ -809,6 +966,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTupleAssignmentBalance",
         name: "Tuple Assignment Balance",
@@ -818,6 +976,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTypeComparison",
         name: "Type Comparison",
@@ -827,6 +986,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTypeHints",
         name: "Type Hints",
@@ -836,6 +996,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTypeVarMisuse",
         name: "Type Var Misuse",
@@ -845,6 +1006,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTypedDict",
         name: "Typed Dict",
@@ -854,6 +1016,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnreachableExcept",
         name: "Unreachable Except",
@@ -863,6 +1026,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnusedParameter",
         name: "Unused parameter",
@@ -872,6 +1036,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnusedLocalDefinition",
         name: "Unused local definition",
@@ -881,6 +1046,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyGlobalUsedBeforeAssignment",
         name: "Global name used before definition",
@@ -890,6 +1056,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyImportShadowed",
         name: "Imported name overwritten before use",
@@ -899,6 +1066,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyLoopOrWithVariableAssignment",
         name: "Acquired variable overwritten before use",
@@ -908,6 +1076,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySuperArguments",
         name: "Invalid super arguments",
@@ -917,6 +1086,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySelfOutsideMethod",
         name: "Self used outside a method",
@@ -926,6 +1096,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyInvalidAll",
         name: "Invalid export list",
@@ -935,6 +1106,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDuplicateImport",
         name: "Redundant import",
@@ -944,6 +1116,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyLocalImport",
         name: "Local import",
@@ -953,6 +1126,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyImportSelf",
         name: "Module imports itself",
@@ -962,6 +1136,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyModuleNotOnPath",
         name: "Module is not in project or on sys.path",
@@ -971,6 +1146,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyImportShadowsModule",
         name: "Import shadows a module or package submodule",
@@ -980,6 +1156,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyCyclicImport",
         name: "Cyclic import dependency",
@@ -989,6 +1166,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyWildcardImport",
         name: "Wildcard import",
@@ -998,6 +1176,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnsortedImports",
         name: "Import order",
@@ -1007,6 +1186,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnnecessarySemicolon",
         name: "Unnecessary semicolon",
@@ -1016,6 +1196,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnnecessaryBackslash",
         name: "Unnecessary continuation backslash",
@@ -1025,6 +1206,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRelativeImport",
         name: "Relative import outside its package",
@@ -1034,6 +1216,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyClassCell",
         name: "Unavailable implicit class context",
@@ -1061,6 +1244,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E225",
         name: "PEP8 E225",
@@ -1070,6 +1254,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E231",
         name: "PEP8 E231",
@@ -1079,6 +1264,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E261",
         name: "PEP8 E261",
@@ -1088,6 +1274,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E302",
         name: "PEP8 E302",
@@ -1097,6 +1284,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E303",
         name: "PEP8 E303",
@@ -1106,6 +1294,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E401",
         name: "PEP8 E401",
@@ -1115,6 +1304,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E501",
         name: "PEP8 E501",
@@ -1124,6 +1314,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["max_line_length"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E711",
         name: "PEP8 E711",
@@ -1133,6 +1324,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:E712",
         name: "PEP8 E712",
@@ -1142,6 +1334,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:W291",
         name: "PEP8 W291",
@@ -1151,6 +1344,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:W292",
         name: "PEP8 W292",
@@ -1160,6 +1354,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PEP8:W293",
         name: "PEP8 W293",
@@ -1169,6 +1364,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyAbstractClass",
         name: "Abstract Class",
@@ -1178,6 +1374,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyArgumentList",
         name: "Incorrect call arguments",
@@ -1187,6 +1384,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyAssertTuple",
         name: "Assert Tuple",
@@ -1196,6 +1394,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyAsyncCall",
         name: "Async Call",
@@ -1205,6 +1404,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyAttributeOutsideInit",
         name: "Attribute Outside Init",
@@ -1214,6 +1414,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyAwaitOutsideAsync",
         name: "Await Outside Async",
@@ -1223,6 +1424,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyBroadException",
         name: "Unclear exception clauses",
@@ -1232,6 +1434,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyChainedComparisons",
         name: "Chained Comparisons",
@@ -1241,6 +1444,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyCompatibility",
         name: "Code is incompatible with specific Python versions",
@@ -1250,6 +1454,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyComprehensionInCollectionCall",
         name: "Comprehension In Collection Call",
@@ -1259,6 +1464,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDefaultArgument",
         name: "The default argument is mutable",
@@ -1268,6 +1474,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDeprecation",
         name: "Deprecation",
@@ -1277,6 +1484,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDictDuplicateKeys",
         name: "Dict Duplicate Keys",
@@ -1286,6 +1494,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyDocstring",
         name: "Incorrect docstring",
@@ -1295,6 +1504,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyFromFutureImport",
         name: "From Future Import",
@@ -1304,6 +1514,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyFunctionInCondition",
         name: "Function In Condition",
@@ -1313,6 +1524,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyGlobalAtModuleLevel",
         name: "Global At Module Level",
@@ -1322,6 +1534,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyGlobalUndefined",
         name: "Global Undefined",
@@ -1331,6 +1544,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyIncorrectDocstring",
         name: "Incorrect Docstring",
@@ -1340,6 +1554,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyIsLiteral",
         name: "Is Literal",
@@ -1349,6 +1564,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyLenZeroCheck",
         name: "Len Zero Check",
@@ -1358,6 +1574,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyLoopControlOutsideLoop",
         name: "Loop Control Outside Loop",
@@ -1367,6 +1584,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyMethodMayBeStatic",
         name: "Method is not declared static",
@@ -1376,6 +1594,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyMethodParameters",
         name: "Methods having troublesome first parameters",
@@ -1385,6 +1604,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyMissingConstructor",
         name: "Missed call to '__init__' of the super class",
@@ -1394,6 +1614,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyMissingOrEmptyDocstring",
         name: "Missing or empty docstring",
@@ -1403,6 +1624,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["doc_modules", "doc_classes", "doc_functions", "doc_methods", "doc_private"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyNegatedIn",
         name: "Negated In",
@@ -1412,6 +1634,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyNonlocalDeclaration",
         name: "Nonlocal Declaration",
@@ -1421,6 +1644,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyParameterList",
         name: "Incorrect parameter list",
@@ -1430,6 +1654,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyPep8",
         name: "PEP 8 coding style violation",
@@ -1439,6 +1664,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["max_line_length", "ignoredErrors", "backend"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyPep8Naming",
         name: "PEP 8 naming convention violation",
@@ -1448,6 +1674,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &["ignoredNames", "ignoredPatterns", "ignore_overrides", "check_constants"],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyProtectedMember",
         name: "Protected Member",
@@ -1457,6 +1684,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyPrivateMember",
         name: "Access to a private member",
@@ -1466,6 +1694,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRaiseNotImplemented",
         name: "Raise Not Implemented",
@@ -1475,6 +1704,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRedeclaration",
         name: "Redeclared names without usages",
@@ -1484,6 +1714,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRedundantParentheses",
         name: "Redundant Parentheses",
@@ -1493,6 +1724,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyRegex",
         name: "Regular expression errors",
@@ -1502,6 +1734,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyReturnFromInit",
         name: "Return From Init",
@@ -1511,6 +1744,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyReturnOutsideFunction",
         name: "Return Outside Function",
@@ -1520,6 +1754,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurity",
         name: "Security",
@@ -1529,6 +1764,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityEval",
         name: "Use of eval or exec",
@@ -1538,6 +1774,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityHardcodedSecret",
         name: "Hardcoded secret",
@@ -1547,6 +1784,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityOsSystem",
         name: "Use of os.system",
@@ -1556,6 +1794,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityShellInjection",
         name: "Shell command injection",
@@ -1565,6 +1804,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityTempfile",
         name: "Insecure temporary file",
@@ -1574,6 +1814,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySecurityUnsafeDeserialization",
         name: "Unsafe deserialization",
@@ -1583,6 +1824,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySetDuplicateItems",
         name: "Set Duplicate Items",
@@ -1592,6 +1834,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyShadowingBuiltins",
         name: "Shadowing built-in names",
@@ -1601,6 +1844,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyShadowingNames",
         name: "Shadowing Names",
@@ -1610,6 +1854,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyStatementEffect",
         name: "Statement has no effect",
@@ -1619,6 +1864,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PySyntaxError",
         name: "Syntax errors",
@@ -1628,6 +1874,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyTypeChecker",
         name: "Incorrect type",
@@ -1637,6 +1884,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnboundLocalVariable",
         name: "Unbound Local Variable",
@@ -1646,6 +1894,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnreachableCode",
         name: "Unreachable code",
@@ -1655,6 +1904,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnresolvedReferences",
         name: "Unresolved references",
@@ -1664,6 +1914,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnusedImports",
         name: "Unused import",
@@ -1673,6 +1924,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: true,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyUnusedLocal",
         name: "Unused local symbols",
@@ -1682,6 +1934,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyYAML",
         name: "YAML",
@@ -1691,6 +1944,7 @@ pub static REGISTRY: &[Inspection] = &[
         cleanup: false,
         options: &[],
     },
+    #[cfg(feature = "python")]
     Inspection {
         id: "PyYieldOutsideFunction",
         name: "Yield Outside Function",
@@ -1726,16 +1980,24 @@ pub fn all() -> impl Iterator<Item = &'static Inspection> {
         .chain(crate::php::registry::PHP_REGISTRY.iter())
 }
 pub fn inspection(id: &str) -> Option<&'static Inspection> {
-    all().find(|entry| entry.id == id).or_else(|| {
-        let suffix = id.strip_prefix("PEP8:")?;
-        if suffix.len() != 4
-            || !matches!(suffix.as_bytes()[0], b'E' | b'W')
-            || !suffix.as_bytes()[1..].iter().all(u8::is_ascii_digit)
-        {
-            return None;
-        }
-        REGISTRY.iter().find(|entry| entry.id == "PyPep8")
-    })
+    all().find(|entry| entry.id == id).or_else(|| pep8_rule(id))
+}
+/// Unregistered `PEP8:Exxx`/`PEP8:Wxxx` codes share the `PyPep8` metadata.
+#[cfg(feature = "python")]
+fn pep8_rule(id: &str) -> Option<&'static Inspection> {
+    let suffix = id.strip_prefix("PEP8:")?;
+    if suffix.len() != 4
+        || !matches!(suffix.as_bytes()[0], b'E' | b'W')
+        || !suffix.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    REGISTRY.iter().find(|entry| entry.id == "PyPep8")
+}
+/// PHP-only builds register no PEP 8 rules, so no synthetic code resolves.
+#[cfg(not(feature = "python"))]
+fn pep8_rule(_id: &str) -> Option<&'static Inspection> {
+    None
 }
 pub fn canonical_id(code: &str) -> &str {
     if code == "syntax" {

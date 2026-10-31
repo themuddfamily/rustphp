@@ -50,3 +50,85 @@ fn native_php_inspections_remain_available() {
         .iter()
         .any(|p| { p.diagnostic.code == rustphp_analysis::php::registry::UNDEFINED_VARIABLE }));
 }
+
+/// Codes registered only by Python inspection passes.
+const PYTHON_REGISTRY_IDS: &[&str] = &[
+    "PyUnusedImports",
+    "PyTypeChecker",
+    "PyPep8",
+    "PEP8:E501",
+    "PyPep8Naming",
+    "PySecurityEval",
+    "PyDjangoOrmLookup",
+    "PytestUnknownFixture",
+    "PyPackageRequirements",
+    "PyRegex",
+    "PySyntaxError",
+    "DjangoTemplate",
+    "JinjaTemplate",
+    "NamespacePackage",
+    "TemplateSyntax",
+];
+
+/// Language-neutral document and proofreading metadata kept in both modes.
+const SHARED_REGISTRY_IDS: &[&str] = &[
+    "syntax",
+    "SpellCheckingInspection",
+    "Grammar",
+    "StructuralSearchInspection",
+    "JsonSchema",
+    "JsonSchemaNonFinite",
+    "YamlSchema",
+    "TomlSchema",
+    "Dockerfile",
+    "EditorConfig",
+    "HttpClient",
+    "TodoComment",
+];
+
+#[test]
+fn python_registry_metadata_follows_feature_flag() {
+    use rustphp_analysis::inspections::infrastructure;
+
+    for id in PYTHON_REGISTRY_IDS {
+        assert_eq!(
+            infrastructure::inspection(id).is_some(),
+            cfg!(feature = "python"),
+            "{id}"
+        );
+    }
+    for id in SHARED_REGISTRY_IDS {
+        assert!(infrastructure::inspection(id).is_some(), "{id}");
+    }
+    assert!(
+        infrastructure::inspection(rustphp_analysis::php::registry::UNDEFINED_VARIABLE).is_some()
+    );
+    let registry: Vec<_> = infrastructure::REGISTRY.iter().collect();
+    assert_eq!(
+        registry
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        registry.len(),
+        "registry ids must stay unique"
+    );
+}
+
+#[cfg(not(feature = "python"))]
+#[test]
+fn php_only_registry_has_no_python_groups_or_codes() {
+    use rustphp_analysis::inspections::infrastructure;
+
+    let python: Vec<_> = infrastructure::all()
+        .filter(|entry| {
+            matches!(entry.group, "Python" | "Python Security" | "Type checking")
+                || entry.id.starts_with("Py")
+                || entry.id.starts_with("PEP8:")
+        })
+        .map(|entry| entry.id)
+        .collect();
+    assert!(python.is_empty(), "{python:?}");
+    assert!(infrastructure::inspection("PEP8:E999").is_none());
+    assert_eq!(infrastructure::REGISTRY.len(), 23);
+}
