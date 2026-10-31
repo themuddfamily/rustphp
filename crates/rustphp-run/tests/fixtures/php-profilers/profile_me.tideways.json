@@ -1,0 +1,191 @@
+{
+    "App\\work==>App\\Greeter::count": {
+        "ct": 1,
+        "wt": 11,
+        "cpu": 11,
+        "mu": 384,
+        "pmu": 0
+    },
+    "App\\Greeter::count==>count@1": {
+        "ct": 1,
+        "wt": 7,
+        "cpu": 7,
+        "mu": 256,
+        "pmu": 0
+    },
+    "App\\Greeter::greet==>str_repeat": {
+        "ct": 3,
+        "wt": 4,
+        "cpu": 3,
+        "mu": 472,
+        "pmu": 0
+    },
+    "App\\fib@5==>App\\fib@6": {
+        "ct": 64,
+        "wt": 1975,
+        "cpu": 1858,
+        "mu": 1920,
+        "pmu": 0
+    },
+    "App\\work==>App\\Greeter::greet": {
+        "ct": 3,
+        "wt": 8,
+        "cpu": 9,
+        "mu": 960,
+        "pmu": 0
+    },
+    "App\\fib@9==>App\\fib@10": {
+        "ct": 512,
+        "wt": 770,
+        "cpu": 749,
+        "mu": 1024,
+        "pmu": 0
+    },
+    "usleep==>usleep@1": {
+        "ct": 1,
+        "wt": 2270,
+        "cpu": 26,
+        "mu": 128,
+        "pmu": 0
+    },
+    "App\\work==>usleep": {
+        "ct": 1,
+        "wt": 2277,
+        "cpu": 29,
+        "mu": 256,
+        "pmu": 0
+    },
+    "App\\fib@13==>App\\fib@14": {
+        "ct": 2,
+        "wt": 3,
+        "cpu": 2,
+        "mu": 128,
+        "pmu": 0
+    },
+    "str_repeat==>str_repeat@1": {
+        "ct": 3,
+        "wt": 2,
+        "cpu": 1,
+        "mu": 248,
+        "pmu": 0
+    },
+    "App\\fib==>App\\fib@1": {
+        "ct": 2,
+        "wt": 2055,
+        "cpu": 1944,
+        "mu": 2944,
+        "pmu": 0
+    },
+    "tideways_xhprof_disable": {
+        "ct": 1,
+        "wt": 5,
+        "cpu": 4,
+        "mu": 256,
+        "pmu": 0
+    },
+    "App\\fib@4==>App\\fib@5": {
+        "ct": 32,
+        "wt": 2003,
+        "cpu": 1899,
+        "mu": 2144,
+        "pmu": 0
+    },
+    "count@1==>count@2": {
+        "ct": 1,
+        "wt": 1,
+        "cpu": 1,
+        "mu": 128,
+        "pmu": 0
+    },
+    "App\\fib@8==>App\\fib@9": {
+        "ct": 438,
+        "wt": 1218,
+        "cpu": 1166,
+        "mu": 1248,
+        "pmu": 0
+    },
+    "App\\fib@12==>App\\fib@13": {
+        "ct": 26,
+        "wt": 17,
+        "cpu": 14,
+        "mu": 352,
+        "pmu": 0
+    },
+    "main()": {
+        "ct": 1,
+        "wt": 5,
+        "cpu": 3,
+        "mu": 128,
+        "pmu": 0
+    },
+    "tideways_xhprof_disable==>tideways_xhprof_disable@1": {
+        "ct": 1,
+        "wt": 2,
+        "cpu": 2,
+        "mu": 128,
+        "pmu": 0
+    },
+    "App\\fib@3==>App\\fib@4": {
+        "ct": 16,
+        "wt": 2035,
+        "cpu": 1923,
+        "mu": 2368,
+        "pmu": 0
+    },
+    "App\\fib@7==>App\\fib@8": {
+        "ct": 254,
+        "wt": 1604,
+        "cpu": 1484,
+        "mu": 1472,
+        "pmu": 0
+    },
+    "App\\fib@11==>App\\fib@12": {
+        "ct": 134,
+        "wt": 107,
+        "cpu": 97,
+        "mu": 576,
+        "pmu": 0
+    },
+    "App\\fib@2==>App\\fib@3": {
+        "ct": 8,
+        "wt": 2046,
+        "cpu": 1936,
+        "mu": 2592,
+        "pmu": 0
+    },
+    "App\\work==>App\\fib": {
+        "ct": 1,
+        "wt": 2059,
+        "cpu": 1946,
+        "mu": 3072,
+        "pmu": 0
+    },
+    "App\\fib@6==>App\\fib@7": {
+        "ct": 128,
+        "wt": 1837,
+        "cpu": 1744,
+        "mu": 1696,
+        "pmu": 0
+    },
+    "App\\work": {
+        "ct": 1,
+        "wt": 4370,
+        "cpu": 2009,
+        "mu": 4952,
+        "pmu": 0
+    },
+    "App\\fib@10==>App\\fib@11": {
+        "ct": 352,
+        "wt": 345,
+        "cpu": 330,
+        "mu": 800,
+        "pmu": 0
+    },
+    "App\\fib@1==>App\\fib@2": {
+        "ct": 4,
+        "wt": 2052,
+        "cpu": 1939,
+        "mu": 2816,
+        "pmu": 0
+    }
+}

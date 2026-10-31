@@ -16,54 +16,15 @@ fn helper(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<ProfileReport> {
-    if crate::php::spx::is_snapshot_name(path) {
-        return crate::php::spx::load_snapshot(path);
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("txt" | "log")
-    ) {
-        let mut prefix = Vec::new();
-        std::fs::File::open(path)?
-            .take(64 * 1024)
-            .read_to_end(&mut prefix)?;
-        if String::from_utf8_lossy(&prefix).contains("*** SPX Report ***") {
-            return crate::php::spx::load_snapshot(path);
-        }
-    }
-    let xhprof_file = name.ends_with(".xhprof.json") || name.ends_with(".tideways.json");
-    let serialized_file = matches!(
-        path.extension().and_then(|extension| extension.to_str()),
-        Some("xhprof" | "tideways")
-    ) || name.ends_with(".xhprof.ser")
-        || name.ends_with(".tideways.ser");
-    if serialized_file {
-        let limit = crate::php::xhprof_serialized::MAX_SERIALIZED_BYTES;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(limit + 1)
-            .read_to_end(&mut bytes)?;
-        anyhow::ensure!(
-            bytes.len() as u64 <= limit,
-            "PHP serialized XHProf snapshot exceeds the import limit"
-        );
-        let mut report = crate::php::xhprof_serialized::parse(&bytes)?;
-        report.raw_file = Some(path.into());
+    // Xdebug, SPX and XHProf / Tideways files by name (or SPX flat content).
+    if let Some(report) = crate::php::snapshots::import(path)? {
         return Ok(report);
     }
     if path
         .extension()
         .is_some_and(|extension| extension == "json")
     {
-        let limit = if xhprof_file {
-            crate::php::xhprof::MAX_JSON_BYTES
-        } else {
-            64 * 1024 * 1024
-        };
+        let limit = 64 * 1024 * 1024;
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
             .take(limit + 1)
@@ -73,7 +34,7 @@ pub fn import_report(path: &Path, python: &Path, root: &Path) -> anyhow::Result<
             "Profiler JSON exceeds the {limit}-byte import limit"
         );
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-        if xhprof_file || crate::php::xhprof::looks_like(&value) {
+        if crate::php::xhprof::looks_like(&value) {
             anyhow::ensure!(
                 bytes.len() as u64 <= crate::php::xhprof::MAX_JSON_BYTES,
                 "XHProf JSON exceeds the import limit"

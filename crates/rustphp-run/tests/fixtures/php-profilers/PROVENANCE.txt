@@ -1,0 +1,22 @@
+Recorded PHP profiler snapshots (not hand-written) for the Profiler import tests.
+
+Recorded 2026-10-31 inside a Docker image built FROM php:8.3-cli (PHP 8.3) with
+the real extensions compiled from source / PECL:
+  php-spx 0.4.22      (git clone https://github.com/NoiseByNorthwest/php-spx, phpize/make)
+  tideways_xhprof 5.0.4 (git clone https://github.com/tideways/php-xhprof-extension, phpize/make)
+  xhprof 2.3.10       (pecl install xhprof)
+The workload is profile_me.php (this directory), run from /work inside the container,
+so SPX records the main script as the symbol "/work/profile_me.php".
+
+  spx-full-*.json + spx-full-*.txt.gz
+      SPX_ENABLED=1 SPX_REPORT=full php -dextension=spx.so profile_me.php
+      (the full reporter's metadata/event pair; wall_time_ms, call counts, wt + zm metrics)
+  spx-flat.txt
+      SPX_ENABLED=1 SPX_REPORT=fp SPX_FP_LIVE=0 SPX_FP_LIMIT=10 SPX_METRICS=wt,zm php -dextension=spx.so profile_me.php
+      (stderr of the flat reporter, including the "14@App\fib" recursion-depth marker)
+  profile_me.xhprof.json / profile_me.xhprof
+      xhprof_enable(XHPROF_FLAGS_CPU | XHPROF_FLAGS_MEMORY); require profile_me.php;
+      $data = xhprof_disable(); json_encode($data, JSON_PRETTY_PRINT) / serialize($data)
+  profile_me.tideways.json / profile_me.tideways
+      tideways_xhprof_enable(TIDEWAYS_XHPROF_FLAGS_CPU | TIDEWAYS_XHPROF_FLAGS_MEMORY); require profile_me.php;
+      $data = tideways_xhprof_disable(); json_encode(...) / serialize($data)

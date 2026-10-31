@@ -76,7 +76,7 @@ impl ProfilerPanel {
         let mut operation = None;
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.file_path).hint_text(
-                ".pstat / .json / .xhprof.json / .spx / spx-full-*.json / cachegrind.out.* / .svg path",
+                ".pstat / .json / cachegrind.out.* / spx-full-*.json / .xhprof(.json) / .tideways(.json) / .svg path",
             ));
             for (label, action) in [
                 ("Open profile file", 0),
@@ -154,8 +154,8 @@ impl ProfilerPanel {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = match action {
-                0 | 2 if rustphp_run::php::xdebug_profile::is_snapshot_name(&path) => {
-                    rustphp_run::php::xdebug_profile::load_snapshot_for_project_server(
+                0 | 2 if rustphp_run::php::snapshots::is_snapshot_name(&path) => {
+                    rustphp_run::php::snapshots::load_for_project_server(
                         &path,
                         &root,
                         server.as_deref(),

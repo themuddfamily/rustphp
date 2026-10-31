@@ -402,8 +402,17 @@ impl IdeApp {
         };
         // PHP configurations: bind the configured / project interpreter (local
         // executable, or a remote target's wrapped command) for this launch.
+        let php = cfg
+            .type_options
+            .as_ref()
+            .is_some_and(|spec| spec.kind.is_php());
         let binding = if mode == RunMode::Run {
             self.bind_php_run_launch(cfg)
+        } else if mode == RunMode::Profile && php {
+            // `start_php_profile` binds the interpreter itself: Xdebug flags
+            // for a local PHP, or the remote target's wrapped command line.
+            // Binding here as well would wrap a Docker/SSH launch twice.
+            Ok((cfg, None, None))
         } else {
             self.bind_php_launch(cfg)
                 .map(|(cfg, mapper)| (cfg, mapper, None))

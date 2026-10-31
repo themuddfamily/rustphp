@@ -2,7 +2,8 @@
 //! no call relationships; preserve that limitation in the report model.
 //! Format/units: upstream spx_reporter_fp.c, spx_metric.c and spx_fmt.c.
 use super::{
-    metric_unit, FunctionStats, ProfileMetric, ProfileReport, TimeMetric, MAX_FUNCTIONS, MAX_REPORT,
+    metric_unit, symbol_location, FunctionStats, ProfileMetric, ProfileReport, TimeMetric,
+    MAX_FUNCTIONS, MAX_REPORT,
 };
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, HashSet};
@@ -188,8 +189,10 @@ pub fn parse_flat(text: &str) -> Result<ProfileReport> {
             metric.own.push(own);
             metric.inclusive.push(inclusive);
         }
+        let (file, line) = symbol_location(name);
         functions.push(FunctionStats {
-            file: "<SPX symbol>".into(),
+            file,
+            line,
             name: name.into(),
             ncalls: calls.round() as u64,
             primitive_calls: calls.round() as u64,

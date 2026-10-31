@@ -1,0 +1,23 @@
+613
+
+*** SPX Report ***
+
+Global stats:
+
+  Called functions    :     2.0K
+  Distinct functions  :        5
+
+  Wall time           :   16.2ms
+  ZE memory usage     :   53.8KB
+
+Flat profile:
+
+ Wall time           | ZE memory usage     |
+ Inc.     | *Exc.    | Inc.     | Exc.     | Called   | Function
+----------+----------+----------+----------+----------+----------
+    2.4ms |    2.3ms |       0B |    -384B |        1 | App\work
+  108.4us |  108.4us |       0B |       0B |     2.0K | 14@App\fib
+    2.4ms |   51.9us |      32B |      32B |        1 | /work/profile_me.php
+   13.3us |   13.3us |     384B |     384B |        3 | App\Greeter::greet
+    3.0us |    3.0us |       0B |       0B |        1 | App\Greeter::count
+

@@ -388,37 +388,16 @@ pub fn load_snapshot_for_project(path: &Path, root: &Path) -> Result<ProfileRepo
 }
 
 /// Uses the named PHP server's mappings, or the single mapped server if no
-/// server is selected. A missing or ambiguous explicit choice is an error.
+/// server is selected. A missing or ambiguous explicit choice is an error
+/// (see `php::snapshots::project_server_mappings`).
 pub fn load_snapshot_for_project_server(
     path: &Path,
     root: &Path,
     server_name: Option<&str>,
 ) -> Result<ProfileReport> {
     let mut report = load_snapshot(path)?;
-    let settings = rustphp_project::php::PhpProjectSettings::load(root);
-    let servers: Vec<_> = settings
-        .servers
-        .iter()
-        .map(|server| (server.name.as_str(), server.path_mappings(root)))
-        .filter(|(_, mappings)| !mappings.is_empty())
-        .collect();
-    let mappings = if let Some(name) = server_name {
-        let mut matches = servers.iter().filter(|(server, _)| *server == name);
-        let selected = matches.next().ok_or_else(|| {
-            anyhow::anyhow!("PHP server '{name}' has no configured path mappings")
-        })?;
-        anyhow::ensure!(
-            matches.next().is_none(),
-            "More than one PHP server named '{name}'"
-        );
-        Some(&selected.1)
-    } else if servers.len() == 1 {
-        Some(&servers[0].1)
-    } else {
-        None
-    };
-    if let Some(mappings) = mappings {
-        map_report_paths(&mut report, mappings);
+    if let Some(mappings) = super::snapshots::project_server_mappings(root, server_name)? {
+        map_report_paths(&mut report, &mappings);
     }
     Ok(report)
 }
