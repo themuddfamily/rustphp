@@ -618,8 +618,6 @@ enum ChoiceKind {
     Surround,
     LiveTemplate,
     PasteHistory,
-    /// Add `use` statements for pasted PHP code (Ask).
-    PhpPasteImports,
     PhpDataSources,
     CopyPath,
     Bookmarks,
@@ -5620,7 +5618,6 @@ impl IdeApp {
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
             ChoiceKind::PhpDataSources => self.php_data_source_chosen(idx),
-            ChoiceKind::PhpPasteImports => self.php_paste_imports_chosen(key),
             #[cfg(feature = "python")]
             ChoiceKind::Extract(kind) => {
                 if let Some(r) = self.extract_candidates.get(idx).copied() {
@@ -14100,6 +14097,7 @@ impl eframe::App for IdeApp {
         self.live_template_choices_ui(&ctx);
         self.generate_methods_popup(&ctx);
         self.php_generate_window(&ctx);
+        self.php_paste_imports_window(&ctx);
         self.stack_trace_analysis_ui(&ctx);
         self.diff_asset_windows(&ctx);
         self.poll_directory_comparison(&ctx);

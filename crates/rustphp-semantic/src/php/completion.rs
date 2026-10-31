@@ -1310,7 +1310,13 @@ fn keyword_items(words: &[&str], out: &mut PhpCompletion, priority: u8) {
 }
 
 fn excluded(fqn: &str, options: &CompletionOptions) -> bool {
-    options.excluded.iter().any(|e| {
+    is_excluded(fqn, &options.excluded)
+}
+
+/// Whether `fqn` (or a namespace containing it) is listed in Settings ›
+/// Editor › General › Auto Import › PHP › Exclude from import and completion.
+pub fn is_excluded(fqn: &str, excluded: &[String]) -> bool {
+    excluded.iter().any(|e| {
         let e = e.trim().trim_start_matches('\\');
         !e.is_empty()
             && fqn.len() >= e.len()
@@ -1463,8 +1469,10 @@ fn attribute_site(file: &File) -> Option<u64> {
         .find(|node| kind_of(node) == Some(N::AttributeGroup))?;
     let target = group.parent()?;
     match kind_of(&target)? {
-        N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl => Some(ATTRIBUTE_CLASS),
-        N::FunctionDecl => Some(ATTRIBUTE_FUNCTION),
+        N::ClassDecl | N::InterfaceDecl | N::TraitDecl | N::EnumDecl | N::AnonymousClass => {
+            Some(ATTRIBUTE_CLASS)
+        }
+        N::FunctionDecl | N::Closure | N::ArrowFunction => Some(ATTRIBUTE_FUNCTION),
         N::MethodDecl => Some(ATTRIBUTE_METHOD),
         N::PropertyDecl => Some(ATTRIBUTE_PROPERTY),
         N::ConstDecl | N::ClassConstDecl | N::EnumCase => Some(ATTRIBUTE_CONSTANT),

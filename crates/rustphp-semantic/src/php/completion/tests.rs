@@ -493,6 +493,68 @@ fn attribute_completion_filters_classes_and_known_targets() {
 }
 
 #[test]
+fn attribute_completion_covers_constant_case_closure_and_anonymous_targets() {
+    let source = MemorySource::new();
+    for (path, code) in MODELS {
+        source.insert(*path, code);
+    }
+    source.insert(
+        "/p/src/attributes.php",
+        include_str!("../../../tests/fixtures/php-attributes/classes.php"),
+    );
+    source.insert(
+        "/p/src/more_attributes.php",
+        "<?php namespace Demo\\Attributes;\n#[\\Attribute(\\Attribute::TARGET_CLASS_CONSTANT)]\nclass Tag {}\n#[\\Attribute(\\Attribute::TARGET_ALL | \\Attribute::IS_REPEATABLE)]\nclass Repeated {}\n#[\\Attribute(63)]\nclass Numeric {}\n",
+    );
+    let db = PhpDb::new(Arc::new(source));
+    // Class constants and enum cases are TARGET_CLASS_CONSTANT sites.
+    let c = basic(&db, "<?php namespace App;\nclass C { #[|] const X = 1; }\n");
+    let names = labels(&c);
+    for expected in ["Tag", "Repeated", "Numeric", "Anywhere"] {
+        assert!(names.contains(&expected.into()), "{expected}: {names:?}");
+    }
+    for excluded in ["Entity", "Route", "Field", "Regular"] {
+        assert!(!names.contains(&excluded.into()), "{excluded}: {names:?}");
+    }
+    let c = basic(&db, "<?php namespace App;\nenum E { #[Ta|] case A; }\n");
+    assert!(labels(&c).contains(&"Tag".into()), "{:?}", labels(&c));
+    // Closures and arrow functions take function attributes.
+    let c = basic(&db, "<?php namespace App;\n$f = #[|] function () {};\n");
+    let names = labels(&c);
+    assert!(names.contains(&"Route".into()), "{names:?}");
+    assert!(!names.contains(&"Entity".into()), "{names:?}");
+    let c = basic(&db, "<?php namespace App;\n$f = #[Ro|] fn () => 1;\n");
+    assert!(labels(&c).contains(&"Route".into()), "{:?}", labels(&c));
+    // Anonymous classes take class attributes.
+    let c = basic(&db, "<?php namespace App;\n$o = new #[|] class {};\n");
+    let names = labels(&c);
+    assert!(names.contains(&"Entity".into()), "{names:?}");
+    assert!(!names.contains(&"Route".into()), "{names:?}");
+    // The chosen attribute class is imported like any other class.
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\n#[Ent|] class C {}\n",
+        &CompletionOptions::default(),
+    );
+    let (index, entity) = find(&c, "Entity").expect("attribute class");
+    assert_eq!(entity.insert, "Entity");
+    assert_eq!(
+        c.imports[index],
+        Some(("use".to_string(), "Demo\\Attributes\\Entity".to_string()))
+    );
+    // Excluded namespaces hide their attribute classes too.
+    let (c, _) = run(
+        &db,
+        "<?php namespace App;\n#[|] class C {}\n",
+        &CompletionOptions {
+            excluded: vec!["Demo\\Attributes".into()],
+            ..CompletionOptions::default()
+        },
+    );
+    assert!(!labels(&c).contains(&"Entity".into()), "{:?}", labels(&c));
+}
+
+#[test]
 fn attribute_aliases_do_not_hide_regular_class_completion() {
     let source = MemorySource::new();
     for (path, code) in MODELS {
