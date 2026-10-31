@@ -14,6 +14,23 @@ pub struct TemplateDeclaration {
     pub default: Option<PhpType>,
 }
 
+/// When a successfully completed call guarantees an asserted type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssertionWhen {
+    Always,
+    IfTrue,
+    IfFalse,
+}
+
+/// Inert assertion metadata; targets contain no initial `$`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocAssertion {
+    pub when: AssertionWhen,
+    pub target: String,
+    pub ty: PhpType,
+    pub negated: bool,
+}
+
 /// A parsed PHPDoc block.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocBlock {
@@ -22,6 +39,7 @@ pub struct DocBlock {
     /// `@param T $name`.
     pub params: Vec<(String, PhpType)>,
     pub return_type: Option<PhpType>,
+    pub assertions: Vec<DocAssertion>,
     /// `@property T $name` (`read`, `write` flags for `-read`/`-write`).
     pub properties: Vec<DocProperty>,
     pub methods: Vec<DocMethod>,
@@ -159,6 +177,7 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
     let mut prefixed_params: Vec<String> = Vec::new();
     let mut prefixed_templates: Vec<String> = Vec::new();
     let mut prefixed_var = false;
+    let mut prefixed_assertions = Vec::new();
     let mut description = Vec::new();
     // Join continuation lines of multi-line types (`@return array{\n a: int\n}`).
     let mut tags: Vec<String> = Vec::new();
@@ -183,6 +202,33 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
         let prefixed = full_tag.starts_with("psalm-") || full_tag.starts_with("phpstan-");
         let tag = strip_prefixes(full_tag);
         match tag {
+            "assert" | "assert-if-true" | "assert-if-false" => {
+                let when = match tag {
+                    "assert-if-true" => AssertionWhen::IfTrue,
+                    "assert-if-false" => AssertionWhen::IfFalse,
+                    _ => AssertionWhen::Always,
+                };
+                if let Some(assertion) = parse_assertion(body, names, when) {
+                    let key = (when, assertion.target.clone());
+                    if !prefixed && prefixed_assertions.contains(&key) {
+                        continue;
+                    }
+                    let existing = block
+                        .assertions
+                        .iter()
+                        .position(|a| a.when == when && a.target == assertion.target);
+                    if let Some(index) = existing {
+                        block.assertions[index] = assertion;
+                    } else if block.assertions.len() < 64 {
+                        block.assertions.push(assertion);
+                    } else {
+                        continue;
+                    }
+                    if prefixed && !prefixed_assertions.contains(&key) {
+                        prefixed_assertions.push(key);
+                    }
+                }
+            }
             "var" => {
                 if let Some((ty, used)) = parse_doc_type(body, names) {
                     let name = variable_name(&body[used..]);
@@ -331,6 +377,46 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
     block
 }
 
+// Contracts: https://phpstan.org/writing-php-code/narrowing-types and
+// https://psalm.dev/docs/annotating_code/adding_assertions/ . Only static
+// parameter/property paths are represented; method calls and equality
+// assertions need distinct semantics and must not become ordinary narrowing.
+fn parse_assertion(body: &str, names: &dyn TypeNames, when: AssertionWhen) -> Option<DocAssertion> {
+    let body = body.trim_start();
+    let (negated, body) = body.strip_prefix('!').map_or((false, body), |s| (true, s));
+    if body.starts_with(['=', '!']) {
+        return None;
+    }
+    let (ty, used) = parse_doc_type(body, names)?;
+    super::types::parse_doc_type_str(&body[..used], names)?;
+    let rest = &body[used..];
+    // The type and target must be separated, never repaired by truncation.
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let token = rest.split_whitespace().next()?.strip_prefix('$')?;
+    let mut count = 0;
+    for segment in token.split("->") {
+        count += 1;
+        if count > 9 {
+            return None;
+        }
+        let mut chars = segment.chars();
+        let first = chars.next()?;
+        if !(first == '_' || first.is_alphabetic())
+            || !chars.all(|c| c == '_' || c.is_alphanumeric())
+        {
+            return None;
+        }
+    }
+    Some(DocAssertion {
+        when,
+        target: token.to_owned(),
+        ty,
+        negated,
+    })
+}
+
 /// Whether brackets are still open (a type continues on the next line).
 fn unbalanced(text: &str) -> bool {
     let mut depth = 0i32;
@@ -410,6 +496,82 @@ fn parse_method(body: &str, names: &dyn TypeNames) -> Option<DocMethod> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assertions_preserve_timings_negation_and_per_target_prefix_precedence() {
+        let block = parse(
+            r#"/**
+ * @assert object $value
+ * @phpstan-assert string $value
+ * @assert bool $value
+ * @psalm-assert int $value
+ * @assert string $other
+ * @psalm-assert-if-true !null $value
+ * @phpstan-assert-if-false int $this->state Description
+ * @assert-if-true bool $other
+ */"#,
+            &Ns,
+        );
+        assert_eq!(block.assertions.len(), 5);
+        let value = &block.assertions[0];
+        assert_eq!(
+            (value.when, value.target.as_str(), &value.ty, value.negated),
+            (AssertionWhen::Always, "value", &PhpType::Int, false)
+        );
+        assert_eq!(block.assertions[1].target, "other");
+        assert_eq!(
+            (
+                block.assertions[2].when,
+                &block.assertions[2].ty,
+                block.assertions[2].negated
+            ),
+            (AssertionWhen::IfTrue, &PhpType::Null, true)
+        );
+        assert_eq!(
+            (
+                block.assertions[3].when,
+                block.assertions[3].target.as_str()
+            ),
+            (AssertionWhen::IfFalse, "this->state")
+        );
+        assert_eq!(block.assertions[4].when, AssertionWhen::IfTrue);
+    }
+
+    #[test]
+    fn assertions_reject_unsupported_targets_instead_of_truncating_them() {
+        for target in [
+            "$x->method()",
+            "$x[0]",
+            "$x->$dynamic",
+            "$x?->field",
+            "$x->",
+            "$1x",
+            "$x,y",
+            "x",
+            "$x->a->b->c->d->e->f->g->h->i",
+        ] {
+            assert!(
+                parse(&format!("/** @phpstan-assert int {target} */"), &Ns)
+                    .assertions
+                    .is_empty(),
+                "{target}"
+            );
+        }
+        for ty in ["=int", "!=int", "!!int"] {
+            assert!(
+                parse(&format!("/** @psalm-assert {ty} $x */"), &Ns)
+                    .assertions
+                    .is_empty(),
+                "{ty}"
+            );
+        }
+        let block = parse("/** @assert int $x->a->b->c->d->e->f->g->h */", &Ns);
+        assert_eq!(block.assertions.len(), 1);
+        let tags = (0..70)
+            .map(|i| format!(" * @assert int $x{i}\n"))
+            .collect::<String>();
+        assert_eq!(parse(&format!("/**\n{tags} */"), &Ns).assertions.len(), 64);
+    }
 
     struct Ns;
     impl TypeNames for Ns {

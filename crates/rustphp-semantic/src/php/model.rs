@@ -514,6 +514,40 @@ fn function_info(path: &Path, node: &PhpSyntaxNode, names: &NameContext) -> Opti
     })
 }
 
+/// Assertion metadata belongs to the exact physical callable declaration.
+/// The caller supplies its captured parse; no filesystem or runtime lookup occurs.
+pub fn declaration_assertions(
+    root: &PhpSyntaxNode,
+    declaration: TextRange,
+) -> Vec<phpdoc::DocAssertion> {
+    let Some(callable) = root
+        .covering_element(declaration)
+        .ancestors()
+        .find_map(FunctionLike::cast)
+        .filter(|f| {
+            matches!(
+                f,
+                FunctionLike::FunctionDecl(_) | FunctionLike::MethodDecl(_)
+            )
+        })
+    else {
+        return Vec::new();
+    };
+    // Cheap pre-check: most declarations carry no assertion tags at all.
+    if !doc_comment(callable.syntax()).is_some_and(|doc| doc.text().contains("assert")) {
+        return Vec::new();
+    }
+    let mut names = NameContext::at(root, callable.syntax().text_range().start());
+    for owner in callable.syntax().ancestors() {
+        if let Some(doc) = doc_comment(&owner) {
+            names.templates.extend(phpdoc::template_names(doc.text()));
+        }
+    }
+    doc_of(callable.syntax(), &names)
+        .map(|doc| doc.assertions)
+        .unwrap_or_default()
+}
+
 /// The classes of `@throws` tags.
 fn throws_of(doc: &DocBlock) -> Vec<String> {
     doc.throws

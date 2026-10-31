@@ -21,6 +21,8 @@
 
 #[path = "infer_arrays.rs"]
 mod arrays;
+#[path = "infer_assertions.rs"]
+mod assertions;
 #[path = "infer_callable.rs"]
 pub(crate) mod callable;
 #[path = "infer_enums.rs"]
@@ -852,6 +854,15 @@ impl<'a> Analyzer<'a> {
         if let Some(narrowed) = self.array_narrow(cond, &env) {
             return narrowed;
         }
+        if matches!(
+            kind(cond),
+            Some(N::FuncCall | N::MethodCall | N::StaticCall)
+        ) {
+            // `@phpstan-assert-if-true`/`-if-false` (and the Psalm spellings).
+            if let Some(branches) = self.assertion_branches(cond, &env) {
+                return branches;
+            }
+        }
         match kind(cond) {
             Some(N::ParenExpr) => match parts.first() {
                 Some(inner) => self.narrow(inner, env),
@@ -1215,6 +1226,16 @@ impl<'a> Analyzer<'a> {
                     env,
                 });
             }
+        }
+        if ty != PhpType::Never
+            && matches!(
+                kind(node),
+                Some(N::FuncCall | N::MethodCall | N::StaticCall)
+            )
+        {
+            // `@phpstan-assert`/`@psalm-assert` hold once the call completed
+            // normally; the throw edge above kept the pre-call environment.
+            self.apply_call_assertions(node, env);
         }
         let ty = if ty.contains_dependent() {
             self.db.evaluate_dependent_type(
