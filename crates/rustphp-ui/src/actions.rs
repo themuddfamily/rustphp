@@ -198,6 +198,8 @@ actions! {
     ReportIdeIssue => ("ReportIdeIssue", "Report a RustPHP Issue", []),
     AnalyzeStackTrace => ("AnalyzeStackTrace", "Analyze Stack Trace or Thread Dump…", []),
     AnalyzeXdebugSnapshot => ("PhpAnalyzeXdebugSnapshot", "Analyze Xdebug Profiler Snapshot…", []),
+    PhpRegisterIde => ("PhpDbgpProxyRegister", "Register IDE…", []),
+    PhpCancelIdeRegistration => ("PhpDbgpProxyCancel", "Cancel IDE registration", []),
     DebugLogSettings => ("DebugLogSettings", "Debug Log Settings…", []),
     LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
     DeploymentConfiguration => ("Deployment.Configuration", "Configuration…", []),

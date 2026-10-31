@@ -1665,6 +1665,12 @@ impl IdeApp {
             }
         });
         ui.label(egui::RichText::new(tr_static("DBGp proxy")).strong());
+        ui.label(
+            egui::RichText::new(tr_static(
+                "Register this IDE's listening port under your IDE key with a team debug proxy (also in Tools › Xdebug).",
+            ))
+            .color(dim),
+        );
         let mut register = None;
         egui::Grid::new("php-dbgp-proxy")
             .num_columns(2)
@@ -1676,8 +1682,15 @@ impl IdeApp {
                 ui.text_edit_singleline(&mut d.proxy_address);
                 ui.end_row();
             });
+        let proxy_filled = !d.proxy_idekey.trim().is_empty() || !d.proxy_address.trim().is_empty();
+        let validation =
+            super::php_proxy_ui::PhpProxyUi::validate(&d.proxy_address, &d.proxy_idekey);
+        if let (true, Err(hint)) = (proxy_filled, &validation) {
+            ui.colored_label(ui.visuals().warn_fg_color, hint);
+        }
+        let proxy_busy = self.php_proxy.busy();
         ui.horizontal(|ui| {
-            let ready = !d.proxy_idekey.trim().is_empty() && !d.proxy_address.trim().is_empty();
+            let ready = validation.is_ok() && !proxy_busy;
             if ui
                 .add_enabled(ready, egui::Button::new(tr_static("Register IDE")))
                 .clicked()
@@ -1693,29 +1706,28 @@ impl IdeApp {
             {
                 register = Some(false);
             }
+            if proxy_busy {
+                ui.spinner();
+            }
         });
         let changed = page.project.debug != before;
         if changed {
             page.save_project(&root);
         }
         if let Some(register) = register {
-            let proxy = page.project.debug.proxy_address.trim().to_string();
-            let key = page.project.debug.proxy_idekey.trim().to_string();
-            let result = if register {
-                match self.ensure_php_listening() {
-                    Some(port) => rustphp_debug::php::proxy::register(&proxy, port, &key)
-                        .map(|_| format!("Registered IDE key '{key}' with the DBGp proxy {proxy}")),
-                    None => Err(anyhow::anyhow!("not listening for debug connections")),
-                }
-            } else {
-                rustphp_debug::php::proxy::unregister(&proxy, &key)
-                    .map(|_| format!("Cancelled the registration of '{key}' at {proxy}"))
-            };
-            self.settings_ui.php.message = Some(match result {
-                Ok(message) => message,
-                Err(error) => format!("DBGp proxy: {error}"),
-            });
+            let proxy = page.project.debug.proxy_address.clone();
+            let key = page.project.debug.proxy_idekey.clone();
+            // The proxyinit / proxystop exchange runs off the UI thread; the
+            // outcome is a notification and the status line below.
+            self.php_proxy_request(register, &proxy, &key);
             return;
+        }
+        if let Some(status) = self.php_proxy.status_line() {
+            let color = match &self.php_proxy.last_result {
+                Some(Err(_)) => ui.visuals().error_fg_color,
+                _ => dim,
+            };
+            ui.label(egui::RichText::new(status).color(color));
         }
         let page = &mut self.settings_ui.php;
         if let Some(message) = &page.message {
