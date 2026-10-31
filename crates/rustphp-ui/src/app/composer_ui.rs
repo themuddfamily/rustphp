@@ -44,101 +44,7 @@ pub(super) struct ComposerUi {
     completion_fetch: Option<(crossbeam_channel::Receiver<()>, egui::Id, u64)>,
 }
 
-/// Runs Composer through a configured PHP interpreter (local or remote:
-/// Docker, Compose, SSH, WSL, Vagrant) of `rustphp_project::php`.
-#[derive(Debug)]
-struct InterpreterLauncher {
-    interpreter: rustphp_project::php::PhpInterpreter,
-    root: PathBuf,
-}
-
-impl InterpreterLauncher {
-    fn command_line(
-        &self,
-        program: &str,
-        args: &[String],
-        cwd: &Path,
-    ) -> Result<rustphp_project::php::remote::CommandLine, String> {
-        if self.interpreter.target.is_remote()
-            && self.interpreter.map_to_remote(&self.root, cwd).is_none()
-        {
-            return Err("Composer project directory has no PHP interpreter path mapping".into());
-        }
-        // `php <args>` maps straight to the interpreter; another program
-        // (the environment's `composer`) is started by PHP itself, so every
-        // transport the interpreter model supports works unchanged.
-        let php_args: Vec<String> = if program == self.php() {
-            args.to_vec()
-        } else {
-            let argv: Vec<String> = std::iter::once(program.to_string())
-                .chain(args.iter().cloned())
-                .map(|a| format!("'{}'", a.replace('\\', "\\\\").replace('\'', "\\'")))
-                .collect();
-            vec![
-                "-r".into(),
-                format!(
-                    "$p = proc_open([{}], [STDIN, STDOUT, STDERR], $pipes); exit($p === false ? 127 : proc_close($p));",
-                    argv.join(", ")
-                ),
-            ]
-        };
-        let line = self
-            .interpreter
-            .command_line(&self.root, &php_args, Some(cwd))?;
-        Ok(line)
-    }
-}
-
-impl PhpLauncher for InterpreterLauncher {
-    fn label(&self) -> String {
-        self.interpreter.name.clone()
-    }
-
-    fn php(&self) -> String {
-        self.interpreter.php.clone()
-    }
-
-    fn command(
-        &self,
-        program: &str,
-        args: &[String],
-        cwd: &Path,
-    ) -> Result<std::process::Command, String> {
-        let line = self.command_line(program, args, cwd)?;
-        if line.password_key.is_some() {
-            return Err("SSH password authentication requires an owned Composer command".into());
-        }
-        Ok(line.to_command())
-    }
-
-    fn prepare_command(
-        &self,
-        program: &str,
-        args: &[String],
-        cwd: &Path,
-    ) -> Result<composer::PreparedPhpCommand, String> {
-        let line = self.command_line(program, args, cwd)?;
-        let mut command = line.to_command();
-        let credentials = line
-            .prepare_credentials(&mut command)?
-            .map(|bridge| Box::new(bridge) as Box<dyn Send>);
-        Ok(composer::PreparedPhpCommand {
-            command,
-            credentials,
-        })
-    }
-
-    fn map_path(&self, local: &Path) -> Result<String, String> {
-        self.interpreter
-            .map_to_remote(&self.root, local)
-            .ok_or_else(|| {
-                format!(
-                    "Composer path {} has no interpreter mapping",
-                    local.display()
-                )
-            })
-    }
-}
+use rustphp_run::php::InterpreterLauncher;
 
 /// Whether `path` is a `composer.json`.
 pub(super) fn is_composer_json(path: Option<&Path>) -> bool {
@@ -167,10 +73,7 @@ impl IdeApp {
         let key = (root.to_path_buf(), interpreter.clone());
         if self.composer_ui.launcher_for.as_ref() != Some(&key) {
             self.composer_ui.launcher = interpreter.map(|interpreter| {
-                Arc::new(InterpreterLauncher {
-                    interpreter,
-                    root: root.to_path_buf(),
-                }) as Arc<dyn PhpLauncher>
+                Arc::new(InterpreterLauncher::new(interpreter, root)) as Arc<dyn PhpLauncher>
             });
             self.composer_ui.launcher_for = Some(key);
         }
@@ -912,8 +815,8 @@ mod tests {
 
         let root = PathBuf::from("/project/app");
         let docker = composer::ComposerExecutable::Interpreter {
-            launcher: Arc::new(InterpreterLauncher {
-                interpreter: PhpInterpreter::remote(
+            launcher: Arc::new(InterpreterLauncher::new(
+                PhpInterpreter::remote(
                     "Docker PHP",
                     PhpTarget::Docker(DockerTarget {
                         image: "php:8.3-cli".into(),
@@ -921,8 +824,8 @@ mod tests {
                     }),
                     "php",
                 ),
-                root: root.clone(),
-            }),
+                root.clone(),
+            )),
             phar: Some(root.join("composer.phar")),
         };
         let (command, _) = docker.command(&root, &["install".into()]).unwrap();
@@ -947,10 +850,7 @@ mod tests {
             .path_mappings
             .push(PathMapping::new(&root, "/srv/app"));
         let compose = composer::ComposerExecutable::Interpreter {
-            launcher: Arc::new(InterpreterLauncher {
-                interpreter,
-                root: root.clone(),
-            }),
+            launcher: Arc::new(InterpreterLauncher::new(interpreter, root.clone())),
             phar: Some(root.join("composer.phar")),
         };
         let (command, _) = compose.command(&root, &["validate".into()]).unwrap();
@@ -1019,17 +919,17 @@ mod tests {
         use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
 
         let root = PathBuf::from("/project/app");
-        let invalid = InterpreterLauncher {
-            interpreter: PhpInterpreter::remote(
+        let invalid = InterpreterLauncher::new(
+            PhpInterpreter::remote(
                 "Docker PHP",
                 PhpTarget::Docker(DockerTarget::default()),
                 "php",
             ),
-            root: root.clone(),
-        };
+            root.clone(),
+        );
         assert!(invalid.command("composer", &[], &root).is_err());
-        let valid = InterpreterLauncher {
-            interpreter: PhpInterpreter::remote(
+        let valid = InterpreterLauncher::new(
+            PhpInterpreter::remote(
                 "Docker PHP",
                 PhpTarget::Docker(DockerTarget {
                     image: "php:8.3-cli".into(),
@@ -1037,8 +937,8 @@ mod tests {
                 }),
                 "php",
             ),
-            root: root.clone(),
-        };
+            root.clone(),
+        );
         assert!(valid
             .command("composer", &[], Path::new("/other/project"))
             .is_err());
@@ -1278,8 +1178,8 @@ mod tests {
         let phar = root.join("composer.phar");
         std::fs::write(&phar, "<?php echo getcwd(), '|', implode('|', $argv);").unwrap();
         let executable = composer::ComposerExecutable::Interpreter {
-            launcher: Arc::new(InterpreterLauncher {
-                interpreter: PhpInterpreter::remote(
+            launcher: Arc::new(InterpreterLauncher::new(
+                PhpInterpreter::remote(
                     "Docker PHP",
                     PhpTarget::Docker(DockerTarget {
                         image: "php:8.3-cli".into(),
@@ -1288,8 +1188,8 @@ mod tests {
                     }),
                     "php",
                 ),
-                root: root.clone(),
-            }),
+                root.clone(),
+            )),
             phar: Some(phar),
         };
         let (code, stdout, stderr) = executable.run(&root, &["validate".into()]).unwrap();
@@ -1303,10 +1203,10 @@ mod tests {
 
     #[test]
     fn interpreter_launcher_runs_programs_through_php() {
-        let launcher = InterpreterLauncher {
-            interpreter: rustphp_project::php::PhpInterpreter::local("PHP", "/usr/bin/php"),
-            root: PathBuf::from("/p"),
-        };
+        let launcher = InterpreterLauncher::new(
+            rustphp_project::php::PhpInterpreter::local("PHP", "/usr/bin/php"),
+            PathBuf::from("/p"),
+        );
         let cmd = launcher
             .command(
                 "/usr/bin/php",
