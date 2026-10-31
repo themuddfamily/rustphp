@@ -102,11 +102,53 @@ fn main() {
         let (back, _) = reparse_with_kind(&new_parse, &new_text, undo, "", &text);
         parse = back;
     }
-    let block = kinds.get(&ReparseKind::Block).copied().unwrap_or(0);
+    report("1-char edits in bodies", &times, &kinds);
+
+    // Statement insertions between top-level declarations (file-level runs).
+    let mut times = Vec::new();
+    let mut kinds = std::collections::HashMap::new();
+    let positions: Vec<usize> = text
+        .match_indices("\nfunction ")
+        .map(|(i, _)| i + 1)
+        .step_by(text.matches("\nfunction ").count().max(100) / 100)
+        .collect();
+    let inserted = "$x = 1;\n";
+    for (n, &pos) in positions.iter().enumerate() {
+        let edit = TextRange::empty(TextSize::new(pos as u32));
+        let mut new_text = text.clone();
+        new_text.insert_str(pos, inserted);
+        let start = Instant::now();
+        let (new_parse, kind) = reparse_with_kind(&parse, &text, edit, inserted, &new_text);
+        times.push(start.elapsed());
+        *kinds.entry(kind).or_insert(0usize) += 1;
+        if n % 10 == 0 {
+            let fresh = rustphp_syntax::php::parse(&new_text);
+            assert_eq!(
+                fresh.green(),
+                new_parse.green(),
+                "incremental != full at {pos}"
+            );
+            assert_eq!(fresh.errors(), new_parse.errors());
+        }
+        let undo = TextRange::new(
+            TextSize::new(pos as u32),
+            TextSize::new((pos + inserted.len()) as u32),
+        );
+        let (back, _) = reparse_with_kind(&new_parse, &new_text, undo, "", &text);
+        parse = back;
+    }
+    report("statement insertions at file level", &times, &kinds);
+}
+
+fn report(what: &str, times: &[Duration], kinds: &std::collections::HashMap<ReparseKind, usize>) {
+    let count = |kind| kinds.get(&kind).copied().unwrap_or(0);
     println!(
-        "incremental (1-char edits in bodies): median {:?}, max {:?}; block re-parses {block}/{}",
-        median(times.clone()),
+        "incremental ({what}): median {:?}, max {:?}; block {}, file-run {}, full {} of {}",
+        median(times.to_vec()),
         times.iter().max().unwrap(),
+        count(ReparseKind::Block),
+        count(ReparseKind::FileRun),
+        count(ReparseKind::Full),
         times.len()
     );
 }

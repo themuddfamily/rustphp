@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 use rustc_hash::{FxHashMap, FxHasher};
+use rustphp_syntax::php::reparse::reparse_text;
 use rustphp_syntax::php::{parse, PhpParse};
 
 use super::model::{
@@ -1064,17 +1065,28 @@ impl PhpDb {
     }
 
     /// Uses `text` for `path` instead of the source (an open editor buffer).
+    ///
+    /// The buffer is re-parsed incrementally from the previous overlay's
+    /// cached parse (`rustphp_syntax::php::reparse`: an edited block or
+    /// file-level statement run is parsed again, the rest of the tree is
+    /// reused; the result equals a full parse). The parse is cached for
+    /// [`PhpDb::parse`], so the editor's next lookups do not parse again.
     pub fn set_overlay(&self, path: impl Into<PathBuf>, text: &str) {
         let path = path.into();
-        if self
-            .overlay
-            .read()
-            .get(&path)
-            .is_some_and(|old| old.as_ref() == text)
-        {
+        let previous = self.overlay.read().get(&path).cloned();
+        if previous.as_deref() == Some(text) {
             return;
         }
-        let parsed = parse(text);
+        let text: Arc<str> = Arc::from(text);
+        let parsed = previous
+            .and_then(|old_text| {
+                let (cached_text, _, old_parse) = self.parses.read().get(&path).cloned()?;
+                Arc::ptr_eq(&cached_text, &old_text).then_some((old_text, old_parse))
+            })
+            .map_or_else(
+                || parse(&text),
+                |(old_text, old_parse)| reparse_text(&old_parse, &old_text, &text).0,
+            );
         let facts = namespaces::Facts::from_root(&parsed.syntax_node(), parsed.errors().is_empty());
         let names = model::build(&path, &parsed.syntax_node())
             .classes
@@ -1082,10 +1094,16 @@ impl PhpDb {
             .map(|c| c.fqn.clone())
             .collect();
         let mut namespaces = self.overlay_namespaces.write();
-        self.overlay.write().insert(path.clone(), Arc::from(text));
+        self.overlay.write().insert(path.clone(), text.clone());
         self.overlay_class_names.write().insert(path.clone(), names);
-        namespaces.replace(path, facts);
+        namespaces.replace(path.clone(), facts);
         drop(namespaces);
+        let mut parses = self.parses.write();
+        if parses.len() > 256 {
+            parses.clear();
+        }
+        parses.insert(path, (text.clone(), hash(&text), parsed));
+        drop(parses);
         self.bump_revision();
     }
 
@@ -2235,6 +2253,46 @@ mod tests {
             source.insert(*path, text);
         }
         PhpDb::new(Arc::new(source))
+    }
+
+    #[test]
+    fn overlay_edits_reparse_incrementally_and_equal_full_parses() {
+        let path = Path::new("/p/A.php");
+        let db = db(&[("/p/A.php", "<?php class A { function m() { return 1; } }\n")]);
+        let texts = [
+            "<?php\nclass A {\n    function m() {\n        return 1;\n    }\n}\nfunction f() {}\n",
+            // A body edit (block re-parse).
+            "<?php\nclass A {\n    function m() {\n        return 12;\n    }\n}\nfunction f() {}\n",
+            // A syntax error typed inside the body, then fixed.
+            "<?php\nclass A {\n    function m() {\n        return 12\n    }\n}\nfunction f() {}\n",
+            "<?php\nclass A {\n    function m() {\n        return 12;\n    }\n}\nfunction f() {}\n",
+            // A file-level statement between unchanged guards.
+            "<?php\nclass A {\n    function m() {\n        return 12;\n    }\n}\nconst K = 1;\nfunction f() {}\n",
+            // A declaration rename (full parse) changes the overlay's classes.
+            "<?php\nclass B {\n    function m() {\n        return 12;\n    }\n}\nconst K = 1;\nfunction f() {}\n",
+        ];
+        for text in texts {
+            db.set_overlay(path, text);
+            let incremental = db.parse(path).unwrap();
+            let full = parse(text);
+            assert_eq!(
+                incremental.green(),
+                full.green(),
+                "tree differs for {text:?}"
+            );
+            assert_eq!(
+                incremental.errors(),
+                full.errors(),
+                "errors differ for {text:?}"
+            );
+            // The overlay's parse is served from the cache (same text pointer).
+            let cached = db.parses.read().get(path).cloned().unwrap();
+            assert!(Arc::ptr_eq(&cached.0, &db.text(path).unwrap()));
+        }
+        assert!(db.declared_class("A").is_none());
+        assert!(db.declared_class("B").is_some());
+        db.remove_overlay(path);
+        assert!(db.declared_class("A").is_some());
     }
 
     #[test]
