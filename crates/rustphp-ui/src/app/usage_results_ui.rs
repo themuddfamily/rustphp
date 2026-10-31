@@ -214,6 +214,18 @@ fn native_php_usage_controls(ui: &mut egui::Ui, options: &mut NativePhpUsageOpti
                 crate::i18n::tr_static("Potential references (unresolved / ambiguous)"),
             )
             .changed();
+        changed |= ui
+            .checkbox(
+                &mut options.overriding,
+                crate::i18n::tr_static("Overriding / implementing members"),
+            )
+            .changed();
+        changed |= ui
+            .checkbox(
+                &mut options.text,
+                crate::i18n::tr_static("Text occurrences"),
+            )
+            .changed();
     });
     changed
 }

@@ -73,11 +73,13 @@ fn structure_row_label(
 
 fn kind_rank(kind: K) -> u8 {
     match kind {
-        K::Class => 0,
-        K::Function => 1,
-        K::Method => 2,
-        K::Variable => 3,
-        K::Import => 4,
+        K::Namespace => 0,
+        K::Class => 1,
+        K::Function => 2,
+        K::Method => 3,
+        K::Constant => 4,
+        K::Variable => 5,
+        K::Import => 6,
     }
 }
 fn visibility(name: &str) -> u8 {
@@ -91,6 +93,8 @@ fn visibility(name: &str) -> u8 {
 }
 fn allowed(row: &Row, options: &rustphp_settings::StructureSettings) -> bool {
     (options.show_fields || row.item.kind != K::Variable)
+        && (options.show_constants || row.item.kind != K::Constant)
+        && (options.show_methods || !matches!(row.item.kind, K::Method | K::Function))
         && (options.show_imports || row.item.kind != K::Import)
         && (options.show_inherited || !row.inherited)
         && (options.show_dunder
@@ -184,6 +188,8 @@ fn visible(
 fn controls(ui: &mut egui::Ui, options: &mut rustphp_settings::StructureSettings) {
     ui.menu_button("View options", |ui| {
         ui.checkbox(&mut options.show_fields, "Show fields");
+        ui.checkbox(&mut options.show_constants, "Show constants");
+        ui.checkbox(&mut options.show_methods, "Show methods");
         ui.checkbox(&mut options.show_inherited, "Show inherited members");
         ui.checkbox(&mut options.show_imports, "Show imports");
         ui.checkbox(&mut options.show_dunder, "Show dunder members");
@@ -434,7 +440,7 @@ impl IdeApp {
                     add(rows, format!("${}", p.name), K::Variable, p.location.range);
                 }
                 for c in &info.constants {
-                    add(rows, c.name.clone(), K::Variable, c.location.range);
+                    add(rows, c.name.clone(), K::Constant, c.location.range);
                 }
             }
         }
@@ -817,6 +823,66 @@ mod tests {
         app.open_file(&path);
         (directory, app, path)
     }
+    #[test]
+    fn php_constant_and_method_filters_keep_namespace_and_class_ancestry() {
+        let text = "<?php\nnamespace App;\nenum Suit { case Hearts; }\nclass Config {\n    use Shared;\n    const LIMIT = 1;\n    public int $size = 2;\n    public function load(): void {}\n}\nfunction helper(): void {}\n";
+        let path = PathBuf::from("/proj/Config.php");
+        let mut rows: Vec<Row> = Vec::new();
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for item in crate::editor::php_structure::outline(text) {
+            while stack.last().is_some_and(|(depth, _)| *depth >= item.depth) {
+                stack.pop();
+            }
+            let parent = stack.last().map(|(_, index)| *index);
+            let depth = item.depth;
+            let index = rows.len();
+            rows.push(Row {
+                item,
+                path: path.clone(),
+                inherited: false,
+                parent,
+            });
+            stack.push((depth, index));
+        }
+        let names = |options: &rustphp_settings::StructureSettings| -> Vec<String> {
+            visible(&rows, options, "", &HashSet::new())
+                .iter()
+                .map(|index| rows[*index].item.name.clone())
+                .collect()
+        };
+        let mut options = rustphp_settings::StructureSettings::default();
+        assert_eq!(
+            names(&options),
+            ["App", "Suit", "Hearts", "Config", "LIMIT", "$size", "load()", "helper()"]
+        );
+        let namespace = rows.iter().position(|row| row.item.name == "App").unwrap();
+        let class = rows
+            .iter()
+            .position(|row| row.item.name == "Config")
+            .unwrap();
+        assert_eq!(rows[namespace].item.kind, K::Namespace);
+        assert_eq!(rows[class].parent, Some(namespace));
+        assert!(rows.iter().any(|row| row.item.name == "LIMIT"
+            && row.parent == Some(class)
+            && row.item.kind == K::Constant));
+        assert!(rows
+            .iter()
+            .any(|row| row.item.name == "Hearts" && row.item.kind == K::Constant));
+        options.show_constants = false;
+        assert_eq!(
+            names(&options),
+            ["App", "Suit", "Config", "$size", "load()", "helper()"]
+        );
+        options.show_methods = false;
+        assert_eq!(names(&options), ["App", "Suit", "Config", "$size"]);
+        options.show_fields = false;
+        assert_eq!(names(&options), ["App", "Suit", "Config"]);
+        options.show_imports = true;
+        assert_eq!(names(&options), ["App", "Suit", "Config", "use Shared"]);
+        let legacy: rustphp_settings::StructureSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.show_constants && legacy.show_methods);
+    }
+
     #[cfg(not(feature = "python"))]
     #[test]
     fn php_native_structure_retains_symbol_selection_and_refreshes_after_edits() {
