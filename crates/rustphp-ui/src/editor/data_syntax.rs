@@ -197,7 +197,17 @@ impl Cache {
                     })
                     .collect()
             } else {
-                parse(&source, language, path, key.ini_interpreter.as_deref())
+                #[cfg(feature = "python")]
+                let django_templates = inputs.django_template_engine;
+                #[cfg(not(feature = "python"))]
+                let django_templates = false;
+                parse(
+                    &source,
+                    language,
+                    path,
+                    django_templates,
+                    key.ini_interpreter.as_deref(),
+                )
             };
             if composer_document {
                 diagnostics.extend(crate::app::composer_json_diagnostics(
@@ -338,6 +348,7 @@ fn parse(
     source: &str,
     language: Language,
     path: Option<&Path>,
+    _django_project: bool,
     ini_interpreter: Option<&IniInterpreter>,
 ) -> Vec<Diagnostic> {
     let mut result = match language {
@@ -876,6 +887,7 @@ mod disabled_python_template_tests {
             source,
             Language::Template,
             Some(Path::new("templates/test.j2")),
+            true,
             None
         )
         .is_empty());
