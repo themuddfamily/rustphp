@@ -227,3 +227,13 @@ fn class_constants_get_public_visibility_under_psr12_and_per() {
     let laravel = "<?php\n\nclass A\n{\n    const X = 1;\n}\n";
     assert_eq!(fmt_with(laravel, &preset("Laravel")), laravel);
 }
+
+#[test]
+fn tight_concatenation_never_glues_numbers_into_floats() {
+    let laravel = preset("Laravel");
+    let source = "<?php\n\n$a = 'v' . 0;\n$b = 1 . $x;\n$c = 0755 . decoct(1);\n$d = 'a' . $b;\n";
+    assert_eq!(
+        fmt_with(source, &laravel),
+        "<?php\n\n$a = 'v' . 0;\n$b = 1 . $x;\n$c = 0755 . decoct(1);\n$d = 'a'.$b;\n"
+    );
+}

@@ -1997,6 +1997,25 @@ impl<'a> Layout<'a> {
     }
 
     fn space(&self, a: usize, b: usize, original: &str) -> String {
+        let space = self.space_inner(a, b, original);
+        // `1 . $x` / `$x . 0` joined would lex as the floats `1.` / `.0`.
+        if space.is_empty() {
+            let left = self.replace[a]
+                .as_deref()
+                .unwrap_or(self.items[a].token.text());
+            let right = self.replace[b]
+                .as_deref()
+                .unwrap_or(self.items[b].token.text());
+            let digit_dot = left.ends_with(|c: char| c.is_ascii_digit()) && right.starts_with('.');
+            let dot_digit = left.ends_with('.') && right.starts_with(|c: char| c.is_ascii_digit());
+            if digit_dot || dot_digit {
+                return " ".into();
+            }
+        }
+        space
+    }
+
+    fn space_inner(&self, a: usize, b: usize, original: &str) -> String {
         if self.is_comment(b) && !original.is_empty() && self.kind(a) != T::OpenTag {
             // Trailing comments keep their alignment.
             return original.to_string();
