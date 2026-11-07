@@ -350,10 +350,7 @@ impl OutputSplitter {
     fn push(&mut self, chunk: &str, events: &mut Vec<PhpConsoleEvent>) {
         self.pending.push_str(chunk);
         let mut text = String::new();
-        loop {
-            let Some(newline) = self.pending.find('\n') else {
-                break;
-            };
+        while let Some(newline) = self.pending.find('\n') {
             let line: String = self.pending.drain(..=newline).collect();
             match line.strip_prefix(PROTOCOL_PREFIX) {
                 Some(json) => {
