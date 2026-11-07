@@ -1870,6 +1870,27 @@ impl<'a> Layout<'a> {
             || (kp == T::RBracket && parent_kind(&self.items[p].token) == Some(N::AttributeGroup))
             || kp == T::DocComment
             || kb == T::Semicolon;
+        // `use A,` / `global $a,` / `public $a,` … continue their statement:
+        // the following names get a continuation indent (rustphp; Laravel's
+        // multi-line trait `use` lists).
+        if kp == T::Comma
+            && bracket.is_none()
+            && matches!(
+                parent_kind(&self.items[p].token),
+                Some(
+                    N::TraitUse
+                        | N::UseDecl
+                        | N::GlobalStmt
+                        | N::StaticVarStmt
+                        | N::PropertyDecl
+                        | N::ClassConstDecl
+                        | N::ConstDecl
+                )
+            )
+            && !self.is_comment(b)
+        {
+            return base + self.continuation;
+        }
         if terminator || self.starts(self.next_sig(b).unwrap_or(b)).is_some() {
             return base;
         }

@@ -866,6 +866,13 @@ impl PhpStyle {
                         // Pint `braces_position`: anonymous class braces on
                         // the next line (`new class extends Migration` / `{`).
                         ("ANONYMOUS_CLASS_BRACE_STYLE", "next_line"),
+                        // Pint keeps `new Foo` / `new static` as written
+                        // (`new_with_parentheses` named_class: false) and has
+                        // no line-length limit: long lists are not chopped,
+                        // multiline lists keep their line breaks.
+                        ("NEW_WITH_PARENTHESES", "false"),
+                        ("CALL_PARAMETERS_WRAP", "off"),
+                        ("METHOD_PARAMETERS_WRAP", "off"),
                     ],
                 );
             }
