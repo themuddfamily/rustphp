@@ -778,6 +778,7 @@ mod tests {
     use super::*;
 
     /// A project whose `.venv/bin/python` (or `Scripts/python.exe`) is a marker file.
+    #[cfg(feature = "python")]
     fn fake_project(name: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("rustphp-interp-{name}-{}", std::process::id()));
@@ -802,6 +803,7 @@ mod tests {
         root
     }
 
+    #[cfg(feature = "python")]
     fn fake_python_ran(root: &Path) -> bool {
         let dir = root
             .join(".venv")
