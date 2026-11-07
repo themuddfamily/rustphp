@@ -1238,8 +1238,7 @@ impl<'a> Layout<'a> {
         if self.conservative || self.tabs || !self.style.flag("ALIGN_KEY_VALUE_PAIRS") {
             return columns;
         }
-        let mut arrays: HashMap<TextRange, (PhpSyntaxNode, HashMap<usize, (usize, usize)>)> =
-            HashMap::new();
+        let mut arrays: KeyedArrays = HashMap::new();
         for (arrow, entry) in self.items.iter().enumerate() {
             if entry.kind != T::DoubleArrow || entry.in_string {
                 continue;
@@ -2063,3 +2062,6 @@ fn import_kind(node: &PhpSyntaxNode) -> Option<T> {
         .map(|token| token.kind().token())
         .and_then(|kind| kind.filter(|k| matches!(k, T::Function | T::Const)))
 }
+
+/// Keyed items of each array: first token index -> (first, `=>` index).
+type KeyedArrays = HashMap<TextRange, (PhpSyntaxNode, HashMap<usize, (usize, usize)>)>;
