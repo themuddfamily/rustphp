@@ -35,6 +35,7 @@ const RIGHT: &[(StripeTool, &str, Action)] = &[
 const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Terminal, Action::ToggleTerminal),
     (BottomTool::PythonConsole, Action::TogglePythonConsole),
+    (BottomTool::PhpConsole, Action::PhpConsole),
     (BottomTool::SciView, Action::ToggleSciView),
     (BottomTool::Documentation, Action::ToggleDocumentationView),
     (BottomTool::Run, Action::ToggleRunView),
@@ -72,6 +73,7 @@ impl IdeApp {
                 Action::ToggleBookmarksView => "⚑",
                 Action::ToggleTerminal => ">_",
                 Action::TogglePythonConsole => "Py",
+                Action::PhpConsole => "P>",
                 Action::ToggleSciView => "∿",
                 Action::ToggleRunView => "▶",
                 Action::ToggleDebugView => "🐞",
@@ -768,7 +770,7 @@ mod tests {
 
     #[test]
     fn every_persisted_bottom_tool_has_a_stripe_action() {
-        assert_eq!(BOTTOM.len(), 28);
+        assert_eq!(BOTTOM.len(), 29);
         for &(tool, _) in BOTTOM {
             assert_eq!(layout::bottom_tool_by_title(tool.title()), Some(tool));
         }

@@ -379,6 +379,14 @@ mod tests {
             .set_carets(vec![crate::editor::Caret::at(8u32.into())]);
         app.handle_action(Action::ExecuteInPhpConsole, &egui::Context::default());
         assert!(app.bottom == Some(BottomTool::PhpConsole));
+        // The docking framework knows the tool window (it renders only ids
+        // that resolve to a tool).
+        assert!(app.framework_visible().iter().any(|id| {
+            super::super::layout::tool_ref_by_id(id)
+                == Some(super::super::layout::ToolRef::Bottom(
+                    BottomTool::PhpConsole,
+                ))
+        }));
         assert_eq!(app.php_console.history.entries(), ["$x = 1 + 2;"]);
         assert!(app
             .php_console
