@@ -1777,6 +1777,7 @@ mod tests {
         assert!(!sel.still_valid(false, (100, 24), 100, 7), "resize");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn terminal_env_honours_activate_virtualenv() {
         let venv = rustphp_project::Interpreter {

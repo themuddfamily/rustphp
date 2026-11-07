@@ -747,6 +747,9 @@ pub fn path_action(
     if let Some(action) = context {
         let stamp = crate::run_context::PathStamp::read(path)?;
         let configuration = crate::run_context::config_for_path(&owner.root, path);
+        if !crate::run_context::offers_context_run(&owner.root, path, &configuration) {
+            return None;
+        }
         Some(crate::project_tree::TreeAction::ContextRun(Box::new(
             crate::run_context::PathRequest {
                 owner: owner.clone(),
@@ -939,8 +942,8 @@ mod tests {
     #[test]
     fn path_menu_request_preserves_captured_project_session_and_source_stamp() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("main.py");
-        std::fs::write(&path, "print('captured')\n").unwrap();
+        let path = directory.path().join("main.php");
+        std::fs::write(&path, "<?php echo 'captured';\n").unwrap();
         let owner = crate::run_context::ProjectOwner {
             root: directory.path().into(),
             session: 73,
@@ -951,7 +954,7 @@ mod tests {
         };
         assert_eq!(request.owner, owner);
         assert_eq!(request.path, path);
-        std::fs::write(&path, "print('changed source after opening menu')\n").unwrap();
+        std::fs::write(&path, "<?php echo 'changed source after opening menu';\n").unwrap();
         assert_ne!(
             crate::run_context::PathStamp::read(&path),
             Some(request.stamp)

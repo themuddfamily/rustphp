@@ -106,6 +106,10 @@ impl IdeApp {
             };
             let owner = self.context_run_owner();
             let configuration = run_context::config_for_path(&owner.root, &path);
+            if !run_context::offers_context_run(&owner.root, &path, &configuration) {
+                self.set_status("Nothing to run for the selection");
+                return;
+            }
             self.project_context_request(PathRequest {
                 owner,
                 path,
