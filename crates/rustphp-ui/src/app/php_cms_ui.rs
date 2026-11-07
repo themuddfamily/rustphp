@@ -1876,6 +1876,63 @@ mod tests {
         assert!(app.cms_navigation(TextSize::new(at as u32)));
     }
 
+    /// The real checkout (RUSTPHP_DRUPAL_ROOT with modules/custom/acme/acme.module).
+    #[test]
+    #[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+    fn real_drupal_untyped_hook_argument_completes_members() {
+        let root = PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let module = root.join("modules/custom/acme/acme.module");
+        let code = std::fs::read_to_string(&module).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        app.php_index.sync(Some(&root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(std::time::Instant::now() < deadline, "PHP index");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drupal_project();
+        wait(&mut app, |a| a.cms.drupal.is_some());
+        let project = app.drupal_project().unwrap();
+        eprintln!(
+            "hooks {} extensions {} form_alter {:?} acme {:?}",
+            project.hooks.len(),
+            project.extensions.len(),
+            project
+                .hooks
+                .iter()
+                .filter(|h| h.name == "form_alter")
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
+            project
+                .extensions
+                .iter()
+                .filter(|e| e.name == "acme")
+                .map(|e| e.dir.clone())
+                .collect::<Vec<_>>(),
+        );
+        let db = app.php_db();
+        eprintln!(
+            "indexed hook_form_alter: {:?}",
+            db.source().function_files("hook_form_alter")
+        );
+        app.open_file(&module);
+        let at = code.find("$form_state->").unwrap() + "$form_state->".len();
+        caret(&mut app, at);
+        let path = app.tabs[app.active.unwrap()].state.path.clone().unwrap();
+        let db = app.php_db();
+        eprintln!(
+            "type {:?}",
+            rustphp_semantic::php::query::type_at(&db, &path, TextSize::new((at - 3) as u32))
+        );
+        app.open_completion(true);
+        let l = labels(&app);
+        assert!(l.contains(&"getValue".to_string()), "{l:?}");
+    }
+
     #[test]
     fn drupal_untyped_hook_argument_completes_api_contract_members() {
         let dir = tempfile::tempdir().unwrap();
