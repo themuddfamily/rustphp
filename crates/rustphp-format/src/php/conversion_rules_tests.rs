@@ -134,3 +134,21 @@ fn consecutive_assignments_align_across_multiline_values() {
     let out = fmt_with(source, &style);
     assert!(out.contains("$a = 1;\n"), "{out}");
 }
+
+#[test]
+fn ternary_branches_in_a_hanging_list_are_indented_under_the_condition() {
+    let style = preset("PSR-12");
+    let source = "<?php\n\nfoo(\n    $ready\n        ? $a\n        : $b\n);\n";
+    assert_eq!(fmt_with(source, &style), source);
+    let flat = "<?php\n\nfoo(\n    $ready\n    ? $a\n    : $b\n);\n";
+    assert_eq!(fmt_with(flat, &style), source);
+}
+
+#[test]
+fn multi_name_declarations_continue_with_a_continuation_indent() {
+    let style = preset("Laravel");
+    let source = "<?php\n\nclass A\n{\n    use Concerns\\One,\n        Concerns\\Two,\n        Macroable;\n}\n";
+    assert_eq!(fmt_with(source, &style), source);
+    let flat = source.replace("        Concerns\\Two", "    Concerns\\Two").replace("        Macroable", "    Macroable");
+    assert_eq!(fmt_with(&flat, &style), source);
+}

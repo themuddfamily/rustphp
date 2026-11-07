@@ -92,7 +92,13 @@ fn aligned_parameters() {
     ]);
     assert_eq!(
         format_php("<?php\nfunction f($a,\n$b) {\n}\n", &style).unwrap(),
-        "<?php\n\nfunction f($a,\n           $b) {\n}\n"
+        "<?php\n\nfunction f($a,\n           $b)\n{\n}\n"
+    );
+    // `) {` joins only when `)` is on its own line (php-cs-fixer
+    // `next_line_unless_newline_at_signature_end`).
+    assert_eq!(
+        format_php("<?php\nfunction f(\n$a,\n$b\n)\n{\n}\n", &style).unwrap(),
+        "<?php\n\nfunction f(\n    $a,\n    $b\n) {\n}\n"
     );
 }
 
