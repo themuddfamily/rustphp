@@ -1453,11 +1453,14 @@ fn declarations(file: &File, first: &str) -> Vec<SymbolEntry> {
                 .get(..first.len())
                 .is_some_and(|h| h.eq_ignore_ascii_case(first))
     });
+    // Declarations of this file first; index entries not already listed
+    // (a set instead of a scan per entry: thousands of project symbols).
+    let mut listed: rustc_hash::FxHashSet<(SymbolKind, String)> = out
+        .iter()
+        .map(|o| (o.kind, o.fqn.to_ascii_lowercase()))
+        .collect();
     for e in file.db.source().symbols(first, SYMBOL_LIMIT) {
-        if !out
-            .iter()
-            .any(|o| o.kind == e.kind && o.fqn.eq_ignore_ascii_case(&e.fqn))
-        {
+        if listed.insert((e.kind, e.fqn.to_ascii_lowercase())) {
             out.push(e);
         }
     }

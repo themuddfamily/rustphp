@@ -112,6 +112,15 @@ pub(super) struct State {
     last_auto: Option<std::time::Instant>,
     /// Last automatic-start failure, reported once rather than every poll.
     last_error: String,
+    /// The language-server settings and project the last automatic start
+    /// failed for: unchanged, the start is retried every 30 s instead of
+    /// every 2 s (resolving a missing server walks PATH, which is slow on
+    /// mounted Windows drives under WSL and runs on the UI thread).
+    failed_for: Option<(
+        rustphp_settings::php_language_server::PhpLanguageServer,
+        rustphp_settings::web_development::WebDevelopment,
+        Option<PathBuf>,
+    )>,
     /// The Go to Class / Symbol query last sent as `workspace/symbol`.
     symbol_query: String,
     /// Code actions offered in the Alt+Enter popup for this caret position.
@@ -543,6 +552,16 @@ impl IdeApp {
         for client in &self.web_languages.retired {
             for _ in client.events.try_iter().take(128) {}
         }
+        let attempt = (
+            self.settings.php_language_server.clone(),
+            self.settings.web_development.clone(),
+            root.clone(),
+        );
+        let interval = if self.web_languages.failed_for.as_ref() == Some(&attempt) {
+            std::time::Duration::from_secs(30)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
         if !self
             .web_languages
             .suspended
@@ -551,7 +570,7 @@ impl IdeApp {
             && self
                 .web_languages
                 .last_auto
-                .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(2))
+                .is_none_or(|at| at.elapsed() > interval)
         {
             self.web_languages.last_auto = Some(std::time::Instant::now());
             if let Some(snapshot) = self
@@ -559,12 +578,17 @@ impl IdeApp {
                 .filter(|snapshot| self.web_automatic(snapshot))
             {
                 match self.ensure_web_server(&snapshot) {
-                    Ok(_) => self.web_languages.last_error.clear(),
-                    Err(error) if error != self.web_languages.last_error => {
-                        self.web_languages.last_error = error.clone();
-                        self.web_languages.message(error);
+                    Ok(_) => {
+                        self.web_languages.last_error.clear();
+                        self.web_languages.failed_for = None;
                     }
-                    Err(_) => {}
+                    Err(error) => {
+                        self.web_languages.failed_for = Some(attempt);
+                        if error != self.web_languages.last_error {
+                            self.web_languages.last_error = error.clone();
+                            self.web_languages.message(error);
+                        }
+                    }
                 }
             }
         }
