@@ -22,6 +22,29 @@ flock -w 3600 /tmp/rustpy-work/cargo.lock \
   --output /tmp/rustpy-work/tmp/final-verification-20261030/magento-admission-01
 ```
 
+On Ubuntu-style PHP builds `-n` also drops shared core modules: pass
+`--extension tokenizer --extension mbstring` (nikic needs the tokenizer
+constants), otherwise every oracle group fails with `oracle_error`.
+
+### Preparing pinned inputs
+
+`php_corpus_prepare.py` produces the php-src and Packagist memberships below
+from pinned downloads (data only; nothing is executed):
+
+```sh
+C=~/.local/share/rustphp-tools/corpora
+python3 -I scripts/qa/php_corpus_prepare.py php-src \
+  --ref 136e049ac10b032c83018e65b63b6df858943750 --out $C/php-src-8.5.12   # php-8.5.12
+python3 -I scripts/qa/php_corpus_prepare.py packagist \
+  --pins qa/php-corpus/packagist-sample.json --out $C/packagist-top60
+```
+
+`qa/php-corpus/packagist-sample.json` pins the top-60 Packagist packages
+(popularity ranking of 2026-11-07) to exact versions and dist references;
+`--top N --write-pins FILE` re-resolves a ranking. Admission output may live
+under `~/.local/share/rustphp-tools/corpora` (survives the `/tmp` wipe) as
+well as under the RustPHP temporary root.
+
 Repeat `--manifest` for explicit existing `*-batch-*.jsonl` inventories or for
 php-src `membership.jsonl`. Do not supply both complete and batch inventories
 of the same corpus unless duplicate processing is intended. Supported schemas:

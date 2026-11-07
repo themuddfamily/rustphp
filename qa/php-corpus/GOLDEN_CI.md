@@ -75,6 +75,14 @@ For example (replace the placeholder hashes/revisions with actual values):
 }
 ```
 
+`scripts/qa/php_golden_bundle.py` builds such a bundle reproducibly from
+pinned checkouts (`--corpus NAME=URL@REVISION:DIR`, repeatable): it copies the
+UTF-8 `*.php` sources, runs the committed dumper with the pinned nikic install,
+omits and counts rejected files, writes the manifest and a deterministic
+archive, and prints its SHA-256. The hook can be exercised end to end without
+uploading anything by serving the archive from a loopback HTTPS server whose
+self-signed certificate is trusted for that run only (`SSL_CERT_FILE`).
+
 Use a gzip tar archive with ordinary files/directories only, relative paths and
 no symlinks/hardlinks/devices. Limits: 128 MiB compressed, 256 MiB expanded and
 50,000 declared sources. The archive is treated as data: CI never runs its PHP,
