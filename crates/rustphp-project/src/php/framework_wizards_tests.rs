@@ -85,10 +85,7 @@ fn symfony_wizard_webapp_docker_and_database() {
     );
     assert_eq!(runs[1].1, ["require", "webapp", "--no-interaction"]);
     assert!(runs.iter().all(|(_, a)| !a.contains(&"symfony/orm-pack")));
-    assert_eq!(
-        runs.last().unwrap().1[..2],
-        ["bin/console", "doctrine:database:create"]
-    );
+    assert_eq!(runs.last().unwrap().1[..2], ["bin/console", "dbal:run-sql"]);
     assert!(p
         .steps
         .iter()
@@ -128,7 +125,7 @@ fn drupal_site_wizard_drush_and_site_install() {
     assert_eq!(
         runs[1].1,
         [
-            "vendor/bin/drush",
+            "vendor/bin/drush.php",
             "site:install",
             "minimal",
             "--db-url=sqlite://sites/default/files/.ht.sqlite",
@@ -377,7 +374,7 @@ mod real {
         );
         assert!(
             root.join("var/data_dev.db").is_file(),
-            "doctrine:database:create ran"
+            "dbal:run-sql created the SQLite database"
         );
         let about = Command::new(&tools.php)
             .args(["bin/console", "about"])
@@ -402,7 +399,7 @@ mod real {
         assert!(root.join("vendor/bin/drush").exists());
         assert!(root.join("web/sites/default/files/.ht.sqlite").is_file());
         let status = Command::new(&tools.php)
-            .args(["vendor/bin/drush", "status", "--field=bootstrap"])
+            .args(["vendor/bin/drush.php", "status", "--field=bootstrap"])
             .current_dir(&root)
             .output()
             .unwrap();
@@ -410,7 +407,7 @@ mod real {
         assert!(String::from_utf8_lossy(&status.stdout).contains("Successful"));
         let name = Command::new(&tools.php)
             .args([
-                "vendor/bin/drush",
+                "vendor/bin/drush.php",
                 "config:get",
                 "system.site",
                 "name",

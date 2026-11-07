@@ -430,10 +430,12 @@ pub fn symfony_steps(options: &SymfonyOptions) -> Vec<SetupStep> {
         if options.database == SymfonyDatabase::Sqlite {
             steps.push(SetupStep::run(
                 StepProgram::Php,
+                // Connecting creates the SQLite file (DBAL 4 cannot
+                // `doctrine:database:create --if-not-exists` on SQLite).
                 &[
                     "bin/console",
-                    "doctrine:database:create",
-                    "--if-not-exists",
+                    "dbal:run-sql",
+                    "SELECT 1",
                     "--no-interaction",
                 ],
             ));
@@ -468,7 +470,7 @@ pub fn drupal_site_steps(options: &DrupalSiteOptions, site_name: &str) -> Vec<Se
             options.admin_user.trim()
         };
         let mut args = vec![
-            "vendor/bin/drush".to_string(),
+            "vendor/bin/drush.php".to_string(),
             "site:install".into(),
             profile.into(),
             format!("--db-url={url}"),
@@ -526,11 +528,7 @@ pub fn set_env_values(text: &str, values: &[(String, String)]) -> String {
                 .strip_prefix(key.as_str())
                 .is_some_and(|rest| rest.starts_with('='))
         };
-        let commented = |line: &str| {
-            line.trim_start()
-                .strip_prefix('#')
-                .is_some_and(is_key)
-        };
+        let commented = |line: &str| line.trim_start().strip_prefix('#').is_some_and(is_key);
         if let Some(line) = lines.iter_mut().find(|l| is_key(l)) {
             *line = assignment;
         } else if let Some(line) = lines.iter_mut().find(|l| commented(l)) {
