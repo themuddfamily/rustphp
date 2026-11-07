@@ -351,7 +351,6 @@ impl IdeApp {
                 // right away and the new name is edited inline (Enter finishes).
                 if action == Action::ExtractVariable
                     && self.settings.refactoring.rename_in_place
-                    && !self.settings.refactoring.preview_refactoring
                     && !selection.is_empty()
                     && self.php_extract_variable_in_place(
                         index,
