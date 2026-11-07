@@ -169,6 +169,8 @@ pub enum GitEvent {
     OpenRepository(PathBuf),
     OperationsSettings(rustphp_settings::vcs_operations::Settings),
     OpenFile(PathBuf),
+    /// Open a file at a 1-based line (commit check findings).
+    OpenFileAt(PathBuf, usize),
     /// Generate .gitignore: the template picker for this folder's file.
     GitignoreTemplates(PathBuf),
     ApplyDiff(crate::diff_view::ApplyEdit),

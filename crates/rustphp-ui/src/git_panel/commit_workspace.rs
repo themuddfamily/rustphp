@@ -1456,6 +1456,7 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                 }
             }
         });
+        self.check_results_ui(ui, events);
         egui::CollapsingHeader::new("Commit inspections").show(ui, |ui| {
             let mut changed = false;
             ui.horizontal(|ui| {
@@ -1506,18 +1507,95 @@ if ui.button("Exclude / unstage hunk").clicked(){match prepare_patch(patch,0,tru
                     self.commit_workspace.notice = "Commit checks passed".into();
                 }
             }
-            for result in &self.commit_workspace.results {
-                ui.label(result);
-            }
             if changed {
                 self.commit_workspace.save();
             }
         });
     }
+    /// The findings of the last commit check (Analyze code, Optimize imports,
+    /// commit inspections), one row per finding; a finding with a
+    /// `path:line` location opens the file at that line.
+    fn check_results_ui(&mut self, ui: &mut egui::Ui, events: &mut Vec<GitEvent>) {
+        if self.commit_workspace.results.is_empty() {
+            return;
+        }
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} ({})",
+                    crate::i18n::tr_static("Commit check results"),
+                    self.commit_workspace.results.len()
+                ))
+                .strong(),
+            );
+            clear = ui.small_button(crate::i18n::tr_static("Clear")).clicked();
+        });
+        let root = self.commit_workspace.loaded_root.clone();
+        egui::ScrollArea::vertical()
+            .id_salt("commit-check-results")
+            .max_height(180.0)
+            .show(ui, |ui| {
+                for result in &self.commit_workspace.results {
+                    match finding_location(result) {
+                        Some((path, line)) => {
+                            if ui
+                                .link(result)
+                                .on_hover_text(crate::i18n::tr_static("Open the file at this line"))
+                                .clicked()
+                            {
+                                events.push(GitEvent::OpenFileAt(root.join(path), line));
+                            }
+                        }
+                        None => {
+                            ui.label(result);
+                        }
+                    }
+                }
+            });
+        if clear {
+            self.commit_workspace.results.clear();
+        }
+    }
+}
+/// The project-relative file and 1-based line of a PHP commit-check finding
+/// (`PHP inspection app/A.php:12: message`, `PHP app/A.php:3: message`).
+fn finding_location(result: &str) -> Option<(&str, usize)> {
+    let rest = result
+        .strip_prefix("PHP inspection ")
+        .or_else(|| result.strip_prefix("PHP "))?;
+    let mut search = 0;
+    while let Some(found) = rest[search..].find(':') {
+        let colon = search + found;
+        let tail = &rest[colon + 1..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && tail[digits..].starts_with(": ") && colon > 0 {
+            let line = tail[..digits].parse().ok().filter(|l| *l > 0)?;
+            return Some((&rest[..colon], line));
+        }
+        search = colon + 1;
+    }
+    None
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn php_commit_findings_carry_their_file_and_line() {
+        assert_eq!(
+            finding_location("PHP inspection app/Services/Greeter.php:12: Unused local variable"),
+            Some(("app/Services/Greeter.php", 12))
+        );
+        assert_eq!(
+            finding_location("PHP src/A.php:3: Line exceeds 120 characters: 140"),
+            Some(("src/A.php", 3))
+        );
+        assert_eq!(
+            finding_location("PHP quality tool failed: phpstan: not found"),
+            None
+        );
+        assert_eq!(finding_location("TODO: src/A.php"), None);
+    }
     #[test]
     fn hunk_headers_and_reversal() {
         let patch="diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n@@ -4 +4 @@\n-c\n+d\n";
