@@ -340,4 +340,57 @@ mod tests {
         let page = std::fs::read_to_string(root.join("templates/blog/archive.html.twig")).unwrap();
         assert!(page.starts_with("{% extends 'base.html.twig' %}"));
     }
+
+    /// Typed completion of the built-in framework plugins on real projects
+    /// (`composer install`ed CakePHP app, Yii 2 basic, Mezzio skeleton and
+    /// CodeIgniter 4 appstarter under RUSTPHP_FW_PROJECTS, each with the
+    /// smoke file whose first line ending in `->prefix` is completed).
+    #[test]
+    #[ignore = "needs real framework projects (RUSTPHP_FW_PROJECTS)"]
+    fn real_framework_projects_complete_plugin_typed_members() {
+        let base = PathBuf::from(std::env::var("RUSTPHP_FW_PROJECTS").unwrap());
+        for (project, file, expected) in [
+            ("cakephp", "src/Controller/SmokeController.php", "findPublished"),
+            ("yii2", "controllers/SmokeController.php", "validatePassword"),
+            ("mezzio", "src/App/src/Handler/SmokeFactory.php", "addPath"),
+            ("codeigniter", "app/Controllers/Smoke.php", "activeUsers"),
+        ] {
+            let root = base.join(project);
+            let path = root.join(file);
+            let code = std::fs::read_to_string(&path).unwrap();
+            let cache = tempfile::tempdir().unwrap();
+            let mut settings = Settings::default();
+            settings.trust_project(&root);
+            let mut app = IdeApp::new(settings, Some(root.clone()));
+            app.php_index.sync(Some(&root), std::iter::empty());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+            while app.php_index.current().is_none() {
+                app.php_index.maintain(cache.path());
+                assert!(std::time::Instant::now() < deadline, "PHP index");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            app.open_file(&path);
+            let line_end = code
+                .lines()
+                .scan(0, |at, line| {
+                    *at += line.len() + 1;
+                    Some((*at - 1, line))
+                })
+                .find(|(_, line)| {
+                    line.rsplit_once("->")
+                        .is_some_and(|(_, tail)| tail.chars().all(char::is_alphanumeric))
+                })
+                .map(|(end, _)| end)
+                .unwrap();
+            caret_at(&mut app, line_end);
+            app.open_completion(true);
+            let labels: Vec<String> = app
+                .completion
+                .items
+                .iter()
+                .map(|i| i.label.to_string())
+                .collect();
+            assert!(labels.contains(&expected.to_string()), "{project}: {labels:?}");
+        }
+    }
 }
