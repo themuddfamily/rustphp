@@ -31,6 +31,9 @@ pub(super) struct Journaled<V> {
     map: FxHashMap<String, V>,
     epoch: u64,
     log: Vec<String>,
+    /// Some key is a member path (`$x->p`, `$x->m()`): only then can a
+    /// variable's replacement have member facts to forget.
+    members: bool,
 }
 impl<V> Default for Journaled<V> {
     fn default() -> Self {
@@ -38,6 +41,7 @@ impl<V> Default for Journaled<V> {
             map: FxHashMap::default(),
             epoch: 0,
             log: Vec::new(),
+            members: false,
         }
     }
 }
@@ -54,10 +58,13 @@ impl<V> Deref for Journaled<V> {
 }
 impl<V> FromIterator<(String, V)> for Journaled<V> {
     fn from_iter<T: IntoIterator<Item = (String, V)>>(items: T) -> Self {
+        let map: FxHashMap<String, V> = items.into_iter().collect();
+        let members = map.keys().any(|key| key.contains("->"));
         Journaled {
-            map: items.into_iter().collect(),
+            map,
             epoch: 0,
             log: Vec::new(),
+            members,
         }
     }
 }
@@ -86,6 +93,7 @@ impl<V> Journaled<V> {
     }
     pub(super) fn insert(&mut self, key: String, value: V) -> Option<V> {
         self.note(&key);
+        self.members |= key.contains("->");
         self.map.insert(key, value)
     }
     pub(super) fn remove(&mut self, key: &str) -> Option<V> {
@@ -482,8 +490,10 @@ impl Env {
     pub fn replace(&mut self, name: String, ty: PhpType) {
         self.detach_descendants(&ReferencePlace::local(name.clone()));
         // Remembered method results on the replaced object no longer apply.
-        let prefix = format!("{name}->");
-        self.forget_where(|key| key.ends_with("()") && key.starts_with(&prefix));
+        if self.values.members {
+            let prefix = format!("{name}->");
+            self.forget_where(|key| key.ends_with("()") && key.starts_with(&prefix));
+        }
         self.insert(name, ty);
     }
     pub(super) fn write_place(&mut self, place: &ReferencePlace, ty: PhpType) {
@@ -793,6 +803,7 @@ fn apply_delta<V: Clone>(map: &mut Journaled<V>, delta: &[(String, Option<V>)]) 
     for (key, value) in delta {
         match value {
             Some(value) => {
+                map.members |= key.contains("->");
                 map.map.insert(key.clone(), value.clone());
             }
             None => {
