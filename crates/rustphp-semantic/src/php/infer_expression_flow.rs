@@ -428,12 +428,22 @@ impl Analyzer<'_> {
         // actual effects while withholding only that additional narrowing.
         // Calls never write locals here (narrowing reads their contracts and
         // operands without evaluating them again), so they keep narrowing.
-        if condition.descendants().any(|node| {
-            matches!(kind(&node), Some(N::AssignExpr | N::PostfixExpr))
-                || kind(&node) == Some(N::PrefixExpr)
-                    && ast::significant_tokens(&node)
-                        .any(|token| matches!(token.kind().token(), Some(T::Inc | T::Dec)))
-        }) {
+        let writes = |node: &PhpSyntaxNode| {
+            node.descendants().any(|node| {
+                matches!(kind(&node), Some(N::AssignExpr | N::PostfixExpr))
+                    || kind(&node) == Some(N::PrefixExpr)
+                        && ast::significant_tokens(&node)
+                            .any(|token| matches!(token.kind().token(), Some(T::Inc | T::Dec)))
+            })
+        };
+        // `if ($x = f())` narrows the target after its own write, which is
+        // exactly the state the condition leaves behind.
+        let withheld = if kind(condition) == Some(N::AssignExpr) {
+            exprs(condition).iter().any(writes)
+        } else {
+            writes(condition)
+        };
+        if withheld {
             return (env.clone(), env.clone());
         }
         // Narrowing helpers may inspect subexpressions. Reuse their evaluated

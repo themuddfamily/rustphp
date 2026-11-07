@@ -31,6 +31,10 @@ pub struct Env {
     definitions: FxHashMap<String, DefinitionState>,
     unknown_symbols: bool,
     preserve_definitions: bool,
+    /// Variables holding a first-class callable (`$f = check(...)`): the
+    /// creating expression, so its PHPDoc assertion contract applies to
+    /// `$f($x)`. Any write to the variable forgets it.
+    callable_origins: FxHashMap<String, TextRange>,
 }
 impl Deref for Env {
     type Target = FxHashMap<String, PhpType>;
@@ -199,7 +203,31 @@ impl Env {
         }
         ty
     }
+    pub(super) fn set_callable_origin(&mut self, name: String, origin: TextRange) {
+        self.callable_origins.insert(name, origin);
+    }
+    pub(super) fn callable_origin(&self, name: &str) -> Option<TextRange> {
+        self.callable_origins.get(name).copied()
+    }
+    /// Origins survive a join only when every path agrees on them.
+    pub(super) fn merge_callable_origins(&mut self, envs: &[Env]) {
+        self.callable_origins = envs
+            .first()
+            .map(|first| {
+                first
+                    .callable_origins
+                    .iter()
+                    .filter(|(name, origin)| {
+                        envs.iter()
+                            .all(|env| env.callable_origins.get(*name) == Some(*origin))
+                    })
+                    .map(|(name, origin)| (name.clone(), *origin))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     fn set(&mut self, place: &ReferencePlace, ty: PhpType) {
+        self.callable_origins.remove(&place.root);
         fn write(current: PhpType, keys: &[ReferenceKey], ty: PhpType) -> PhpType {
             let Some((key, tail)) = keys.split_first() else {
                 return ty;
@@ -341,6 +369,9 @@ impl Env {
     }
     pub fn replace(&mut self, name: String, ty: PhpType) {
         self.detach_descendants(&ReferencePlace::local(name.clone()));
+        // Remembered method results on the replaced object no longer apply.
+        let prefix = format!("{name}->");
+        self.forget_where(|key| key.ends_with("()") && key.starts_with(&prefix));
         self.insert(name, ty);
     }
     pub(super) fn write_place(&mut self, place: &ReferencePlace, ty: PhpType) {
@@ -467,6 +498,10 @@ impl Env {
         for name in names {
             self.refine(name, PhpType::Mixed);
         }
+    }
+    /// Drop derived facts outright (no cell, alias or definition state).
+    pub(super) fn forget_where(&mut self, mut predicate: impl FnMut(&str) -> bool) {
+        self.values.retain(|name, _| !predicate(name));
     }
     pub fn invalidate_exposed(&mut self) {
         if self.unknown {

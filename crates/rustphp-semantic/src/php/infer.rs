@@ -201,12 +201,17 @@ pub fn merge(envs: impl IntoIterator<Item = Option<Env>>) -> Option<Env> {
     let keys: std::collections::BTreeSet<&String> = envs.iter().flat_map(|e| e.keys()).collect();
     for k in keys {
         let types: Vec<PhpType> = envs.iter().filter_map(|e| e.get(k).cloned()).collect();
+        // A remembered method result is unknown on a path that lacks it.
+        if k.ends_with("()") && types.len() < envs.len() {
+            continue;
+        }
         // A variable missing in a branch may be undefined there: keep the
         // types it has where it is defined.
         out.insert(k.clone(), PhpType::union(types));
     }
     out.merge_references(&envs);
     out.merge_definitions(&envs);
+    out.merge_callable_origins(&envs);
     Some(out)
 }
 
@@ -770,11 +775,15 @@ impl<'a> Analyzer<'a> {
 
     fn if_stmt(&mut self, node: &PhpSyntaxNode, mut env: Env) -> Option<Env> {
         let cond = exprs(node).into_iter().next()?;
+        let since = self.expression_serial;
         if !self.eval_flow(&cond, &mut env) {
             return None;
         }
         let ty = self.out.type_of(&cond).cloned().unwrap_or(PhpType::Mixed);
-        let (yes, no) = self.narrow(&cond, env);
+        // Like `match (true)`: the condition already ran, so narrow through
+        // its recorded lazy paths and operand types, never a second
+        // evaluation, and withhold facts a nested write could have staled.
+        let (yes, no) = self.evaluated_paths(&cond, &env, since);
         let then = node
             .children()
             .find(|c| ast::Stmt::can_cast(c.kind()) || kind(c) == Some(N::AltBlock));
@@ -799,6 +808,7 @@ impl<'a> Analyzer<'a> {
                 pending = Some(entry);
                 continue;
             };
+            let since = self.expression_serial;
             if !self.eval_flow(&condition, &mut entry) {
                 break;
             }
@@ -807,7 +817,7 @@ impl<'a> Analyzer<'a> {
                 .type_of(&condition)
                 .cloned()
                 .unwrap_or(PhpType::Mixed);
-            let (yes, no) = self.narrow(&condition, entry);
+            let (yes, no) = self.evaluated_paths(&condition, &entry, since);
             let body = Self::body_child(&clause);
             if ty.truthy() != PhpType::Never {
                 exits.push(
@@ -847,7 +857,9 @@ impl<'a> Analyzer<'a> {
         let r = if self.depth > 300 {
             (env.clone(), env)
         } else {
-            self.narrow_inner(cond, env)
+            let (mut yes, mut no) = self.narrow_inner(cond, env);
+            self.narrow_nullsafe_receivers(cond, &mut yes, &mut no);
+            (yes, no)
         };
         self.depth -= 1;
         r
@@ -860,7 +872,7 @@ impl<'a> Analyzer<'a> {
         }
         if matches!(
             kind(cond),
-            Some(N::FuncCall | N::MethodCall | N::StaticCall)
+            Some(N::FuncCall | N::MethodCall | N::NullsafeMethodCall | N::StaticCall)
         ) {
             // `@phpstan-assert-if-true`/`-if-false` (and the Psalm spellings).
             if let Some(branches) = self.assertion_branches(cond, &env) {
@@ -1200,6 +1212,8 @@ impl<'a> Analyzer<'a> {
         self.chain_states.remove(&key);
         self.operation_envs.remove(&key);
         self.depth += 1;
+        let remembered = assertions::method_place_key(node)
+            .is_some_and(|key| env.get(&key).is_some_and(|ty| !ty.is_mixed()));
         let ty = if self.depth > 400 {
             env.unknown_symbols(true);
             PhpType::Mixed
@@ -1239,7 +1253,15 @@ impl<'a> Analyzer<'a> {
         {
             // `@phpstan-assert`/`@psalm-assert` hold once the call completed
             // normally; the throw edge above kept the pre-call environment.
+            if !remembered {
+                assertions::forget_after_call(node, env);
+            }
             self.apply_call_assertions(node, env);
+        } else if ty != PhpType::Never
+            && !remembered
+            && matches!(kind(node), Some(N::NullsafeMethodCall | N::NewExpr))
+        {
+            assertions::forget_after_call(node, env);
         }
         let ty = if ty.contains_dependent() {
             self.db.evaluate_dependent_type(
@@ -1653,6 +1675,10 @@ impl<'a> Analyzer<'a> {
                         PhpType::Mixed
                     }
                 };
+                // A result remembered from an assertion or comparison.
+                let ty = assertions::method_place_key(node)
+                    .and_then(|key| env.get(&key).filter(|ty| !ty.is_mixed()).cloned())
+                    .unwrap_or(ty);
                 if k == N::NullsafeMethodCall && obj_ty.is_nullable() && ty.is_known() {
                     PhpType::nullable(ty)
                 } else {
@@ -2369,7 +2395,10 @@ impl<'a> Analyzer<'a> {
                         env.definition(&name),
                     );
                     self.record_type(range_kind, ty.clone());
-                    env.replace(name, ty);
+                    env.replace(name.clone(), ty);
+                    if let Some(origin) = assertions::callable_origin_of(target) {
+                        env.set_callable_origin(name, origin);
+                    }
                 }
             }
             Some(N::VariableVariable) => {
@@ -2472,6 +2501,8 @@ impl<'a> Analyzer<'a> {
                     return false;
                 }
                 if let Some(key) = place_key(target) {
+                    let root = key.split("->").next().unwrap_or_default().to_owned();
+                    assertions::forget_method_results(env, Some(&root));
                     env.insert(key, ty);
                 }
             }
