@@ -631,7 +631,7 @@ enum Resolution {
 }
 
 fn resolve_specifier(root: &Path, aliases: &[JsAlias], specifier: &str) -> Resolution {
-    let specifier = specifier.split(['?', '#']).next().unwrap_or(specifier);
+    let specifier = specifier.split('?').next().unwrap_or(specifier);
     let Some((alias, rest)) = matching_alias(aliases, specifier) else {
         return Resolution::NotAlias;
     };
@@ -775,11 +775,9 @@ pub fn js_import_problems(root: &Path, path: &Path, text: &str) -> Vec<Problem> 
         }
         if let Resolution::Files(files) = resolve_specifier(root, &aliases, specifier) {
             if files.is_empty() {
-                let (alias, _) = matching_alias(
-                    &aliases,
-                    specifier.split(['?', '#']).next().unwrap_or(specifier),
-                )
-                .expect("resolved specifiers match an alias");
+                let (alias, _) =
+                    matching_alias(&aliases, specifier.split('?').next().unwrap_or(specifier))
+                        .expect("resolved specifiers match an alias");
                 let target = alias.targets[0]
                     .strip_prefix(root)
                     .unwrap_or(&alias.targets[0])
