@@ -343,7 +343,12 @@ impl DbgpBackend {
                     verified: false,
                     line: request.line,
                     message: Some(
-                        "No compiled template for this line yet: render the template once".into(),
+                        if super::super::templates::compiled_files(path).is_empty() {
+                            "No compiled template for this line yet: render the template once"
+                        } else {
+                            "No executable code on this template line in its compiled template"
+                        }
+                        .into(),
                     ),
                 });
                 self.next_bp_id += 1;

@@ -1,0 +1,10 @@
+{% extends 'base.html.twig' %}
+{% block title %}Posts{% endblock %}
+{% block body %}
+<h1>{{ greeting|shout }} ({{ total }}) v{{ app_version() }}</h1>
+<ul>
+{% for post in posts %}
+  <li><a href="{{ path('post_show', {id: post.id}) }}">{{ post.title }}</a></li>
+{% endfor %}
+</ul>
+{% endblock %}
