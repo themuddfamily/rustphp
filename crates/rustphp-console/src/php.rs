@@ -372,11 +372,16 @@ impl OutputSplitter {
                 None => text.push_str(&line),
             }
         }
-        let hold = PROTOCOL_PREFIX.starts_with(self.pending.as_str())
-            || self.pending.starts_with(PROTOCOL_PREFIX);
+        let tail = self.pending.strip_prefix('\n').unwrap_or(&self.pending);
+        let hold = PROTOCOL_PREFIX.starts_with(tail) || tail.starts_with(PROTOCOL_PREFIX);
         if !hold && !self.pending.is_empty() {
             text.push_str(&self.pending);
             self.pending.clear();
+        } else if hold && text.ends_with('\n') && !self.pending.starts_with('\n') {
+            // The helper's "\n" separator may precede a protocol line that
+            // has not fully arrived: decide once the line is complete.
+            text.pop();
+            self.pending.insert(0, '\n');
         }
         if !text.is_empty() {
             events.push(PhpConsoleEvent::Output(text));
@@ -907,7 +912,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"op":"exit"'*) exit 0 ;;
     *'"op":"exec"'*)
-      code=${line#*\"code\":\"}; code=${code%\"\}}
+      code=${line#*\"code\":\"}; code=${code%%\"*}
       printf 'ran %s\n' "$code"
       printf '\n##rustphp-php-console## {"type":"result","id":%s,"ok":true}\n' "$id" ;;
     *'"op":"complete"'*)
@@ -1122,10 +1127,14 @@ done
             events.contains(&PhpConsoleEvent::Result { id, ok: false }),
             "{events:?}"
         );
-        assert!(
-            output(&events).contains("undefined_function_xyz"),
-            "{events:?}"
-        );
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                PhpConsoleEvent::Output(t) | PhpConsoleEvent::Stderr(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("undefined_function_xyz"), "{events:?}");
         let id = session.request_vars().unwrap();
         let events = collect(
             &mut session,
