@@ -75,7 +75,8 @@ impl IdeApp {
     pub(super) fn php_reformat(&mut self, index: usize, use_selection: bool) {
         let tab = &self.tabs[index];
         let text = tab.state.doc.text();
-        let style = self.php_style_for(tab.state.path.as_deref());
+        let path = tab.state.path.clone();
+        let style = self.php_style_for(path.as_deref());
         let range = (use_selection && tab.state.primary().has_selection()).then(|| {
             let range = tab.state.primary().range();
             let start = usize::from(range.start()).min(text.len());
@@ -84,10 +85,52 @@ impl IdeApp {
             let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i);
             TextRange::new((line_start as u32).into(), (line_end as u32).into())
         });
-        match php_format::php_format_edits(&text, &style, range) {
-            Ok(edits) => self.php_apply(index, edits, "Reformat Code", "Code reformatted"),
-            Err(error) => self.set_status(format!("Cannot reformat: {error}")),
+        let edits = match php_format::php_format_edits(&text, &style, range) {
+            Ok(edits) => edits,
+            Err(error) => {
+                self.set_status(format!("Cannot reformat: {error}"));
+                return;
+            }
+        };
+        let whole_file = range.is_none();
+        let rearrange = whole_file && self.settings.code_style.php_reformat_rearrange;
+        let optimize = whole_file && self.settings.code_style.php_reformat_optimize_imports;
+        if !rearrange && !optimize {
+            self.php_apply(index, edits, "Reformat Code", "Code reformatted");
+            return;
         }
+        // The dialog's "Rearrange code" / "Optimize imports" options: the
+        // formatted text is rearranged, then its imports optimized, in one
+        // undoable step.
+        let formatted = php_format::apply(&text, &edits);
+        let mut output = formatted;
+        if rearrange {
+            let orders = self.php_supertype_method_orders(path.as_deref(), &output);
+            let overridden = |decl: &rustphp_syntax::php::PhpSyntaxNode, name: &str| {
+                orders
+                    .get(&decl.text_range().start())
+                    .and_then(|names| names.iter().position(|n| n.eq_ignore_ascii_case(name)))
+            };
+            if let Ok(edits) =
+                php_format::arrange::php_rearrange_edits_with(&output, &style, &overridden)
+            {
+                output = php_format::apply(&output, &edits);
+            }
+        }
+        if optimize {
+            if let Ok(edits) = php_format::imports::php_import_edits(&output, &style) {
+                output = php_format::apply(&output, &edits);
+            }
+        }
+        let edits = if output == text {
+            Vec::new()
+        } else {
+            vec![PhpEdit {
+                range: TextRange::new(0.into(), (text.len() as u32).into()),
+                text: output,
+            }]
+        };
+        self.php_apply(index, edits, "Reformat Code", "Code reformatted");
     }
 
     pub(super) fn php_optimize_imports(&mut self, index: usize) {
@@ -205,6 +248,31 @@ mod tests {
         // One undo step restores the original.
         app.tabs[0].state.undo();
         assert_eq!(app.tabs[0].state.doc.text(), "<?php\nif($a){\nf();\n}\n");
+    }
+
+    #[test]
+    fn reformat_code_with_rearrange_and_optimize_imports_on() {
+        let source = "<?php\nuse B\\Unused;\nuse A\\Used;\nclass A extends Used\n{\n    public function f(){}\n    const C = 1;\n}\n";
+        let mut app = app_with(source);
+        app.settings.code_style.php_reformat_rearrange = true;
+        app.settings.code_style.php_reformat_optimize_imports = true;
+        app.request_reformat(false);
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "<?php\nuse A\\Used;\nclass A extends Used\n{\n    const C = 1;\n    public function f()\n    {\n    }\n}\n"
+        );
+        app.tabs[0].state.undo();
+        assert_eq!(app.tabs[0].state.doc.text(), source, "one undo step");
+        // A selection reformat never rearranges.
+        let mut app = app_with("<?php\nclass A\n{\n    public function f() {}\n    const C = 1;\n}\n");
+        app.settings.code_style.php_reformat_rearrange = true;
+        let start = rustphp_core::TextSize::from(6);
+        app.tabs[0].state.carets = vec![crate::editor::Caret::new(
+            start,
+            start + rustphp_core::TextSize::from(5),
+        )];
+        app.reformat_code();
+        assert!(app.tabs[0].state.doc.text().contains("function f() {}\n    const C"));
     }
 
     #[test]

@@ -140,6 +140,21 @@ impl IdeApp {
                     } else {
                         Self::php_style_options(ui, &mut self.settings.code_style.php, tab);
                     }
+                    if tab == Tab::Other {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(crate::i18n::tr_static("Reformat Code (Ctrl+Alt+L) also"))
+                                .strong(),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.code_style.php_reformat_optimize_imports,
+                            crate::i18n::tr_static("Optimize imports"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.code_style.php_reformat_rearrange,
+                            crate::i18n::tr_static("Rearrange code"),
+                        );
+                    }
                 });
             // Options changed above: the preview re-renders in the same frame.
             let preview = self
