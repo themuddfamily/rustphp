@@ -80,6 +80,50 @@ fn names(store: &RunConfigStore) -> Vec<&str> {
 }
 
 /// A new permanent configuration of `kind` with a unique name.
+/// Python-only configuration types (PyCharm heritage).
+fn python_only(kind: ConfigurationType) -> bool {
+    use ConfigurationType as T;
+    matches!(
+        kind,
+        T::Python
+            | T::PythonModule
+            | T::Pytest
+            | T::Unittest
+            | T::Doctest
+            | T::Nose
+            | T::Nose2
+            | T::Trial
+            | T::Tox
+            | T::Behave
+            | T::Lettuce
+            | T::DjangoServer
+            | T::DjangoTests
+            | T::DjangoTask
+            | T::Flask
+            | T::FastApi
+            | T::Pyramid
+            | T::Web2py
+            | T::AppEngine
+            | T::Sphinx
+            | T::Docutils
+            | T::Jupyter
+            | T::PythonDebugServer
+            | T::AttachProcess
+            | T::Conda
+            | T::ConsoleFile
+    )
+}
+
+/// The "+ Add" menu: PHP types first, then the shared ones; the PHP-only
+/// build leaves out the Python types.
+fn add_menu_kinds() -> Vec<ConfigurationType> {
+    let all = ConfigurationType::ALL.iter().copied();
+    let php = all.clone().filter(|kind| kind.is_php());
+    let rest =
+        all.filter(|kind| !kind.is_php() && (cfg!(feature = "python") || !python_only(*kind)));
+    php.chain(rest).collect()
+}
+
 pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConfig {
     if let NewKind::Typed(kind) = kind {
         let cfg = rustphp_project::configuration_types::new_config(kind, root, &names(store));
@@ -243,9 +287,7 @@ pub fn show(
                     egui::ScrollArea::vertical()
                         .max_height(add_menu_max_height(ui.ctx().content_rect().height()))
                         .show(ui, |ui| {
-                            for kind in ConfigurationType::ALL
-                                .iter()
-                                .map(|kind| NewKind::Typed(*kind))
+                            for kind in add_menu_kinds().into_iter().map(NewKind::Typed)
                             {
                                 if ui.button(kind.label()).clicked() {
                                     let cfg = new_config(kind, store, input.root);
@@ -946,6 +988,31 @@ mod tests {
         spec.php.proxy_ide_key = "team-ada".into();
         spec.kind = ConfigurationType::PhpScript;
         assert!(!proxy_controls_ready(&spec));
+    }
+
+    #[test]
+    fn add_menu_lists_php_types_first_and_python_types_only_with_python() {
+        let kinds = add_menu_kinds();
+        assert_eq!(kinds[0], ConfigurationType::PhpScript);
+        let php: Vec<_> = kinds.iter().take_while(|k| k.is_php()).collect();
+        for test in [
+            ConfigurationType::PhpUnit,
+            ConfigurationType::Pest,
+            ConfigurationType::Codeception,
+            ConfigurationType::Behat,
+            ConfigurationType::PhpSpec,
+            ConfigurationType::Infection,
+            ConfigurationType::PhpConsole,
+            ConfigurationType::Artisan,
+        ] {
+            assert!(php.contains(&&test), "{test:?}");
+        }
+        assert!(kinds.contains(&ConfigurationType::Compound));
+        assert_eq!(
+            kinds.contains(&ConfigurationType::Pytest),
+            cfg!(feature = "python")
+        );
+        assert!(kinds.len() <= ConfigurationType::ALL.len());
     }
 
     #[test]
