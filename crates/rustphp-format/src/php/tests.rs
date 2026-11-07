@@ -1279,3 +1279,35 @@ fn phpdoc_prose_variables_glued_names_and_unmatched_quotes_stay_structure_safe()
         "{out}"
     );
 }
+
+/// Mixed PHP/HTML templates: every fragment kind (short echo, alternative
+/// syntax spanning fragments, PHP blocks closing mid-element, heredoc, inline
+/// comments, `<script>` with embedded PHP) formats idempotently, keeps the PHP
+/// token structure and changes whitespace only.
+#[test]
+fn mixed_fragment_template_is_idempotent_and_whitespace_only() {
+    let input = include_str!("fixtures/mixed_fragments.php");
+    for style in [
+        psr12(),
+        PhpStyle::preset("PER Coding Style 2.0").expect("preset"),
+    ] {
+        let once = format_php(input, &style).unwrap();
+        assert_eq!(
+            format_php(&once, &style).unwrap(),
+            once,
+            "not idempotent:\n{once}"
+        );
+        let strip = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        assert_eq!(strip(&once), strip(input), "non-whitespace change:\n{once}");
+        let a = rustphp_syntax::php::parse(input);
+        let b = rustphp_syntax::php::parse(&once);
+        assert_eq!(fingerprint(&a.syntax_node()), fingerprint(&b.syntax_node()));
+        // The heredoc body and HTML text are byte-identical.
+        assert!(once.contains("  <div>{$title}</div>\n  HTML;"), "{once}");
+        assert!(once.contains("  <ul class=\"list\">\n"), "{once}");
+        assert!(
+            once.contains("$message = sprintf('%d items', count($items));"),
+            "{once}"
+        );
+    }
+}
