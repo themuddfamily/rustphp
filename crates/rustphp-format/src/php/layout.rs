@@ -817,7 +817,9 @@ impl<'a> Layout<'a> {
                     String::new()
                 };
             }
-            // `array` converted to `[`: nothing between it and `(`.
+            // `array` converted to `[`: nothing between it and `(`, which
+            // stays on the line of the removed keyword (its list's indent).
+            self.line_indent[b] = self.line_indent[a];
             return String::new();
         }
         if self.items[b].in_string {

@@ -169,3 +169,13 @@ fn anonymous_class_argument_parentheses_follow_the_preset() {
         "<?php\n\nreturn new class ($a) extends Base {};\n"
     );
 }
+
+#[test]
+fn a_converted_array_on_its_own_line_indents_its_items() {
+    let per = preset("PER Coding Style 2.0");
+    let source = "<?php\nwp_link_pages(\n\tarray(\n\t\t'before' => 1,\n\t\t'after'  => 2,\n\t)\n);\n";
+    assert_eq!(
+        fmt_with(source, &per),
+        "<?php\n\nwp_link_pages(\n    [\n        'before' => 1,\n        'after' => 2,\n    ],\n);\n"
+    );
+}
