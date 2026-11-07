@@ -507,6 +507,16 @@ fn fingerprint_with_style(
                     skipped = Some(node);
                     continue;
                 }
+                // `use A, B;` and `use A; use B;` (TRAIT_USE_ONE_PER_STATEMENT).
+                if let Some(names) = layout::plain_trait_use(&node) {
+                    for name in names {
+                        out.extend(["(TraitUse", "use", "(NameList"].map(String::from));
+                        out.extend(fingerprint_with_style(&name, normalize_html, normalize_doc));
+                        out.extend([")", ";", ")"].map(String::from));
+                    }
+                    skipped = Some(node);
+                    continue;
+                }
                 if node.kind().node() == Some(N::Heredoc) {
                     heredoc_indent.push((node.text_range(), layout::heredoc_closing_indent(&node)));
                 }

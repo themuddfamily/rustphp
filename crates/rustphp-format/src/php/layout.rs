@@ -501,6 +501,9 @@ impl<'a> Layout<'a> {
             if self.items[i].kind == T::StartHeredoc && !self.items[i].in_string {
                 self.reindent_heredoc(i);
             }
+            if self.items[i].kind == T::Comma {
+                self.split_trait_use(i);
+            }
             let item = &self.items[i];
             if item.in_string {
                 continue;
@@ -602,6 +605,48 @@ impl<'a> Layout<'a> {
                 self.replace[item] = Some(rewritten);
             }
         }
+    }
+
+    /// TRAIT_USE_ONE_PER_STATEMENT (PSR-12/PER s4.2): `use A, B;` becomes
+    /// one `use` statement per trait, each on its own line.
+    fn split_trait_use(&mut self, comma: usize) {
+        if !self.style.flag("TRAIT_USE_ONE_PER_STATEMENT")
+            || self.disabled[comma]
+            || comma + 1 >= self.items.len()
+        {
+            return;
+        }
+        let Some(statement) = self.items[comma]
+            .token
+            .parent()
+            .filter(|list| node_kind(list) == Some(N::NameList))
+            .and_then(|list| list.parent())
+        else {
+            return;
+        };
+        if plain_trait_use(&statement).is_none()
+            || self
+                .range
+                .is_some_and(|range| !range.contains_range(statement.text_range()))
+        {
+            return;
+        }
+        let Some(keyword) = self.first_item(&statement) else {
+            return;
+        };
+        if self.disabled[keyword..=comma + 1].contains(&true) {
+            return;
+        }
+        let keyword_text = self.replace[keyword]
+            .clone()
+            .unwrap_or_else(|| self.items[keyword].token.text().to_string());
+        let next = comma + 1;
+        let name = self.replace[next]
+            .clone()
+            .unwrap_or_else(|| self.items[next].token.text().to_string());
+        self.replace[comma] = Some(";".into());
+        self.replace[next] = Some(format!("{keyword_text} {name}"));
+        self.special_wrap.insert(next, self.line_indent[keyword]);
     }
 
     // ----- conversions ------------------------------------------------------
@@ -2329,4 +2374,44 @@ fn replace_line_prefixes(text: &str, old: &str, new: &str, at_line_start: bool) 
         }
     }
     Some(out)
+}
+
+/// The trait names of a plain `use A, B;` inside a class (no adaptation
+/// block, no comments), or `None`.
+pub(crate) fn plain_trait_use(node: &PhpSyntaxNode) -> Option<Vec<PhpSyntaxNode>> {
+    if node_kind(node) != Some(N::TraitUse) {
+        return None;
+    }
+    let mut list = None;
+    for element in node.children_with_tokens() {
+        match element {
+            rustphp_syntax::rowan::NodeOrToken::Node(child) => {
+                if node_kind(&child) != Some(N::NameList) || list.is_some() {
+                    return None;
+                }
+                list = Some(child);
+            }
+            rustphp_syntax::rowan::NodeOrToken::Token(token) => match token.kind().token() {
+                Some(T::Use | T::Semicolon | T::Whitespace) => {}
+                _ => return None,
+            },
+        }
+    }
+    let list = list?;
+    let mut names = Vec::new();
+    for element in list.children_with_tokens() {
+        match element {
+            rustphp_syntax::rowan::NodeOrToken::Node(child) => {
+                if node_kind(&child) != Some(N::Name) {
+                    return None;
+                }
+                names.push(child);
+            }
+            rustphp_syntax::rowan::NodeOrToken::Token(token) => match token.kind().token() {
+                Some(T::Comma | T::Whitespace) => {}
+                _ => return None,
+            },
+        }
+    }
+    (!names.is_empty()).then_some(names)
 }

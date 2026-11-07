@@ -491,6 +491,7 @@ options! {
     "ELSE_IF_STYLE", Php, CodeConversion, "Control statements", "'else if' / 'elseif'", Kind::Choice { default: "combine", choices: &[("as_is", 0), ("combine", 1), ("separate", 2)] };
     "VARIABLE_NAMING_STYLE", Php, CodeConversion, "Naming", "Variable names", Kind::Choice { default: "mixed", choices: &[("mixed", 0), ("camel_case", 1), ("snake_case", 2)] };
     "STATIC_BEFORE_VISIBILITY", Php, CodeConversion, "Modifiers", "'static' before visibility", flag(false);
+    "TRAIT_USE_ONE_PER_STATEMENT", Php, CodeConversion, "Traits", "One 'use' statement per trait", flag(false);
     "NEW_WITH_PARENTHESES", Php, CodeConversion, "Instantiation", "Add '()' to 'new' without arguments", flag(false);
     "INDENT_HEREDOC_BODY", Php, CodeConversion, "Heredoc / nowdoc", "Indent body and closing marker (PHP 7.3+)", flag(false);
     // ----- Other -----------------------------------------------------------
@@ -780,6 +781,8 @@ impl PhpStyle {
             ("STATIC_BEFORE_VISIBILITY", "false"),
             // PSR-12 s4: "parentheses MUST always be present" on `new`.
             ("NEW_WITH_PARENTHESES", "true"),
+            // PSR-12 s4.2: each trait on its own `use` statement.
+            ("TRAIT_USE_ONE_PER_STATEMENT", "true"),
             ("IMPORTS_SORT_ALGORITHM", "alphabetic"),
             ("IMPORTS_REMOVE_LEADING_SLASH", "true"),
             ("RIGHT_MARGIN", "120"),
@@ -826,6 +829,7 @@ impl PhpStyle {
                         ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "false"),
                         ("CALL_PARAMETERS_RPAREN_ON_NEXT_LINE", "false"),
                         ("NEW_WITH_PARENTHESES", "false"),
+                        ("TRAIT_USE_ONE_PER_STATEMENT", "false"),
                     ],
                 );
             }
@@ -880,6 +884,7 @@ impl PhpStyle {
                         // multiline lists keep their line breaks.
                         ("NEW_WITH_PARENTHESES", "false"),
                         ("SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES", "false"),
+                        ("TRAIT_USE_ONE_PER_STATEMENT", "false"),
                         ("CALL_PARAMETERS_WRAP", "off"),
                         ("METHOD_PARAMETERS_WRAP", "off"),
                     ],

@@ -203,3 +203,14 @@ fn multiline_match_gets_a_trailing_comma_under_per() {
     let one = "<?php\n\n$r = match ($x) { 1 => 'a', default => 'b' };\nif ($a) {\n    run();\n}\n";
     assert_eq!(fmt_with(one, &per), one);
 }
+
+#[test]
+fn trait_uses_are_split_one_per_statement_under_psr12_and_per() {
+    let source = "<?php\n\nclass A\n{\n    use Macroable, Concerns\\Reads,\n        Other;\n    use Single;\n    use B, C {\n        B::x insteadof C;\n    }\n\n    public $a;\n}\n";
+    let expected = "<?php\n\nclass A\n{\n    use Macroable;\n    use Concerns\\Reads;\n    use Other;\n    use Single;\n    use B, C {\n        B::x insteadof C;\n    }\n\n    public $a;\n}\n";
+    assert_eq!(fmt_with(source, &preset("PSR-12")), expected);
+    assert_eq!(fmt_with(source, &preset("PER Coding Style 2.0")), expected);
+    // Laravel keeps grouped trait uses.
+    let laravel = "<?php\n\nclass A\n{\n    use Macroable, Reads;\n}\n";
+    assert_eq!(fmt_with(laravel, &preset("Laravel")), laravel);
+}
