@@ -3302,5 +3302,6 @@
   "composer create-project drupal/recommended-project, Drush and site install": "composer create-project drupal/recommended-project、Drush とサイトのインストール",
   "Creating the project with Composer…": "Composer でプロジェクトを作成中…",
   "7.4 (LTS)": "7.4（LTS 長期サポート）",
-  "6.4 (LTS)": "6.4（LTS 長期サポート）"
+  "6.4 (LTS)": "6.4（LTS 長期サポート）",
+  "Add leading '\\' to imported names (overrides removal)": "インポートした名前に先頭の '\\' を付ける（削除設定より優先）"
 }

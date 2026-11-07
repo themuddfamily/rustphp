@@ -9357,7 +9357,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::LaravelTinker);
                 item(ui, &mut pending, Action::AnalyzeStackTrace);
                 item(ui, &mut pending, Action::AnalyzeXdebugSnapshot);
-                if ui.button("PHP Browser Debugger Helper…").clicked() {
+                if ui.button(crate::i18n::tr_static("PHP Browser Debugger Helper…")).clicked() {
                     self.open_php_browser_helper();
                     ui.close();
                 }

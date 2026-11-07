@@ -9,8 +9,8 @@ use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
 use rustphp_project::php::framework_wizards::{
-    self as wizards, DrupalDatabase, LaravelDatabase, LaravelStarterKit, LaravelTesting,
-    SetupStep, StepTools, SymfonyDatabase, DRUPAL_PROFILES, SYMFONY_RELEASES,
+    self as wizards, DrupalDatabase, LaravelDatabase, LaravelStarterKit, LaravelTesting, SetupStep,
+    StepTools, SymfonyDatabase, DRUPAL_PROFILES, SYMFONY_RELEASES,
 };
 use rustphp_project::php::project_types::{
     self as types, ExistingFilesServer, PhpProjectOptions, PhpProjectPlan, PhpProjectType,
@@ -536,8 +536,22 @@ fn wizard_combo<T: Copy + PartialEq>(
 /// Laravel: starter kit, database, testing framework, npm build.
 fn laravel_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
     let laravel = &mut options.laravel;
-    wizard_combo(ui, "Starter kit:", "laravel_starter_kit", &mut laravel.starter_kit, &LaravelStarterKit::ALL, LaravelStarterKit::label);
-    wizard_combo(ui, "Database:", "laravel_database", &mut laravel.database, &LaravelDatabase::ALL, LaravelDatabase::label);
+    wizard_combo(
+        ui,
+        "Starter kit:",
+        "laravel_starter_kit",
+        &mut laravel.starter_kit,
+        &LaravelStarterKit::ALL,
+        LaravelStarterKit::label,
+    );
+    wizard_combo(
+        ui,
+        "Database:",
+        "laravel_database",
+        &mut laravel.database,
+        &LaravelDatabase::ALL,
+        LaravelDatabase::label,
+    );
     ui.label(tr_static("Testing framework:"));
     ui.horizontal(|ui| {
         ui.radio_value(&mut laravel.testing, LaravelTesting::Pest, "Pest");
@@ -545,7 +559,10 @@ fn laravel_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
     });
     ui.end_row();
     ui.label("");
-    ui.checkbox(&mut laravel.npm_build, tr_static("Run npm install and npm run build"));
+    ui.checkbox(
+        &mut laravel.npm_build,
+        tr_static("Run npm install and npm run build"),
+    );
     ui.end_row();
 }
 
@@ -553,7 +570,12 @@ fn laravel_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
 fn symfony_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
     let label = ui.label(tr_static("Version:"));
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut options.template_version).hint_text(tr_static("Latest stable")).desired_width(120.0)).labelled_by(label.id);
+        ui.add(
+            egui::TextEdit::singleline(&mut options.template_version)
+                .hint_text(tr_static("Latest stable"))
+                .desired_width(120.0),
+        )
+        .labelled_by(label.id);
         let current = SYMFONY_RELEASES
             .iter()
             .find(|(version, _)| *version == options.template_version.trim())
@@ -562,7 +584,13 @@ fn symfony_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
             .selected_text(current)
             .show_ui(ui, |ui| {
                 for (version, name) in SYMFONY_RELEASES {
-                    if ui.selectable_label(options.template_version.trim() == *version, tr_static(*name)).clicked() {
+                    if ui
+                        .selectable_label(
+                            options.template_version.trim() == *version,
+                            tr_static(*name),
+                        )
+                        .clicked()
+                    {
                         options.template_version = version.to_string();
                     }
                 }
@@ -574,11 +602,26 @@ fn symfony_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
     let symfony = &mut options.symfony;
     ui.label(tr_static("Application:"));
     ui.vertical(|ui| {
-        ui.radio_value(&mut symfony.webapp, false, tr_static("Microservice, console or API (symfony/skeleton)"));
-        ui.radio_value(&mut symfony.webapp, true, tr_static("Web application (composer require webapp)"));
+        ui.radio_value(
+            &mut symfony.webapp,
+            false,
+            tr_static("Microservice, console or API (symfony/skeleton)"),
+        );
+        ui.radio_value(
+            &mut symfony.webapp,
+            true,
+            tr_static("Web application (composer require webapp)"),
+        );
     });
     ui.end_row();
-    wizard_combo(ui, "Database (Doctrine):", "symfony_database", &mut symfony.database, &SymfonyDatabase::ALL, SymfonyDatabase::label);
+    wizard_combo(
+        ui,
+        "Database (Doctrine):",
+        "symfony_database",
+        &mut symfony.database,
+        &SymfonyDatabase::ALL,
+        SymfonyDatabase::label,
+    );
     ui.label("");
     ui.checkbox(&mut symfony.docker, tr_static("Add Docker Compose recipes"));
     ui.end_row();
@@ -591,7 +634,10 @@ fn drupal_site_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
     ui.checkbox(&mut drupal.drush, tr_static("Install Drush"));
     ui.end_row();
     ui.label("");
-    ui.checkbox(&mut drupal.site_install, tr_static("Install the site (drush site:install)"));
+    ui.checkbox(
+        &mut drupal.site_install,
+        tr_static("Install the site (drush site:install)"),
+    );
     ui.end_row();
     if drupal.site_install {
         drupal.drush = true;
@@ -599,7 +645,9 @@ fn drupal_site_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
         let current = DRUPAL_PROFILES
             .iter()
             .find(|(name, _)| *name == drupal.profile)
-            .map_or(drupal.profile.clone(), |(_, label)| tr_static(*label).to_string());
+            .map_or(drupal.profile.clone(), |(_, label)| {
+                tr_static(*label).to_string()
+            });
         egui::ComboBox::from_id_salt("drupal_profile")
             .selected_text(current)
             .show_ui(ui, |ui| {
@@ -610,15 +658,34 @@ fn drupal_site_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
             .response
             .combo_labelled(&label);
         ui.end_row();
-        wizard_combo(ui, "Database:", "drupal_database", &mut drupal.database, &DrupalDatabase::ALL, DrupalDatabase::label);
+        wizard_combo(
+            ui,
+            "Database:",
+            "drupal_database",
+            &mut drupal.database,
+            &DrupalDatabase::ALL,
+            DrupalDatabase::label,
+        );
         let label = ui.label(tr_static("Database URL:"));
-        ui.add(egui::TextEdit::singleline(&mut drupal.db_url).hint_text(drupal.database.default_url()).desired_width(300.0)).labelled_by(label.id);
+        ui.add(
+            egui::TextEdit::singleline(&mut drupal.db_url)
+                .hint_text(drupal.database.default_url())
+                .desired_width(300.0),
+        )
+        .labelled_by(label.id);
         ui.end_row();
         let label = ui.label(tr_static("Administrator:"));
-        ui.add(egui::TextEdit::singleline(&mut drupal.admin_user).desired_width(160.0)).labelled_by(label.id);
+        ui.add(egui::TextEdit::singleline(&mut drupal.admin_user).desired_width(160.0))
+            .labelled_by(label.id);
         ui.end_row();
         let label = ui.label(tr_static("Password:"));
-        ui.add(egui::TextEdit::singleline(&mut drupal.admin_password).password(true).hint_text(tr_static("generated by Drush")).desired_width(160.0)).labelled_by(label.id);
+        ui.add(
+            egui::TextEdit::singleline(&mut drupal.admin_password)
+                .password(true)
+                .hint_text(tr_static("generated by Drush"))
+                .desired_width(160.0),
+        )
+        .labelled_by(label.id);
         ui.end_row();
     }
 }

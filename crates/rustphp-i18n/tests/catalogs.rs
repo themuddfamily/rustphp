@@ -505,6 +505,10 @@ fn cjk_locales_are_not_left_in_english() {
     const VERBATIM: &[&str] = &[
         // PHP product and tool names.
         // Test, debug and console tools; PHP visibility keywords.
+        "Behat",
+        "Codeception",
+        "Sail",
+        "Xdebug",
         "Infection",
         "Laravel Tinker",
         "PHPSpec",

@@ -161,7 +161,7 @@ impl IdeApp {
                         (ImportOnPaste::Always, "Always"),
                         (ImportOnPaste::Never, "Never"),
                     ] {
-                        ui.radio_value(&mut php.on_paste, value, label);
+                        ui.radio_value(&mut php.on_paste, value, crate::i18n::tr_static(label));
                     }
                 });
                 ui.checkbox(

@@ -3302,5 +3302,6 @@
   "composer create-project drupal/recommended-project, Drush and site install": "composer create-project drupal/recommended-project, Drush 및 사이트 설치",
   "Creating the project with Composer…": "Composer로 프로젝트를 만드는 중…",
   "7.4 (LTS)": "7.4 (LTS 장기 지원)",
-  "6.4 (LTS)": "6.4 (LTS 장기 지원)"
+  "6.4 (LTS)": "6.4 (LTS 장기 지원)",
+  "Add leading '\\' to imported names (overrides removal)": "가져온 이름에 앞쪽 '\\' 추가(제거 설정보다 우선)"
 }

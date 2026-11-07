@@ -365,7 +365,7 @@ impl IdeApp {
                     ),
                 ] {
                     if ui
-                        .small_button(label)
+                        .small_button(crate::i18n::tr_static(label))
                         .on_hover_text(action.label())
                         .clicked()
                     {

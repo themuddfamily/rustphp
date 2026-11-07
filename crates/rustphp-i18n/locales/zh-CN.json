@@ -3302,5 +3302,6 @@
   "composer create-project drupal/recommended-project, Drush and site install": "composer create-project drupal/recommended-project、Drush 和站点安装",
   "Creating the project with Composer…": "正在使用 Composer 创建项目…",
   "7.4 (LTS)": "7.4（长期支持）",
-  "6.4 (LTS)": "6.4（长期支持）"
+  "6.4 (LTS)": "6.4（长期支持）",
+  "Add leading '\\' to imported names (overrides removal)": "为导入的名称添加前导 '\\'（覆盖移除设置）"
 }

@@ -3330,5 +3330,6 @@
   "composer create-project drupal/recommended-project, Drush and site install": "composer create-project drupal/recommended-project, Drush et installation du site",
   "Creating the project with Composer…": "Création du projet avec Composer…",
   "7.4 (LTS)": "7.4 (LTS)",
-  "6.4 (LTS)": "6.4 (LTS)"
+  "6.4 (LTS)": "6.4 (LTS)",
+  "Add leading '\\' to imported names (overrides removal)": "Ajouter un '\\' initial aux noms importés (prioritaire sur la suppression)"
 }

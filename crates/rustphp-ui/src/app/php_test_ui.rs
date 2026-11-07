@@ -1039,7 +1039,7 @@ impl IdeApp {
                     "blank: infection.json5 / infection.json",
                 ),
             ] {
-                ui.strong(title);
+                ui.strong(crate::i18n::tr_static(title));
                 egui::Grid::new(("php_test_framework_runner", title))
                     .num_columns(2)
                     .spacing([12.0, 6.0])
