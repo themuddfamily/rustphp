@@ -367,6 +367,26 @@ pub(super) fn fields(
                 changed |= arguments_row(ui, spec, "Test runner options");
                 changed |= interpreter_rows(ui, spec, interpreters);
             }
+            ConfigurationType::Codeception => {
+                changed |= text_row(ui, "Test scope", &mut spec.target, "blank: all; a directory, file or test id (tests/Unit/FooCest.php::FooCest::tryIt)");
+                changed |= text_row(ui, "Configuration file", &mut spec.php.test_configuration, "blank: Test Frameworks default / codeception.yml");
+                changed |= text_row(ui, "Test suite", &mut spec.php.test_suite, "Unit, Functional, Acceptance");
+                changed |= text_row(ui, "Groups", &mut spec.php.test_groups, "comma separated (-g)");
+                changed |= arguments_row(ui, spec, "Test runner options");
+                changed |= interpreter_rows(ui, spec, interpreters);
+            }
+            ConfigurationType::PhpSpec => {
+                changed |= text_row(ui, "Test scope", &mut spec.target, "blank: all; a spec directory, file or example id");
+                changed |= text_row(ui, "Configuration file", &mut spec.php.test_configuration, "blank: Test Frameworks default / phpspec.yml");
+                changed |= arguments_row(ui, spec, "Test runner options");
+                changed |= interpreter_rows(ui, spec, interpreters);
+            }
+            ConfigurationType::Infection => {
+                changed |= text_row(ui, "Source filter", &mut spec.target, "blank: all; files or directories to mutate (--filter)");
+                changed |= text_row(ui, "Configuration file", &mut spec.php.test_configuration, "blank: Test Frameworks default / infection.json5");
+                changed |= arguments_row(ui, spec, "Infection options");
+                changed |= interpreter_rows(ui, spec, interpreters);
+            }
             ConfigurationType::PhpUnit | ConfigurationType::Pest => {
                 changed |= text_row(
                     ui,
@@ -543,5 +563,91 @@ mod tests {
                 ("short_open_tag", "")
             ]
         );
+    }
+
+    fn rendered_labels(kind: ConfigurationType) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut spec = ConfigurationSpec::new(kind);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                fields(ui, &mut spec, &[], &[], None);
+            });
+            texts.clear();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+        }
+        texts
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn every_php_test_configuration_type_has_its_own_fields() {
+        for (kind, expected) in [
+            (
+                ConfigurationType::PhpUnit,
+                &[
+                    "Test scope",
+                    "Configuration file",
+                    "Bootstrap file",
+                    "Groups",
+                    "Test suite",
+                ][..],
+            ),
+            (
+                ConfigurationType::Pest,
+                &["Test scope", "Configuration file", "Groups"],
+            ),
+            (
+                ConfigurationType::Codeception,
+                &[
+                    "Test scope",
+                    "Configuration file",
+                    "Test suite",
+                    "Groups",
+                    "Test runner options",
+                ],
+            ),
+            (
+                ConfigurationType::Behat,
+                &[
+                    "Test scope",
+                    "Configuration file",
+                    "Behat profile",
+                    "Test suite",
+                ],
+            ),
+            (
+                ConfigurationType::PhpSpec,
+                &["Test scope", "Configuration file", "Test runner options"],
+            ),
+            (
+                ConfigurationType::Infection,
+                &["Source filter", "Configuration file", "Infection options"],
+            ),
+        ] {
+            let labels = rendered_labels(kind);
+            for label in expected {
+                let label = crate::i18n::tr(label);
+                assert!(
+                    labels.iter().any(|l| l.as_str() == label.as_ref()),
+                    "{kind:?} lacks {label}: {labels:?}"
+                );
+            }
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l.contains("PHP interpreter") || l.contains("Interpreter")),
+                "{kind:?}: {labels:?}"
+            );
+        }
     }
 }
