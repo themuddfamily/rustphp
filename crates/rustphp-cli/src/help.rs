@@ -169,7 +169,8 @@ without opening a window.
   -h, -help          Show this help.
   -s, -settings      Code style to use instead of the project's: RustPHP settings
                      JSON or .editorconfig. PHP XML schemes also configure PHP
-                     files and embedded PHP in Blade.
+                     files and embedded PHP in Blade. A PHP preset name works
+                     too: PSR-12, PER, Laravel, Symfony, Drupal, WordPress, …
   -r, -R             Process directories recursively, skipping excluded folders,
                      caches and .gitignore'd files.
   -m, -mask          Comma-separated file name masks, e.g. '*.php,*.twig'.
