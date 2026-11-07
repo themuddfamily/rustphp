@@ -1346,7 +1346,7 @@ impl IdeApp {
         }
     }
 
-    /// Placeholder for a PHP settings page a later phase fills.
+    /// A Languages & Frameworks › PHP sub-page.
     pub(super) fn page_php_section(&mut self, ui: &mut egui::Ui, section: PhpSection) {
         match section {
             PhpSection::Debug => return self.page_php_debug(ui),
@@ -1940,7 +1940,7 @@ impl PhpSection {
             PhpSection::Composer => "Composer executable, \"Synchronize IDE settings with composer.json\" and package libraries.",
             PhpSection::Debug => "Xdebug ports and debugging options.",
             PhpSection::Servers => "Web servers with host, port, debugger and path mappings for web debugging.",
-            PhpSection::TestFrameworks => "PHPUnit, Pest, Codeception and Behat configurations per interpreter (phase 3).",
+            PhpSection::TestFrameworks => "PHPUnit, Pest, Codeception, Behat, PHPSpec and Infection executables and default configuration files, per interpreter.",
             PhpSection::QualityTools => "PHP_CodeSniffer, PHP CS Fixer, PHPStan, Psalm, PHP Mess Detector and Laravel Pint.",
             PhpSection::Frameworks => "Laravel, Symfony, WordPress, Drupal and Joomla support.",
             PhpSection::Blade => "Blade template directives and delimiters (phase 5).",

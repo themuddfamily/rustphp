@@ -2348,7 +2348,7 @@
   "Composer executable, \"Synchronize IDE settings with composer.json\" and package libraries.": "Composer 실행 파일, “IDE 설정을 composer.json과 동기화” 및 패키지 라이브러리.",
   "Xdebug ports and debugging options.": "Xdebug 포트 및 디버깅 옵션.",
   "Web servers with host, port, debugger and path mappings for web debugging.": "웹 디버깅을 위한 호스트, 포트, 디버거 및 경로 매핑이 있는 웹 서버.",
-  "PHPUnit, Pest, Codeception and Behat configurations per interpreter (phase 3).": "인터프리터별 PHPUnit, Pest, Codeception 및 Behat 구성(3단계).",
+  "PHPUnit, Pest, Codeception, Behat, PHPSpec and Infection executables and default configuration files, per interpreter.": "인터프리터별 PHPUnit, Pest, Codeception, Behat, PHPSpec 및 Infection 실행 파일과 기본 구성 파일.",
   "PHP_CodeSniffer, PHP CS Fixer, PHPStan, Psalm, PHP Mess Detector and Laravel Pint.": "PHP_CodeSniffer, PHP CS Fixer, PHPStan, Psalm, PHP Mess Detector 및 Laravel Pint.",
   "Blade template directives and delimiters (phase 5).": "Blade 템플릿 지시문 및 구분 기호(5단계).",
   "Twig template delimiters and namespaces (phase 5).": "Twig 템플릿 구분 기호 및 네임스페이스(5단계).",

@@ -1012,6 +1012,55 @@ impl IdeApp {
                     );
                     ui.end_row();
                 });
+            ui.add_space(8.0);
+            for (title, tool, executable, configuration) in [
+                (
+                    "Codeception",
+                    &mut settings.codeception,
+                    "blank: vendor/bin/codecept",
+                    "blank: codeception.yml",
+                ),
+                (
+                    "Behat",
+                    &mut settings.behat,
+                    "blank: vendor/bin/behat",
+                    "blank: behat.yml / behat.yml.dist",
+                ),
+                (
+                    "PHPSpec",
+                    &mut settings.phpspec,
+                    "blank: vendor/bin/phpspec",
+                    "blank: phpspec.yml / .phpspec.yml",
+                ),
+                (
+                    "Infection",
+                    &mut settings.infection,
+                    "blank: vendor/bin/infection",
+                    "blank: infection.json5 / infection.json",
+                ),
+            ] {
+                ui.strong(title);
+                egui::Grid::new(("php_test_framework_runner", title))
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(crate::i18n::tr_static("Executable"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut tool.executable)
+                                .desired_width(380.0)
+                                .hint_text(crate::i18n::tr(executable)),
+                        );
+                        ui.end_row();
+                        ui.label(crate::i18n::tr_static("Default configuration file"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut tool.configuration)
+                                .desired_width(380.0)
+                                .hint_text(crate::i18n::tr(configuration)),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(4.0);
+            }
         });
         if editable {
             if selected.is_empty() {
@@ -1447,6 +1496,50 @@ mod tests {
             );
             assert_eq!(options.configuration, Some("custom.xml".into()));
             assert_eq!(options.bootstrap, Some("custom.php".into()));
+        }
+    }
+
+    #[test]
+    fn framework_settings_page_lists_every_php_test_framework() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(f32::INFINITY)
+                        .show(ui, |ui| app.page_php_test_frameworks(ui))
+                });
+            });
+            output.textures_delta.clear();
+            seen.clear();
+            for clipped in &output.shapes {
+                texts(&clipped.shape, &mut seen);
+            }
+        }
+        for title in [
+            "PHPUnit library",
+            "Pest executable",
+            "Codeception",
+            "Behat",
+            "PHPSpec",
+            "Infection",
+        ] {
+            let title = crate::i18n::tr(title);
+            assert!(
+                seen.iter().any(|t| t.as_str() == title.as_ref()),
+                "{title}: {seen:?}"
+            );
         }
     }
 
