@@ -1341,6 +1341,10 @@ impl<'a> Layout<'a> {
             .and_then(|n| n.parent())
             .is_some_and(|p| node_kind(&p) == Some(N::MemberList));
         if in_members {
+            // PSR-12/PER-CS s4.2: a blank line follows the trait `use` block.
+            if ended_kind == Some(N::TraitUse) && started_kind != Some(N::TraitUse) {
+                return newlines.max(2);
+            }
             let around = |kind: Option<N>| match kind {
                 Some(N::MethodDecl) => self.style.number("BLANK_LINES_AROUND_METHOD"),
                 Some(N::PropertyDecl) => self.style.number("BLANK_LINES_AROUND_FIELD"),
@@ -1360,6 +1364,16 @@ impl<'a> Layout<'a> {
             match ended_kind {
                 Some(N::UseDecl) if started_kind != Some(N::UseDecl) => {
                     minimum = self.style.number("BLANK_LINES_AFTER_IMPORTS")
+                }
+                // PSR-12/PER-CS s3: class, function and constant import
+                // blocks are separated by one blank line.
+                Some(N::UseDecl)
+                    if ended
+                        .as_ref()
+                        .zip(started.as_ref())
+                        .is_some_and(|(a, b)| import_kind(a) != import_kind(b)) =>
+                {
+                    minimum = 1
                 }
                 Some(N::NamespaceDecl) => minimum = self.style.number("BLANK_LINES_AFTER_PACKAGE"),
                 Some(
@@ -1778,7 +1792,8 @@ impl<'a> Layout<'a> {
             {
                 "SPACE_AROUND_ASSIGNMENT_OPERATORS"
             }
-            N::DeclareItem if kind == T::Eq => return None,
+            // PSR-12/PER-CS s3: `declare(strict_types=1)` has no spaces.
+            N::DeclareItem if kind == T::Eq => "NEVER",
             N::InstanceofExpr if kind == T::InstanceOf => "ALWAYS",
             _ => return None,
         })
@@ -1929,7 +1944,7 @@ impl<'a> Layout<'a> {
         // Operators.
         let around = |token: &PhpSyntaxToken| -> Option<bool> {
             self.operator_option(token)
-                .map(|key| key == "ALWAYS" || self.flag(key))
+                .map(|key| key == "ALWAYS" || key != "NEVER" && self.flag(key))
         };
         if let Some(space) = around(ta) {
             // `?:` keeps its two characters together.
@@ -2040,3 +2055,11 @@ impl<'a> Layout<'a> {
 #[cfg(test)]
 #[path = "structural_indent_tests.rs"]
 mod structural_indent_tests;
+
+/// `function` / `const` / class import of a `use` declaration.
+fn import_kind(node: &PhpSyntaxNode) -> Option<T> {
+    rustphp_syntax::php::ast::significant_tokens(node)
+        .nth(1)
+        .map(|token| token.kind().token())
+        .and_then(|kind| kind.filter(|k| matches!(k, T::Function | T::Const)))
+}
