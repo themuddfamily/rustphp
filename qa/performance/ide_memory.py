@@ -72,6 +72,7 @@ def main():
     parser.add_argument("--profile", default="release")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--settle", type=float, default=20.0)
+    parser.add_argument("--open-file", help="project-relative file to open (its analysis is measured too)")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -90,11 +91,19 @@ def main():
     env.update(RUSTPHP_PERFORMANCE_TRACE=str(trace), RUSTPHP_PERFORMANCE_TRACE_COUNT_ONLY="frame",
                RUSTPHP_SMOKE_PROFILE=args.profile, RUSTPHP_SMOKE_TIMEOUT=str(args.timeout),
                RUSTPHP_SMOKE_DELAY=str(args.timeout - 10), RUSTPHP_SMOKE_DEADLINE=str(args.timeout - 5),
-               RUSTPHP_SMOKE_UNTRUSTED="1")
+               RUSTPHP_SMOKE_UNTRUSTED="1", RUSTPHP_SMOKE_AWAIT_SCRIPT="1")
+    # The screenshot waits for this script, so the IDE keeps running until
+    # indexing settled and the probe stops it.
+    script = output / "input.txt"
+    script.write_text(f"wait {args.timeout - 20}\n")
     for key in ("DISPLAY", "WAYLAND_DISPLAY", "RUSTPHP_TRUST_ALL"):
         env.pop(key, None)
     started = time.time()
-    process = subprocess.Popen([str(SMOKE), "--new-window", str(project), "--screenshot", str(output / "final.png")],
+    command = [str(SMOKE), "--new-window", str(project), "--input-script", str(script),
+               "--screenshot", str(output / "final.png")]
+    if args.open_file:
+        command[3:3] = ["--open-file", str(project / args.open_file)]
+    process = subprocess.Popen(command,
                                cwd=ROOT, env=env, stdout=(output / "smoke.log").open("wb"),
                                stderr=subprocess.STDOUT, start_new_session=True)
     rows, offset, samples = [], 0, []
