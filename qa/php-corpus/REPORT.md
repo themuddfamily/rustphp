@@ -9,6 +9,7 @@ Inspection profile: rustphp default (opt-in inspections excluded; `--inspections
 | laravel+symfony | 11216 | 2661 | 545809 | 100.0% | 87.5% | 4924 | 100.0% | 0 / 0 | 6.4 s | 0.7 s | 677 MB |
 | wordpress | 2654 | 2084 | 702310 | 100.0% | 74.6% | 28871 | 100.0% | 0 / 0 | 4.5 s | 0.4 s | 1348 MB |
 | drupal | 20538 | 2821 | 354433 | 100.0% | 85.4% | 7323 | 100.0% | 0 / 0 | 10.2 s | 1.4 s | 1439 MB |
+| magento2 | 41519 | 2849 | 394153 | 100.0% | 89.8% | 10244 | 100.0% | 0 / 0 | 28.0 s | 3.0 s | 1345 MB |
 
 ## laravel+symfony
 
@@ -171,3 +172,59 @@ Inspection problems by inspection:
 | PhpSecurityEvalInspection | 4 |
 | PhpEnumCaseValueInspection | 3 |
 | PhpUndefinedArrayOffsetInspection | 3 |
+
+## magento2
+
+Magento Open Source 2.4.8 (shallow clone of the `2.4.8` tag) with `composer install --no-scripts --ignore-platform-reqs`; run 2026-11-07 separately with `RAYON_NUM_THREADS`=24 (dev profile, `--limit 3000`), 1:32 wall, peak RSS 1.35 GB. Parser-only over every file (`php_syntax_corpus`): 43,942 `.php` files (242 MB) in 7.5 s and 980 `.phtml` templates, 0 lossy round-trips; the 3 files with errors are PHP_CodeSniffer fixtures with `namespace MyStandard\.hidden;` that `php -l` also rejects, so 0 false errors.
+
+Root: `/root/.local/share/rustphp-tools/corpora/magento2`
+
+- Phase times (summed): parse 1.5 s, inference 310.3 s, inspections 708.3 s, formatter 51.0 s
+- Member receivers with a known class type: 64030 of 71318 (89.8%)
+- Formatter (PSR-12): 2447 reformatted, 402 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
+- Inspection problems: 10244 counted, 6165 of opt-in inspections not counted
+
+Inspection problems by inspection:
+
+| Inspection | Count |
+|---|---|
+| PhpRedundantDocCommentInspection | 4395 |
+| PhpDeprecationInspection | 1013 |
+| PhpArgumentTypeMismatchInspection | 886 |
+| PhpUndefinedClassInPhpDocInspection | 824 |
+| PhpSecurityHardcodedSecretInspection | 473 |
+| PhpUndefinedClassInspection | 449 |
+| PhpUndefinedConstantInspection | 367 |
+| PhpUnnecessaryFullyQualifiedNameInspection | 337 |
+| PhpDocSignatureInspection | 323 |
+| PhpIncompatibleComparisonInspection | 122 |
+| PhpLongArraySyntaxInspection | 122 |
+| PhpUnhandledExceptionInspection | 114 |
+| PhpUnusedAliasInspection | 87 |
+| PhpUndefinedMethodInspection | 79 |
+| PhpIncompatibleReturnTypeInspection | 78 |
+| PhpUndefinedNamespaceInspection | 78 |
+| PhpRedundantElseInspection | 59 |
+| PhpUndefinedFunctionInspection | 56 |
+| PhpRedundantVariableDocTypeInspection | 38 |
+| PhpFieldAssignmentTypeMismatchInspection | 31 |
+| PhpStaticAsDynamicMethodCallInspection | 30 |
+| PhpUnusedPrivateMethodInspection | 29 |
+| PhpPossiblyUndefinedVariableInspection | 26 |
+| PhpUnusedLocalVariableInspection | 25 |
+| PhpInternalEntityUsedInspection | 21 |
+| PhpUnexpectedArgumentValueInspection | 18 |
+| PhpUnnecessaryParenthesesInspection | 18 |
+| PhpUnusedParameterInspection | 17 |
+| PhpDeprecatedSyntaxInspection | 15 |
+| PhpIllegalStringOffsetInspection | 14 |
+| PhpUnreachableStatementInspection | 14 |
+| PhpIssetCanBeMergedInspection | 13 |
+| PhpPureResultUnusedInspection | 11 |
+| PhpCountInLoopConditionInspection | 10 |
+| PhpArrayPushWithOneElementInspection | 6 |
+| PhpNewResultUnusedInspection | 6 |
+| PhpSecurityUnserializeInspection | 6 |
+| PhpClassNameCaseInspection | 5 |
+| PhpMultipleClassDeclarationsInspection | 5 |
+| PhpUndefinedFieldInspection | 4 |

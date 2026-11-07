@@ -41,12 +41,24 @@ pub(super) fn command_line(
         return Err("Container execution plan exceeds 64 KiB".into());
     }
     Ok(CommandLine {
-        program: std::env::current_exe().map_err(|_| "Cannot locate RustPHP execution helper")?,
+        program: helper_program()?,
         args: vec![HELPER_FLAG.into()],
         cwd: local_cwd.map(Path::to_path_buf),
         env: vec![(SPEC.into(), spec)],
         password_key: None,
     })
+}
+/// The executable that runs the owned container execution: this RustPHP
+/// binary, or the absolute `rustphp` named by `RUSTPHP_CONTAINER_EXEC_HELPER`
+/// (in-process IDE tests run inside a test harness that has no helper mode).
+fn helper_program() -> Result<PathBuf, String> {
+    if let Some(helper) = std::env::var_os("RUSTPHP_CONTAINER_EXEC_HELPER")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file())
+    {
+        return Ok(helper);
+    }
+    std::env::current_exe().map_err(|_| "Cannot locate RustPHP execution helper".into())
 }
 fn hex(bytes: &[u8]) -> String {
     const H: &[u8] = b"0123456789abcdef";
@@ -92,6 +104,9 @@ try{
  // Probe only after an authorized execution enters this guard. The shell and
  // every descendant stay in the owned group; timeout/error kills that group.
  $environment=isset($c['env'])?$c['env']:array();$ownerFrames='';
+ // Like `docker exec`, the execution user's HOME (Composer, npm and
+ // friends need it): the image environment rarely defines one.
+ if(!isset($environment['HOME'])){$account=function_exists('posix_getpwuid')?@posix_getpwuid(posix_geteuid()):false;$environment['HOME']=is_array($account)&&isset($account['dir'])&&$account['dir']!==''?$account['dir']:'/';}
  if(isset($c['probe'])&&$c['probe']!=='none'){
   if(!function_exists('posix_getpwuid')||!function_exists('posix_geteuid'))throw new Exception('Dev Container user environment probe requires POSIX account lookup');
   $account=posix_getpwuid(posix_geteuid());$shell=is_array($account)&&isset($account['shell'])?$account['shell']:'';

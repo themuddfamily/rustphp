@@ -1150,3 +1150,6 @@ fn endpoints_window_lists_skeleton_routes_and_generates_http_requests() {
         );
     }
 }
+
+#[path = "php_dev_environment_cli_tests.rs"]
+mod dev_environment_cli;

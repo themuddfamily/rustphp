@@ -18,8 +18,9 @@
   structurally identical to the input.
 
 The corpora are not part of the repository (no third-party code is checked in). The
-report was produced from local checkouts: Laravel/Symfony through Composer, WordPress and
-Drupal. Regenerate it with the shared resource caps (`cg` sets `RAYON_NUM_THREADS`):
+report was produced from local checkouts: Laravel/Symfony through Composer, WordPress,
+Drupal and Magento (`git clone --depth 1 --branch 2.4.8 https://github.com/magento/magento2.git`,
+then `composer install --no-scripts --ignore-platform-reqs`). Regenerate it with the shared resource caps (`cg` sets `RAYON_NUM_THREADS`):
 
 ```sh
 cg run -p rustphp-analysis --example php_corpus -- \

@@ -54,8 +54,28 @@ fn php_browser_debug_launch(
     options.insert("url".into(), serde_json::json!(url));
     options
         .entry("webRoot")
-        .or_insert_with(|| serde_json::json!(root));
+        .or_insert_with(|| serde_json::json!(web_root(web.type_options.as_ref().unwrap(), root)));
     Ok(Some(browser))
+}
+
+/// The directory the server's URL root serves, which js-debug needs to map
+/// bundled scripts (and their source maps' relative sources) to files: the
+/// configuration's document root, else `public/` of a front-controller
+/// project (Laravel, Symfony), else the project root.
+fn web_root(web: &ConfigurationSpec, root: &Path) -> PathBuf {
+    let document_root = web.php.document_root.trim();
+    if !document_root.is_empty() {
+        let path = Path::new(document_root);
+        return if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+    }
+    if root.join("public/index.php").is_file() {
+        return root.join("public");
+    }
+    root.to_path_buf()
 }
 
 impl IdeApp {
@@ -399,6 +419,30 @@ mod tests {
         assert_eq!(
             members[0].type_options.as_ref().unwrap().debug_options["type"],
             "pwa-node"
+        );
+    }
+
+    #[test]
+    fn php_browser_compound_maps_the_web_root_to_the_served_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("public")).unwrap();
+        std::fs::write(dir.path().join("public/index.php"), "<?php\n").unwrap();
+        let members = pair();
+        let browser = php_browser_debug_launch(&members, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            browser.type_options.as_ref().unwrap().debug_options["webRoot"],
+            serde_json::json!(dir.path().join("public"))
+        );
+        let mut members = pair();
+        members[1].type_options.as_mut().unwrap().php.document_root = "web".into();
+        let browser = php_browser_debug_launch(&members, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            browser.type_options.as_ref().unwrap().debug_options["webRoot"],
+            serde_json::json!(dir.path().join("web"))
         );
     }
 
