@@ -98,8 +98,10 @@ impl IdeApp {
         output: Option<&PhpSaveFormatOutput>,
     ) -> anyhow::Result<String> {
         let mut candidate = source.to_string();
-        if self.settings.save_actions.php_optimize_imports {
-            candidate = rustphp_run::php::imports::optimize_imports(&candidate);
+        if self.settings.save_actions.php_optimize_imports
+            || self.settings.code_style.optimize_imports_on_save
+        {
+            candidate = self.php_optimized_imports_text(Some(path), &candidate);
         }
         if self.settings.code_style.rearrange_on_save {
             let style = self.php_style_for(Some(path));
@@ -456,7 +458,7 @@ impl IdeApp {
                 .position(|tab| tab.state.path.as_deref() == Some(path.as_path()))
             {
                 let text = self.tabs[index].state.doc.text();
-                let optimized = rustphp_run::php::imports::optimize_imports(&text);
+                let optimized = self.php_optimized_imports_text(Some(&path), &text);
                 if optimized != text {
                     self.tabs[index].state.apply_text_edits(
                         vec![(
@@ -468,7 +470,7 @@ impl IdeApp {
                     changed += 1;
                 }
             } else if let Ok(text) = std::fs::read_to_string(&path) {
-                let optimized = rustphp_run::php::imports::optimize_imports(&text);
+                let optimized = self.php_optimized_imports_text(Some(&path), &text);
                 if optimized != text && std::fs::write(&path, optimized).is_ok() {
                     changed += 1;
                 }
@@ -751,6 +753,39 @@ mod tests {
     }
 
     #[test]
+    fn code_style_optimize_imports_on_save_applies_to_php_with_the_style() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("Sample.php");
+        std::fs::write(
+            &file,
+            "<?php\nnamespace App;\n\nuse B\\Two;\nuse function C\\f;\nuse A\\One;\nuse C\\Unused;\n\nnew One(); new Two(); f();\n",
+        )
+        .unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        app.settings.code_style.optimize_imports_on_save = true;
+        app.settings
+            .code_style
+            .php
+            .set("IMPORTS_SORT_ALGORITHM", "length");
+        app.settings
+            .code_style
+            .php
+            .set("IMPORTS_BLANK_LINE_BETWEEN_GROUPS", "false");
+        app.open_file(&file);
+        let i = app.active.unwrap();
+        let end = app.tabs[i].state.doc.len();
+        app.tabs[i]
+            .state
+            .apply_text_edits(vec![(TextRange::new(end, end), "\n".into())], "edit");
+        assert!(app.save_tab_prepared(i));
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            "<?php\nnamespace App;\n\nuse A\\One;\nuse B\\Two;\nuse function C\\f;\n\nnew One(); new Two(); f();\n\n"
+        );
+    }
+
+    #[test]
     fn arrange_on_save_runs_without_a_fixer_or_import_optimization() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -829,11 +864,12 @@ mod tests {
             app.git_panel.commit_workspace.results
         );
         // Commit Optimize Imports on a checked PHP file.
-        std::fs::write(&file, "<?php\nnamespace App;\n\nuse B\\Two;\nuse A\\One;\nuse C\\Unused;\n\nnew One(); new Two();\n").unwrap();
+        std::fs::write(&file, "<?php\nnamespace App;\n\nuse B\\Two;\nuse A\\One;\nuse C\\Unused;\nuse const D\\K;\n\nnew One(); new Two(); echo K;\n").unwrap();
         assert_eq!(app.optimize_checked_php_imports(), 1);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "<?php\nnamespace App;\n\nuse A\\One;\nuse B\\Two;\n\nnew One(); new Two();\n"
+            "<?php\nnamespace App;\n\nuse A\\One;\nuse B\\Two;\n\nuse const D\\K;\n\nnew One(); new Two(); echo K;\n",
+            "grouped by type per the code style"
         );
     }
 }

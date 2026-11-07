@@ -17,6 +17,23 @@ pub(super) struct PhpCodeStylePage {
     /// Path of the IntelliJ XML / EditorConfig file to import or export.
     path: String,
     message: Option<String>,
+    /// The preview of the last `(style, tab)` shown; re-rendered through the
+    /// formatter whenever an option, a preset or the tab changes.
+    preview: Option<(PhpStyle, Tab, String)>,
+}
+
+impl PhpCodeStylePage {
+    /// The preview text for `style` on `tab` (cached until either changes).
+    pub(super) fn preview(&mut self, style: &PhpStyle, tab: Tab) -> String {
+        if let Some((cached_style, cached_tab, text)) = &self.preview {
+            if cached_style == style && *cached_tab == tab {
+                return text.clone();
+            }
+        }
+        let text = rustphp_format::php_preview::php_style_preview_formatted(style, tab);
+        self.preview = Some((style.clone(), tab, text.clone()));
+        text
+    }
 }
 
 impl IdeApp {
@@ -113,8 +130,6 @@ impl IdeApp {
             }
         });
         ui.separator();
-        let preview =
-            rustphp_format::php_preview::php_style_preview(&self.settings.code_style.php, tab);
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical()
                 .id_salt("php-code-style-options")
@@ -125,7 +140,29 @@ impl IdeApp {
                     } else {
                         Self::php_style_options(ui, &mut self.settings.code_style.php, tab);
                     }
+                    if tab == Tab::Other {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(crate::i18n::tr_static(
+                                "Reformat Code (Ctrl+Alt+L) also",
+                            ))
+                            .strong(),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.code_style.php_reformat_optimize_imports,
+                            crate::i18n::tr_static("Optimize imports"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.code_style.php_reformat_rearrange,
+                            crate::i18n::tr_static("Rearrange code"),
+                        );
+                    }
                 });
+            // Options changed above: the preview re-renders in the same frame.
+            let preview = self
+                .settings_ui
+                .php_code_style
+                .preview(&self.settings.code_style.php, tab);
             let spans = rustphp_highlight::highlight_php(&preview);
             egui::ScrollArea::both()
                 .id_salt("php-code-style-preview")
@@ -343,7 +380,7 @@ fn choice_label(name: &str) -> String {
         "mixed" => "Mixed",
         "camel_case" => "camelCase",
         "snake_case" => "Snake case (snake_case)",
-        "alphabetical" => "Alphabetically",
+        "alphabetic" => "Alphabetically",
         "length" => "By length",
         "none" => "Do not sort",
         other => other,
@@ -365,6 +402,27 @@ fn kind_label(kind: Option<MemberKind>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_re_renders_when_options_or_presets_change() {
+        let mut page = PhpCodeStylePage::default();
+        let mut style = PhpStyle::preset("PSR-12").unwrap();
+        let psr12 = page.preview(&style, Tab::Spaces);
+        assert_eq!(page.preview(&style, Tab::Spaces), psr12, "cached");
+        style.set("CONCAT_SPACES", "false");
+        let changed = page.preview(&style, Tab::Spaces);
+        assert_ne!(changed, psr12);
+        assert!(changed.contains("'Total: '.$sum"), "{changed}");
+        let laravel = page.preview(&PhpStyle::preset("Laravel").unwrap(), Tab::Spaces);
+        assert!(laravel.contains("! $round"), "{laravel}");
+        assert_ne!(
+            page.preview(&style, Tab::PhpDoc),
+            changed,
+            "tab changes the sample"
+        );
+    }
+
     #[test]
     fn every_choice_has_a_label() {
         for option in rustphp_settings::php_style::OPTIONS {

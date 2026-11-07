@@ -277,10 +277,9 @@ pub fn php_style_preview(style: &PhpStyle, tab: Tab) -> String {
         out: String::new(),
         depth: 0,
     };
+    // The code starts on the line after `<?php` either way (the sample is
+    // a file, not an inline tag); the option only adds the blank lines.
     p.out.push_str("<?php\n");
-    if style.flag("NEW_LINE_AFTER_PHP_OPENING_TAG") {
-        p.out.push('\n');
-    }
     p.blank(style.number("BLANK_LINES_AFTER_OPENING_TAG"));
     p.line("namespace App\\Billing;");
     p.blank(
@@ -288,8 +287,17 @@ pub fn php_style_preview(style: &PhpStyle, tab: Tab) -> String {
             .number("BLANK_LINES_AFTER_PACKAGE")
             .max(style.number("BLANK_LINES_BEFORE_IMPORTS")),
     );
-    p.line("use App\\Models\\Order;");
-    p.line("use App\\Contracts\\Payable;");
+    if tab == Tab::Other {
+        // The Imports options: unsorted, with a leading `\\`, an unused
+        // import and a function import.
+        p.line("use App\\Models\\Order;");
+        p.line("use \\App\\Contracts\\Payable;");
+        p.line("use function App\\Support\\money;");
+        p.line("use App\\Models\\Document;");
+    } else {
+        p.line("use App\\Models\\Order;");
+        p.line("use App\\Contracts\\Payable;");
+    }
     p.blank(
         style
             .number("BLANK_LINES_AFTER_IMPORTS")
@@ -498,6 +506,18 @@ pub fn php_style_preview(style: &PhpStyle, tab: Tab) -> String {
     p.out
 }
 
+/// [`php_style_preview`] passed through the PHP formatter engine (and, on
+/// the Other tab, Optimize Imports) so the pane shows what Reformat Code
+/// produces for the options; the printed sample when the engine refuses it.
+pub fn php_style_preview_formatted(style: &PhpStyle, tab: Tab) -> String {
+    let sample = php_style_preview(style, tab);
+    let mut text = crate::php::format_php(&sample, style).unwrap_or_else(|_| sample.clone());
+    if tab == Tab::Other {
+        text = crate::php::imports::optimize_php_imports(&text, style).unwrap_or(text);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,6 +591,59 @@ mod tests {
             aligned.contains("'net'      => $sum,") && aligned.contains("'currency' => 'EUR',"),
             "{aligned}"
         );
+    }
+
+    #[test]
+    fn formatted_preview_follows_presets_and_tabs() {
+        // The engine accepts every sample (no fallback) and is idempotent.
+        for name in rustphp_settings::php_style::PRESETS {
+            let style = PhpStyle::preset(name).unwrap();
+            for tab in Tab::ALL {
+                let sample = php_style_preview(&style, *tab);
+                let formatted = crate::php::format_php(&sample, &style)
+                    .unwrap_or_else(|e| panic!("{name} {tab:?}: {e}\n{sample}"));
+                assert_eq!(
+                    crate::php::format_php(&formatted, &style).unwrap(),
+                    formatted,
+                    "{name} {tab:?}"
+                );
+            }
+        }
+        let psr12 = php_style_preview_formatted(&PhpStyle::preset("PSR-12").unwrap(), Tab::Spaces);
+        let laravel =
+            php_style_preview_formatted(&PhpStyle::preset("Laravel").unwrap(), Tab::Spaces);
+        assert_ne!(psr12, laravel);
+        assert!(
+            laravel.contains("! $round") && laravel.contains("'Total: '.$sum"),
+            "{laravel}"
+        );
+        assert!(
+            psr12.contains("!$round") && psr12.contains("'Total: ' . $sum"),
+            "{psr12}"
+        );
+        let wp = php_style_preview_formatted(
+            &PhpStyle::preset("WordPress").unwrap(),
+            Tab::TabsAndIndents,
+        );
+        assert!(wp.contains("\n\tpublic function"), "{wp}");
+        // Changing one option changes the preview.
+        let mut style = PhpStyle::preset("PSR-12").unwrap();
+        let before = php_style_preview_formatted(&style, Tab::WrappingAndBraces);
+        style.set("CLASS_BRACE_STYLE", "end_of_line");
+        let after = php_style_preview_formatted(&style, Tab::WrappingAndBraces);
+        assert_ne!(before, after);
+        assert!(after.contains("implements Payable {"), "{after}");
+        // The Other tab shows Optimize Imports: sorted, unused removed, slash stripped.
+        let other = php_style_preview_formatted(&PhpStyle::preset("PSR-12").unwrap(), Tab::Other);
+        assert!(!other.contains("Models\\Order"), "{other}");
+        assert!(!other.contains("money"), "unused function import: {other}");
+        assert!(
+            other.contains(
+                "use App\\Contracts\\Payable;\nuse App\\Models\\Document;\n\nfinal class"
+            ),
+            "{other}"
+        );
+        assert!(other.starts_with("<?php\n\nnamespace"), "{other}");
     }
 
     #[test]

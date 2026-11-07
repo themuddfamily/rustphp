@@ -645,6 +645,11 @@ pub struct CodeStyleSettings {
     pub format_whole_file_on_save: bool,
     pub rearrange_on_save: bool,
     pub cleanup_on_save: bool,
+    /// PHP Reformat Code (Ctrl+Alt+L) on a whole file also optimizes the
+    /// imports / rearranges the members (the Reformat File dialog's
+    /// "Optimize imports" / "Rearrange code" options, remembered).
+    pub php_reformat_optimize_imports: bool,
+    pub php_reformat_rearrange: bool,
     pub show_reformat_dialog: bool,
     pub reformat_file_masks: String,
     /// Extra arguments for the external formatter.
@@ -687,6 +692,8 @@ impl Default for CodeStyleSettings {
             show_import_popup: true,
             format_whole_file_on_save: false,
             rearrange_on_save: false,
+            php_reformat_optimize_imports: false,
+            php_reformat_rearrange: false,
             cleanup_on_save: false,
             show_reformat_dialog: false,
             reformat_file_masks: "*.py;*.pyi;*.pyw;*.md;*.markdown".into(),

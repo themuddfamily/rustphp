@@ -264,6 +264,121 @@ mod tests {
         .is_err());
     }
 
+    /// `RUSTPHP_DOCKER_TESTS=1` with a cached `php:8.3-cli` image and the
+    /// vendored php-cs-fixer phar (`RUSTPHP_PHP_CS_FIXER_PHAR`, default
+    /// `~/.local/share/rustphp-tools/php-cs-fixer/php-cs-fixer.phar`): the
+    /// external formatter runs through a Docker interpreter. The unsaved
+    /// text travels over stdin and is staged inside the container, so the
+    /// interpreter never needs to see a host temporary copy.
+    #[test]
+    fn docker_interpreter_formats_unsaved_text_through_stdin() {
+        use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        let phar = std::env::var_os("RUSTPHP_PHP_CS_FIXER_PHAR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| {
+                    Path::new(&home)
+                        .join(".local/share/rustphp-tools/php-cs-fixer/php-cs-fixer.phar")
+                })
+            })
+            .filter(|path| path.is_file());
+        let Some(phar) = phar else {
+            eprintln!("php-cs-fixer phar not vendored; skipping");
+            return;
+        };
+        // The project must be on a path the Docker daemon can bind-mount
+        // (a snap daemon cannot see this process's /tmp): under the
+        // persistent tools directory, removed with `dir`.
+        let contexts = phar
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("docker-ctx");
+        std::fs::create_dir_all(&contexts).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("rustphp-format-test-")
+            .tempdir_in(&contexts)
+            .unwrap();
+        let root = dir.path().join("app");
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        // The tool lives in the project so the interpreter's path mapping
+        // (project root → /opt/project) covers it.
+        std::fs::copy(&phar, root.join("tools/php-cs-fixer.phar")).unwrap();
+        let interpreter = PhpInterpreter::remote(
+            "Docker PHP 8.3",
+            PhpTarget::Docker(DockerTarget {
+                image: "php:8.3-cli".into(),
+                run_options: "--cpuset-cpus=0-9".into(),
+                ..Default::default()
+            }),
+            "php",
+        );
+        let mut registry = PhpInterpreterRegistry {
+            project: Some(interpreter.name.clone()),
+            ..Default::default()
+        };
+        registry.interpreters.interpreters.push(interpreter);
+        let config = ToolConfig {
+            path: root
+                .join("tools/php-cs-fixer.phar")
+                .to_string_lossy()
+                .into(),
+            timeout_secs: 120,
+            ..ToolConfig::for_tool(QualityTool::PhpCsFixer)
+        };
+        let file = root.join("src/Sample.php");
+        std::fs::write(&file, "<?php // on disk\n").unwrap();
+        let source = "<?php\nnamespace App;\nclass Sample {\npublic function a( ){return 1;}\n}\n";
+        let command = quality::remote_format_command(
+            QualityTool::PhpCsFixer,
+            &config,
+            &root,
+            &file,
+            source,
+            &registry,
+            true,
+        )
+        .unwrap()
+        .expect("a Docker interpreter formats remotely");
+        let line = command.command_line();
+        assert!(
+            line.contains("/opt/project/tools/php-cs-fixer.phar"),
+            "{line}"
+        );
+        assert!(!line.contains(source), "source travels over stdin: {line}");
+        let formatted = quality::format_text(
+            QualityTool::PhpCsFixer,
+            &config,
+            &root,
+            &file,
+            source,
+            &registry,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            formatted,
+            "<?php\n\nnamespace App;\n\nclass Sample\n{\n    public function a()\n    {\n        return 1;\n    }\n}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "<?php // on disk\n",
+            "the file on disk is untouched"
+        );
+        assert!(
+            !root
+                .join("src")
+                .read_dir()
+                .unwrap()
+                .any(|e| { e.unwrap().file_name() != "Sample.php" }),
+            "no staging copy in the project"
+        );
+    }
+
     #[test]
     fn remote_quality_rejects_interactive_prompts_and_cancels_owned_helpers() {
         let Some(php) = which::which("php").ok() else {
