@@ -6,18 +6,18 @@ Inspection profile: rustphp default (opt-in inspections excluded; `--inspections
 
 | Corpus | Files indexed | Files checked | Lines | Parse OK | Receivers typed | Problems | Format: idempotent | Format: unsafe / refused | Index cold | Index warm | Peak RSS |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| laravel+symfony | 11216 | 2661 | 545809 | 100.0% | 87.5% | 5008 | 100.0% | 0 / 0 | 19.6 s | 0.3 s | 654 MB |
-| wordpress | 2654 | 2084 | 702310 | 100.0% | 74.6% | 28906 | 100.0% | 0 / 0 | 1.1 s | 0.1 s | 1238 MB |
-| drupal | 20538 | 2821 | 354433 | 100.0% | 85.4% | 7398 | 100.0% | 0 / 0 | 26.1 s | 1.2 s | 1395 MB |
+| laravel+symfony | 11216 | 2661 | 545809 | 100.0% | 87.5% | 4924 | 100.0% | 0 / 0 | 6.4 s | 0.7 s | 677 MB |
+| wordpress | 2654 | 2084 | 702310 | 100.0% | 74.6% | 28871 | 100.0% | 0 / 0 | 4.5 s | 0.4 s | 1348 MB |
+| drupal | 20538 | 2821 | 354433 | 100.0% | 85.4% | 7323 | 100.0% | 0 / 0 | 10.2 s | 1.4 s | 1439 MB |
 
 ## laravel+symfony
 
 Root: `/root/.local/share/rustphp-tools/corpora/frameworks`
 
-- Phase times (summed): parse 0.9 s, inference 51.5 s, inspections 97.5 s, formatter 21.8 s
-- Member receivers with a known class type: 29549 of 33761 (87.5%)
-- Formatter (PSR-12): 1349 reformatted, 1312 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
-- Inspection problems: 5008 counted, 8656 of opt-in inspections not counted
+- Phase times (summed): parse 2.9 s, inference 243.1 s, inspections 472.2 s, formatter 67.7 s
+- Member receivers with a known class type: 29544 of 33761 (87.5%)
+- Formatter (PSR-12): 1350 reformatted, 1311 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
+- Inspection problems: 4924 counted, 8656 of opt-in inspections not counted
 
 Inspection problems by inspection:
 
@@ -27,13 +27,13 @@ Inspection problems by inspection:
 | PhpUndefinedClassInspection | 859 |
 | PhpDocSignatureInspection | 784 |
 | PhpUndefinedNamespaceInspection | 490 |
-| PhpArgumentTypeMismatchInspection | 256 |
-| PhpPossiblyUndefinedVariableInspection | 140 |
+| PhpArgumentTypeMismatchInspection | 255 |
 | PhpUndefinedFunctionInspection | 140 |
 | PhpUndefinedConstantInspection | 112 |
 | PhpUndefinedClassInPhpDocInspection | 100 |
 | PhpIncompatibleReturnTypeInspection | 75 |
 | PhpIncompatibleComparisonInspection | 65 |
+| PhpPossiblyUndefinedVariableInspection | 57 |
 | PhpTemplateVarianceInspection | 56 |
 | PhpUnhandledExceptionInspection | 51 |
 | PhpPureResultUnusedInspection | 47 |
@@ -68,10 +68,10 @@ Inspection problems by inspection:
 
 Root: `/root/.local/share/rustphp-tools/corpora/wordpress`
 
-- Phase times (summed): parse 1.2 s, inference 167.7 s, inspections 375.1 s, formatter 46.8 s
-- Member receivers with a known class type: 35263 of 47279 (74.6%)
+- Phase times (summed): parse 3.0 s, inference 418.4 s, inspections 920.7 s, formatter 106.8 s
+- Member receivers with a known class type: 35273 of 47279 (74.6%)
 - Formatter (PSR-12): 1952 reformatted, 132 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
-- Inspection problems: 28906 counted, 16080 of opt-in inspections not counted
+- Inspection problems: 28871 counted, 16080 of opt-in inspections not counted
 
 Inspection problems by inspection:
 
@@ -87,8 +87,8 @@ Inspection problems by inspection:
 | PhpUnusedParameterInspection | 231 |
 | PhpUndefinedConstantInspection | 210 |
 | PhpRedundantElseInspection | 202 |
-| PhpPossiblyUndefinedVariableInspection | 196 |
 | PhpUnnecessaryParenthesesInspection | 165 |
+| PhpPossiblyUndefinedVariableInspection | 161 |
 | PhpIncompatibleComparisonInspection | 159 |
 | PhpUndefinedClassInspection | 131 |
 | PhpDocSignatureInspection | 110 |
@@ -122,10 +122,10 @@ Inspection problems by inspection:
 
 Root: `/root/.local/share/rustphp-tools/corpora/drupal`
 
-- Phase times (summed): parse 0.8 s, inference 150.6 s, inspections 299.8 s, formatter 23.6 s
-- Member receivers with a known class type: 59202 of 69354 (85.4%)
-- Formatter (PSR-12): 2498 reformatted, 323 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
-- Inspection problems: 7398 counted, 5055 of opt-in inspections not counted
+- Phase times (summed): parse 1.2 s, inference 288.4 s, inspections 597.1 s, formatter 38.7 s
+- Member receivers with a known class type: 59205 of 69354 (85.4%)
+- Formatter (PSR-12): 2504 reformatted, 317 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
+- Inspection problems: 7323 counted, 5055 of opt-in inspections not counted
 
 Inspection problems by inspection:
 
@@ -135,14 +135,14 @@ Inspection problems by inspection:
 | PhpDocSignatureInspection | 816 |
 | PhpUndefinedConstantInspection | 555 |
 | PhpUndefinedClassInspection | 542 |
-| PhpArgumentTypeMismatchInspection | 468 |
+| PhpArgumentTypeMismatchInspection | 466 |
 | PhpLongArraySyntaxInspection | 324 |
 | PhpUndefinedNamespaceInspection | 198 |
 | PhpUndefinedClassInPhpDocInspection | 158 |
-| PhpPossiblyUndefinedVariableInspection | 140 |
 | PhpUndefinedFunctionInspection | 124 |
 | PhpUndefinedFieldInspection | 75 |
 | PhpUnusedParameterInspection | 73 |
+| PhpPossiblyUndefinedVariableInspection | 67 |
 | PhpRedundantElseInspection | 63 |
 | PhpUnnecessaryFullyQualifiedNameInspection | 62 |
 | PhpUnusedAliasInspection | 55 |
