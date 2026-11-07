@@ -960,7 +960,7 @@ mod connected_tests {
             .find(|(label, _)| label == "Find")
             .expect("rendered Find control")
             .1;
-        click(&mut app, &ctx, 0.1, find);
+        click(&mut app, &ctx, 1.1, find);
         let Dialog::Structural(state) = &app.dialog else {
             panic!("dialog unexpectedly closed")
         };
@@ -1006,7 +1006,7 @@ mod connected_tests {
             .find(|(label, _)| label == "Find")
             .expect("rendered Find control")
             .1;
-        click(&mut app, &ctx, 0.1, find);
+        click(&mut app, &ctx, 1.1, find);
         let Dialog::Structural(state) = &app.dialog else {
             panic!("structural dialog closed unexpectedly")
         };
@@ -1070,27 +1070,33 @@ mod connected_tests {
             .expect("rendered Placeholder filters header")
             .1;
         click(&mut app, &ctx, 0.04, filters);
-        let labels = frame(&mut app, &ctx, 0.08, vec![]);
-        assert!(labels
-            .iter()
-            .any(|(label, _)| label.starts_with("Match subtypes")));
+        // Let the collapsing header finish its open animation.
+        frame(&mut app, &ctx, 0.5, vec![]);
+        let labels = frame(&mut app, &ctx, 1.0, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(label, _)| label.starts_with("Match subtypes")),
+            "{:?}",
+            labels.iter().map(|(label, _)| label).collect::<Vec<_>>()
+        );
         let find = labels
             .iter()
             .find(|(label, _)| label == "Find")
             .expect("rendered Find control")
             .1;
-        click(&mut app, &ctx, 0.1, find);
+        click(&mut app, &ctx, 1.1, find);
         let Dialog::Structural(state) = &app.dialog else {
             panic!("structural dialog closed unexpectedly")
         };
         assert_eq!(state.results.len(), 1, "{:?}", state.error);
         assert_eq!(state.results[0].1, 5);
-        let save = frame(&mut app, &ctx, 0.2, vec![])
+        let save = frame(&mut app, &ctx, 1.2, vec![])
             .into_iter()
             .find(|(label, _)| label == "Save template")
             .expect("rendered Save template control")
             .1;
-        click(&mut app, &ctx, 0.3, save);
+        click(&mut app, &ctx, 1.3, save);
         let library = structural::load_library(&structural_library_path()).unwrap();
         let saved = library
             .iter()
@@ -1114,7 +1120,7 @@ mod connected_tests {
         );
         assert_eq!(problems[0].diagnostic.message, "Call persist()");
         assert_eq!(problems[0].fixes[0].edits[0].1, "$a->persist()");
-        let labels = frame(&mut app, &ctx, 0.4, vec![]);
+        let labels = frame(&mut app, &ctx, 1.4, vec![]);
         assert!(labels
             .iter()
             .any(|(label, _)| label == "Run saved inspections in project"));
