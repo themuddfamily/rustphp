@@ -7,6 +7,7 @@ $other = new class ($arg) extends Base implements Contract {
     {
     }
 };
+
 enum Suit: string
 {
     case Hearts = "H";
