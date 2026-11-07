@@ -263,14 +263,19 @@ impl IdeApp {
         &mut self,
         root: &Path,
     ) -> Vec<rustphp_db::injection::DetectedSource> {
-        let paths = [
-            root.join(".env"),
-            root.join(".env.local"),
-            root.join("config/database.php"),
-        ];
+        // `.env`, `.env.local` and Symfony's `.env.$APP_ENV[.local]` files.
+        let config = root.join("config/database.php");
+        let relevant = |path: &Path| {
+            path == config
+                || (path.parent() == Some(root)
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name == ".env" || name.starts_with(".env.")))
+        };
         let mut documents = Vec::new();
         for tab in &self.tabs {
-            let Some(path) = tab.state.path.as_ref().filter(|path| paths.contains(path)) else {
+            let Some(path) = tab.state.path.as_ref().filter(|path| relevant(path)) else {
                 continue;
             };
             if usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
