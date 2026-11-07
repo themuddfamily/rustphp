@@ -164,7 +164,17 @@ impl PhpExtension for DrupalContext {
                 {
                     continue;
                 }
-                if !exact.iter().any(|(_, existing)| existing == &path) {
+                // A Composer path repository (vendor/drupal/core ->
+                // ../../core) indexes the same API file twice; identical
+                // text under another path is that file, not a second contract.
+                let same_file = |existing: &Path| {
+                    existing == path
+                        || db
+                            .text(existing)
+                            .zip(db.text(&path))
+                            .is_some_and(|(a, b)| a == b)
+                };
+                if !exact.iter().any(|(_, existing)| same_file(existing)) {
                     exact.push((name.clone(), path));
                 }
             }

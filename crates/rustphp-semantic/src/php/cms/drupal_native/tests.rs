@@ -319,3 +319,37 @@ fn real_drupal_form_alter_argument_completes_members() {
     let labels: Vec<String> = result.items.iter().map(|i| i.label.to_string()).collect();
     assert!(labels.iter().any(|l| l == "getValue"), "{labels:?}");
 }
+/// drupal/drupal checkouts symlink vendor/drupal/core to ../../core: the
+/// indexed copy is the same contract, while a different one stays ambiguous.
+#[test]
+fn path_repository_copy_of_an_api_file_is_not_a_second_contract() {
+    let api = "<?php\n/** @param \\Drupal\\Core\\Form\\FormStateInterface $state */\nfunction hook_form_alter(array &$form, $state, $id) {}\n";
+    let build = |vendor_api: &str| {
+        let source = Arc::new(MemorySource::new());
+        source.insert("/site/core/form.api.php", api);
+        source.insert("/site/vendor/drupal/core/form.api.php", vendor_api);
+        source.insert(
+            "/site/modules/demo/demo.module",
+            "<?php\nfunction demo_form_alter($form, $state, $id) {$state;}\n",
+        );
+        let project = DrupalProject {
+            root: PathBuf::from("/site"),
+            hooks: drupal::scan_api(Path::new("/site/core/form.api.php"), api),
+            extensions: vec![Extension {
+                name: "demo".into(),
+                kind: "module".into(),
+                dir: "/site/modules/demo".into(),
+            }],
+            ..Default::default()
+        };
+        let db = PhpDb::new(source);
+        db.add_extension(Arc::new(DrupalContext::new(Arc::new(project))));
+        hints(&db, "/site/modules/demo/demo.module", "demo_form_alter").parameters
+    };
+    assert_eq!(
+        build(api).get(1).cloned().flatten(),
+        Some(PhpType::named(r"Drupal\Core\Form\FormStateInterface"))
+    );
+    let different = api.replace("FormStateInterface $state", "FormState $state");
+    assert!(build(&different).is_empty());
+}
