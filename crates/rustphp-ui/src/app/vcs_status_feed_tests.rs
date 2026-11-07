@@ -64,7 +64,18 @@ fn frames_until(
 ) {
     let deadline = Instant::now() + Duration::from_secs(120);
     while !done(app) {
-        assert!(Instant::now() < deadline, "background status never arrived");
+        assert!(
+            Instant::now() < deadline,
+            "background status never arrived: tree {:?}, panel {:?}, branch {:?}, feed {:?}",
+            app.project.as_ref().map(|p| p.tree.vcs_status.clone()),
+            app.git_panel.entries,
+            app.project.as_ref().map(|p| p.git_branch.clone()),
+            app.git_panel.status_feed.as_ref().map(|f| (
+                f.root().to_path_buf(),
+                f.generation(),
+                f.stats()
+            )),
+        );
         frame(app, ctx, *now);
         *now += 0.05;
         std::thread::sleep(Duration::from_millis(10));
