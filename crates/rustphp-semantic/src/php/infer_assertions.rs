@@ -612,3 +612,7 @@ fn assertion_type(db: &PhpDb, current: &PhpType, target: &PhpType, negative: boo
         narrowed
     }
 }
+
+#[cfg(test)]
+#[path = "infer_assertion_targets_tests.rs"]
+mod tests;
