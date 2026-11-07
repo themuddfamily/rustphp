@@ -27,6 +27,15 @@ impl IdeApp {
             if let Some(size) = props.ide.continuation_indent_size {
                 style.import_editorconfig_property("ij_continuation_indent_size", &size.to_string());
             }
+            for (key, value) in [
+                ("ij_smart_tabs", props.ide.smart_tabs),
+                ("ij_wrap_on_typing", props.ide.wrap_on_typing),
+                ("ij_formatter_tags_enabled", props.ide.formatter_tags_enabled),
+            ] {
+                if let Some(value) = value {
+                    style.import_editorconfig_property(key, &value.to_string());
+                }
+            }
             // `ij_php_*` and the generic `ij_*` keys the PHP style knows.
             for (key, value) in &props.unsupported_ide {
                 if key.starts_with("ij_") {
