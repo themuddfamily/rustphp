@@ -447,6 +447,7 @@ actions! {
     RunHttpRequestWithProfiler => ("HttpClient.RunRequestWithXdebugProfiler", "Run HTTP Request at Caret with Xdebug Profiler", []),
     SymfonyConsole => ("Symfony.RunCommand", "Run Symfony Command…", []),
     DoctrineMigrations => ("Doctrine.Migrations", "Doctrine Migrations", []),
+    RectorPreview => ("Rector.PreviewChanges", "Run Rector (Preview Changes)…", []),
     PhingBuild => ("Phing.Build", "Phing Build", []),
     FrameworkConsole => ("Frameworks.RunCommand", "Run WP-CLI / Drush / Magento Command…", []),
     DrupalImplementHook => ("Drupal.ImplementHook", "Implement Drupal Hook…", []),

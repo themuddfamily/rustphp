@@ -100,10 +100,6 @@ pub struct ToolOutput {
     pub code: Option<i32>,
 }
 
-fn any_exists(root: &Path, names: &[&str]) -> bool {
-    names.iter().any(|name| root.join(name).is_file())
-}
-
 fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -131,15 +127,7 @@ pub fn tool_args(
             }
             if !custom.is_empty() {
                 args.push(format!("--standard={custom}"));
-            } else if !any_exists(
-                root,
-                &[
-                    "phpcs.xml",
-                    ".phpcs.xml",
-                    "phpcs.xml.dist",
-                    ".phpcs.xml.dist",
-                ],
-            ) {
+            } else if super::detected_config(root, tool).is_none() {
                 let standard = if config.ruleset.trim().is_empty() {
                     "PSR12"
                 } else {
@@ -168,7 +156,7 @@ pub fn tool_args(
             ]);
             if !custom.is_empty() {
                 args.push(format!("--config={custom}"));
-            } else if !any_exists(root, &[".php-cs-fixer.php", ".php-cs-fixer.dist.php"]) {
+            } else if super::detected_config(root, tool).is_none() {
                 let rules = if config.ruleset.trim().is_empty() {
                     "@PSR12"
                 } else {
@@ -189,11 +177,7 @@ pub fn tool_args(
                 "--no-progress".into(),
                 "--no-interaction".into(),
             ]);
-            let has_config = !custom.is_empty()
-                || any_exists(
-                    root,
-                    &["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"],
-                );
+            let has_config = !custom.is_empty() || super::detected_config(root, tool).is_some();
             if !custom.is_empty() {
                 args.push(format!("--configuration={custom}"));
             }
@@ -225,8 +209,13 @@ pub fn tool_args(
         QualityTool::Phpmd => {
             args.push(files.join(","));
             args.push("json".into());
+            // PHPMD has no configuration lookup: a project `phpmd.xml` is its ruleset.
+            let project = super::detected_config(root, tool)
+                .filter(|_| custom.is_empty() && config.ruleset.trim().is_empty());
             args.push(if !custom.is_empty() {
                 custom.to_string()
+            } else if let Some(project) = project {
+                path_arg(&project)
             } else if config.ruleset.trim().is_empty() {
                 "cleancode,codesize,unusedcode,naming".into()
             } else {
@@ -356,6 +345,9 @@ pub fn tool_command(
     if !config.memory_limit.trim().is_empty() && tool != QualityTool::Phpstan {
         php_options.push(format!("-dmemory_limit={}", config.memory_limit.trim()));
     }
+    // PHP_CodeSniffer 4 treats a `/dev/null` stdin as source to fix (phpcbf
+    // then prints the file instead of rewriting it): give it an empty pipe.
+    let input = (tool == QualityTool::Phpcs).then(Vec::new);
     let mut argv: Vec<String> = php_options.clone();
     argv.push(executable.to_string_lossy().into_owned());
     argv.extend(tool_args.iter().cloned());
@@ -380,7 +372,7 @@ pub fn tool_command(
                 cwd: line.cwd.unwrap_or_else(|| root.to_path_buf()),
                 env: line.env,
                 password_key: line.password_key,
-                input: None,
+                input,
                 mapper: PathMapper::new(
                     mappings
                         .iter()
@@ -407,7 +399,7 @@ pub fn tool_command(
                 env: Vec::new(),
                 mapper: PathMapper::default(),
                 password_key: None,
-                input: None,
+                input,
             })
         }
     }
@@ -477,6 +469,17 @@ pub fn analyze_cancellable(
     Ok(findings)
 }
 
+/// Did the fixer of `tool` run (whether or not problems remain)? phpcbf 3
+/// exits 1 when it fixed everything and 2 when unfixable problems remain;
+/// phpcbf 4 exits with a bit mask (1 problems found, 2 fixable problems
+/// remain, 4 some could not be fixed) and 16 or more on processing errors.
+pub fn fixer_succeeded(tool: QualityTool, code: Option<i32>) -> bool {
+    match tool {
+        QualityTool::Phpcs => matches!(code, Some(0..=7)),
+        _ => code == Some(0),
+    }
+}
+
 /// Fixes `file` in place with the tool's fixer (`phpcbf`, `php-cs-fixer fix`, `pint`).
 pub fn fix_file(
     tool: QualityTool,
@@ -517,12 +520,7 @@ pub fn fix_file_cancellable(
         Duration::from_secs(config.timeout_secs.max(1)),
         cancel,
     )?;
-    // phpcbf exits 1 when it fixed everything, 2 when unfixable problems remain.
-    let ok = match tool {
-        QualityTool::Phpcs => matches!(output.code, Some(0..=2)),
-        _ => output.code == Some(0),
-    };
-    if ok {
+    if fixer_succeeded(tool, output.code) {
         Ok(())
     } else {
         Err(format!(

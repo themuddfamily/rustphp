@@ -313,6 +313,7 @@ mod php_plugin_ui;
 mod php_project_ui;
 mod php_proxy_ui;
 mod php_quality_ui;
+mod php_rector_preview_ui;
 mod php_refactor_ui;
 mod php_related_navigation;
 mod php_run_ui;
@@ -1340,6 +1341,7 @@ pub struct IdeApp {
     doctrine_diagram: php_doctrine_diagram_ui::DoctrineDiagramUi,
     eloquent_diagram: php_eloquent_diagram_ui::EloquentDiagramUi,
     doctrine_migrations: php_doctrine_migrations_ui::State,
+    rector_preview: php_rector_preview_ui::State,
     phing: php_phing_ui::State,
     magento_gutter: php_magento_gutter::State,
     cms: php_cms_ui::Cms,
@@ -1671,6 +1673,7 @@ impl IdeApp {
             doctrine_diagram: Default::default(),
             eloquent_diagram: Default::default(),
             doctrine_migrations: Default::default(),
+            rector_preview: Default::default(),
             phing: Default::default(),
             magento_gutter: Default::default(),
             php_console: Default::default(),
@@ -8129,6 +8132,7 @@ impl IdeApp {
             }
             SymfonyConsole => self.open_symfony_console(),
             DoctrineMigrations => self.open_doctrine_migrations(),
+            RectorPreview => self.open_rector_preview(),
             PhingBuild => self.open_phing(),
             PhpConsole => self.open_php_console(),
             ExecuteInPhpConsole => self.execute_in_php_console(),
@@ -9276,7 +9280,7 @@ impl IdeApp {
             });
             ui.menu_button("Code", |ui| {
                 if crate::custom_menus::render(ui,"main.code",|ui,a|item(ui,&mut pending,a)){return;}
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::OverrideMethods, Action::ImplementAbstractMethods, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::ReformatFile, Action::RearrangeCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::OverrideMethods, Action::ImplementAbstractMethods, Action::SurroundWith, Action::EmmetPreview, Action::SurroundWithEmmet, Action::InsertLiveTemplate, Action::SaveSelectionAsLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::ReformatFile, Action::RearrangeCode, Action::InspectCode, Action::RunInspectionByName, Action::CodeCleanup, Action::SilentCodeCleanup, Action::FillParagraph, Action::InjectLanguage, Action::EditInjectedFragment, Action::GoToInjectedReference, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports, Action::RectorPreview] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -14232,6 +14236,7 @@ impl eframe::App for IdeApp {
         self.poll_doctrine_entity_diagram();
         self.poll_eloquent_entity_diagram();
         self.doctrine_migrations_ui(&ctx);
+        self.rector_preview_ui(&ctx);
         self.phing_ui(&ctx);
         self.symfony_console_ui(&ctx);
         self.poll_cms();

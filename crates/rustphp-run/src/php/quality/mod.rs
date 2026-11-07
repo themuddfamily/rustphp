@@ -10,6 +10,7 @@ pub mod command;
 mod execution;
 pub mod fixes;
 pub mod parse;
+mod rector;
 mod remote_format;
 
 use std::collections::BTreeMap;
@@ -18,12 +19,15 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use command::{
-    analyze, analyze_cancellable, fix_file, fix_file_cancellable, format_text,
+    analyze, analyze_cancellable, fix_file, fix_file_cancellable, fixer_succeeded, format_text,
     format_text_cancellable, run_tool, tool_args, tool_command, Purpose, ToolCommand, ToolOutput,
 };
 pub use execution::run_tool_cancellable;
-pub use fixes::{baseline_command, baseline_file, suppression_fix, Suppression};
+pub use fixes::{
+    baseline_command, baseline_command_cancellable, baseline_file, suppression_fix, Suppression,
+};
 pub use parse::{parse_output, rector_diffs, RectorDiff};
+pub use rector::{apply_rector_diff, apply_unified_diff, rector_preview, RectorPreview};
 pub use remote_format::{format_command as remote_format_command, formatted_output};
 
 /// A PHP quality tool.
@@ -251,8 +255,30 @@ impl QualityToolsSettings {
     pub fn load(root: &Path) -> Self {
         std::fs::read(settings_path(root))
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| Self::from_json(&bytes))
             .unwrap_or_default()
+    }
+
+    /// Parses the settings file; fields a tool's entry omits take that
+    /// tool's defaults (not PHPStan's, which `ToolConfig::default` uses).
+    pub fn from_json(bytes: &[u8]) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        if let Some(tools) = value.get_mut("tools").and_then(|t| t.as_object_mut()) {
+            for (id, entry) in tools.iter_mut() {
+                let (Some(tool), Some(fields)) = (QualityTool::from_id(id), entry.as_object())
+                else {
+                    continue;
+                };
+                let mut merged = serde_json::to_value(ToolConfig::for_tool(tool)).ok()?;
+                if let Some(defaults) = merged.as_object_mut() {
+                    for (key, field) in fields {
+                        defaults.insert(key.clone(), field.clone());
+                    }
+                }
+                *entry = merged;
+            }
+        }
+        serde_json::from_value(value).ok()
     }
 
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
@@ -308,6 +334,36 @@ pub fn tool_executable(root: &Path, name: &str, explicit: &str, trusted: bool) -
         return Some(vendor);
     }
     which::which(name).ok().filter(|path| allowed(path))
+}
+
+impl QualityTool {
+    /// Project configuration files the tool reads by itself (first match wins).
+    pub fn config_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Phpcs => &[
+                ".phpcs.xml",
+                "phpcs.xml",
+                ".phpcs.xml.dist",
+                "phpcs.xml.dist",
+            ],
+            Self::PhpCsFixer => &[".php-cs-fixer.php", ".php-cs-fixer.dist.php"],
+            Self::Phpstan => &["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"],
+            Self::Psalm => &["psalm.xml", "psalm.xml.dist"],
+            Self::Phpmd => &["phpmd.xml", "phpmd.xml.dist", ".phpmd.xml"],
+            Self::Pint => &["pint.json"],
+            Self::Rector => &["rector.php"],
+            Self::Deptrac => &["deptrac.yaml", "deptrac.yml", "depfile.yaml"],
+        }
+    }
+}
+
+/// The project configuration file of `tool` found in `root`
+/// (`phpcs.xml`, `phpstan.neon`, `psalm.xml`, `rector.php`, …).
+pub fn detected_config(root: &Path, tool: QualityTool) -> Option<PathBuf> {
+    tool.config_files()
+        .iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file())
 }
 
 /// Is the tool installed in the project (`vendor/bin`)?

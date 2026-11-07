@@ -106,11 +106,7 @@ pub(super) fn format_owned(
         Duration::from_secs(config.timeout_secs.max(1)),
         progress,
     )?;
-    let ok = match tool {
-        QualityTool::Phpcs => matches!(output.code, Some(0..=2)),
-        _ => output.code == Some(0),
-    };
-    if !ok {
+    if !quality::fixer_succeeded(tool, output.code) {
         return Err(format!(
             "{} failed ({:?}): {}",
             tool.label(),
@@ -163,6 +159,8 @@ pub(crate) struct PhpQuality {
     /// When the active document's version was first seen (idle detection).
     seen: Option<(rustphp_text::DocumentId, u64, std::time::Instant)>,
     pub(crate) last_errors: Vec<String>,
+    /// "Generate / update baseline" running off the UI thread.
+    baseline: Option<(QualityTool, TaskHandle<PathBuf>)>,
 }
 
 fn code_is_quality(code: &str) -> bool {
@@ -248,6 +246,11 @@ pub(super) fn finding_range(text: &str, finding: &Finding) -> TextRange {
 impl IdeApp {
     /// Cancel queued jobs and terminate their running, owned quality-tool
     /// process trees promptly when project trust is revoked.
+    /// Files changed outside the editor's typing (Rector applied): re-analyse.
+    pub(super) fn php_quality_changed(&mut self) {
+        self.php_quality.analysed.clear();
+    }
+
     pub(super) fn cancel_php_quality(&mut self) {
         self.cancel_php_save_commit();
         if let Some(job) = self.php_quality.formatter.take() {
@@ -255,6 +258,9 @@ impl IdeApp {
         }
         for job in self.php_quality.jobs.drain(..) {
             job.handle.cancel();
+        }
+        if let Some((_, job)) = self.php_quality.baseline.take() {
+            job.cancel();
         }
         self.php_quality.analysed.clear();
         self.php_quality.seen = None;
@@ -391,6 +397,7 @@ impl IdeApp {
             return;
         }
         self.poll_php_formatter();
+        self.poll_php_baseline();
         if let Some(index) = self.active.filter(|&i| i < self.tabs.len()) {
             let state = &self.tabs[index].state;
             if state.language == Language::Php && !state.doc.is_modified() {
@@ -427,6 +434,71 @@ impl IdeApp {
                 Err(TaskError::Cancelled) => {}
                 Err(TaskError::Failed(error)) => self.set_status(error),
             }
+        }
+    }
+
+    /// Generates or updates the PHPStan / Psalm baseline in the background.
+    pub(super) fn start_php_baseline(&mut self, tool: QualityTool) -> bool {
+        if self.project_safe_mode() {
+            self.set_status("Trust the project before running PHP quality tools");
+            return false;
+        }
+        let Some((root, settings)) = self.php_quality_settings() else {
+            return false;
+        };
+        if let Some((_, job)) = self.php_quality.baseline.take() {
+            job.cancel();
+        }
+        let config = settings.tool(tool);
+        let handle = TaskManager::global()
+            .task(format!("{}: generate baseline", tool.label()))
+            .spawn(move |progress| {
+                let registry = PhpInterpreterRegistry::load(&root);
+                let result = quality::baseline_command_cancellable(
+                    tool,
+                    &config,
+                    &root,
+                    &registry,
+                    true,
+                    progress.token(),
+                );
+                if progress.token().is_cancelled() {
+                    return Err(TaskError::Cancelled);
+                }
+                result.map_err(TaskError::Failed)
+            });
+        self.php_quality.baseline = Some((tool, handle));
+        self.set_status(format!("{}: generating the baseline…", tool.label()));
+        true
+    }
+
+    pub(super) fn php_baseline_running(&self) -> bool {
+        self.php_quality.baseline.is_some()
+    }
+
+    fn poll_php_baseline(&mut self) {
+        let Some(result) = self
+            .php_quality
+            .baseline
+            .as_mut()
+            .and_then(|(_, job)| job.try_result())
+        else {
+            return;
+        };
+        let Some((tool, _)) = self.php_quality.baseline.take() else {
+            return;
+        };
+        match result {
+            Ok(file) => {
+                self.php_quality.analysed.clear();
+                self.set_status(format!(
+                    "{} baseline written to {}",
+                    tool.label(),
+                    file.display()
+                ))
+            }
+            Err(TaskError::Failed(error)) => self.set_status(error),
+            Err(TaskError::Cancelled) => {}
         }
     }
 
@@ -730,15 +802,29 @@ impl IdeApp {
                 .combo_labelled(&label);
         });
         let mut baseline: Option<QualityTool> = None;
+        let mut rector_preview = false;
+        let baseline_running = self.php_baseline_running();
         for tool in QualityTool::ALL {
             let detected = quality::detected(&root, tool);
+            let config_file = quality::detected_config(&root, tool);
             let config = settings.tool_mut(tool);
             ui.separator();
-            egui::CollapsingHeader::new(format!(
-                "{}{}",
-                tool.label(),
-                if detected { "  (vendor/bin)" } else { "" }
-            ))
+            // Detection: `vendor/bin/<tool>` and the project configuration file.
+            let found: Vec<String> = detected
+                .then(|| format!("vendor/bin/{}", tool.binary()))
+                .into_iter()
+                .chain(
+                    config_file
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|name| name.to_string_lossy().into_owned()),
+                )
+                .collect();
+            egui::CollapsingHeader::new(if found.is_empty() {
+                format!("{}  ({})", tool.label(), crate::i18n::tr_static("not detected"))
+            } else {
+                format!("{}  ({})", tool.label(), found.join(" · "))
+            })
             .id_salt(("php_quality_tool", tool.id()))
             .default_open(config.enabled)
             .show(ui, |ui| {
@@ -892,9 +978,21 @@ impl IdeApp {
                         ui.end_row();
                     });
                 if matches!(tool, QualityTool::Phpstan | QualityTool::Psalm)
-                    && ui.button(crate::i18n::tr_static("Generate / update baseline")).clicked()
+                    && ui
+                        .add_enabled(
+                            !baseline_running,
+                            egui::Button::new(crate::i18n::tr_static("Generate / update baseline")),
+                        )
+                        .clicked()
                 {
                     baseline = Some(tool);
+                }
+                if tool == QualityTool::Rector
+                    && ui
+                        .button(crate::i18n::tr_static("Run Rector (Preview Changes)…"))
+                        .clicked()
+                {
+                    rector_preview = true;
                 }
             });
         }
@@ -910,17 +1008,10 @@ impl IdeApp {
             }
         }
         if let Some(tool) = baseline {
-            let config = settings.tool(tool);
-            let registry = PhpInterpreterRegistry::load(&root);
-            let trusted = !self.project_safe_mode();
-            match quality::baseline_command(tool, &config, &root, &registry, trusted) {
-                Ok(file) => self.set_status(format!(
-                    "{} baseline written to {}",
-                    tool.label(),
-                    file.display()
-                )),
-                Err(error) => self.set_status(error),
-            }
+            self.start_php_baseline(tool);
+        }
+        if rector_preview {
+            self.open_rector_preview();
         }
         if let Some(error) = self.php_quality.last_errors.first() {
             ui.separator();
@@ -1089,6 +1180,7 @@ mod tests {
     /// A scratch project inside the quality-tool fixture (tools in `vendor/bin`).
     fn project() -> Option<(tempfile::TempDir, PathBuf)> {
         let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
+            .or_else(|| std::env::var_os("RUSTPHP_PHP_QUALITY_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p5qt"));
         if !fixture.join("vendor/bin/phpstan").is_file() {
@@ -1293,5 +1385,86 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(app.tabs[index].state.doc.text().contains("class Sample\n{"));
+    }
+
+    /// Editor annotations from PHP_CodeSniffer, PHPStan and PHP Mess Detector
+    /// on their lines, then the PHPMD suppression quick-fix applied in the
+    /// editor silences that rule on the next (save) run.
+    #[test]
+    fn annotations_from_several_tools_and_phpmd_suppression_quick_fix() {
+        let Some((_dir, root)) = project() else {
+            return;
+        };
+        let mut settings = QualityToolsSettings::default();
+        settings.tool_mut(QualityTool::Phpcs).enabled = true;
+        settings.tool_mut(QualityTool::Phpstan).enabled = true;
+        settings.tool_mut(QualityTool::Phpstan).level = "8".into();
+        settings.tool_mut(QualityTool::Phpmd).enabled = true;
+        settings.save(&root).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        let file = root.join("src/Sample.php");
+        app.open_file(&file);
+        let index = app.active.unwrap();
+        let analyse = |app: &mut IdeApp| {
+            assert!(app.start_php_quality(index), "the on-the-fly tools start");
+            let deadline = Instant::now() + Duration::from_secs(180);
+            while !app.php_quality.jobs.is_empty() {
+                assert!(Instant::now() < deadline, "quality tools did not finish");
+                app.poll_php_quality();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            assert!(
+                app.php_quality.last_errors.is_empty(),
+                "{:?}",
+                app.php_quality.last_errors
+            );
+        };
+        analyse(&mut app);
+        let state = &mut app.tabs[index].state;
+        let lines: Vec<(String, usize)> = state
+            .diagnostics()
+            .iter()
+            .map(|d| (d.code.to_string(), state.doc.line_of(d.range.start()) + 1))
+            .collect();
+        for expected in [
+            ("phpcs:PSR1.Methods.CamelCapsMethodName.NotCamelCaps", 10),
+            ("phpstan:return.type", 7),
+            ("phpmd:UnusedLocalVariable", 6),
+        ] {
+            assert!(
+                lines.contains(&(expected.0.to_string(), expected.1)),
+                "{expected:?} in {lines:?}"
+            );
+        }
+        let fixes = crate::app::analysis_jobs::current_quick_fixes(state).into_owned();
+        let fix = fixes
+            .iter()
+            .flat_map(|(_, f)| f.iter())
+            .find(|f| f.title == "Suppress with @SuppressWarnings(PHPMD.UnusedLocalVariable)")
+            .cloned()
+            .expect("PHPMD suppression quick-fix");
+        state.apply_text_edits(fix.edits, &fix.title);
+        let text = state.doc.text();
+        assert!(
+            text.contains("    /**\n     * @SuppressWarnings(PHPMD.UnusedLocalVariable)\n     */\n    public function bad("),
+            "{text}"
+        );
+        std::fs::write(&file, &text).unwrap();
+        app.tabs[index].state.doc.mark_saved();
+        analyse(&mut app);
+        let codes: Vec<String> = app.tabs[index]
+            .state
+            .diagnostics()
+            .iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        assert!(
+            !codes.iter().any(|c| c == "phpmd:UnusedLocalVariable"),
+            "{codes:?}"
+        );
+        assert!(
+            codes.iter().any(|c| c == "phpstan:return.type"),
+            "{codes:?}"
+        );
     }
 }

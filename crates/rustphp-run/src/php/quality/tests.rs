@@ -306,7 +306,8 @@ fn rector_and_deptrac_json() {
             .collect::<Vec<_>>(),
         vec![(
             PathBuf::from("/project/src/Controller/UserController.php"),
-            8,
+            // The `-` line of `@@ -8,7 +8,7 @@` after three context lines.
+            11,
             "LongArrayToShortArrayRector",
             true
         )]
@@ -494,4 +495,22 @@ fn synchronous_formatter_never_runs_untrusted_and_dies_on_cancellation() {
     assert_eq!(formatted, "<?php // formatted\n");
     assert!(started.exists());
     assert_eq!(std::fs::read_to_string(&source).unwrap(), text);
+}
+
+#[test]
+fn partial_tool_entries_take_their_own_defaults() {
+    let settings = QualityToolsSettings::from_json(
+        br#"{"tools": {"phpmd": {"enabled": true}, "phpcs": {"enabled": true, "ruleset": "PSR2"}}}"#,
+    )
+    .unwrap();
+    let md = settings.tool(QualityTool::Phpmd);
+    assert!(md.enabled);
+    assert_eq!(md.ruleset, ToolConfig::for_tool(QualityTool::Phpmd).ruleset);
+    assert_eq!(md.level, "");
+    let cs = settings.tool(QualityTool::Phpcs);
+    assert_eq!((cs.ruleset.as_str(), cs.timeout_secs), ("PSR2", 30));
+    assert_eq!(
+        settings.enabled(),
+        vec![QualityTool::Phpcs, QualityTool::Phpmd]
+    );
 }

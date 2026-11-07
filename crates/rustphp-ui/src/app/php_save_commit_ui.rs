@@ -710,6 +710,7 @@ mod tests {
 
     fn project() -> Option<(tempfile::TempDir, PathBuf)> {
         let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
+            .or_else(|| std::env::var_os("RUSTPHP_PHP_QUALITY_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p5qt"));
         if !fixture.join("vendor/bin/php-cs-fixer").is_file() {

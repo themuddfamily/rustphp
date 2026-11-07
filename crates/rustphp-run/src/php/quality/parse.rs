@@ -103,19 +103,26 @@ fn rector(stdout: &str, root: &Path) -> Result<Vec<Finding>, String> {
                 })
                 .copied()
                 .collect();
-            // `@@ -8,7 +8,7 @@`: the old start line.
-            let start = line
-                .split_whitespace()
-                .nth(1)
-                .and_then(|r| r.trim_start_matches('-').split(',').next())
-                .and_then(|n| n.parse::<usize>().ok())
-                .unwrap_or(1);
+            // The changed original lines of the hunk (not its leading context:
+            // `@@ -8,7 +8,7 @@` whose `-` line is 11 is reported on line 11).
+            let hunk = std::iter::once(*line)
+                .chain(
+                    lines[i + 1..]
+                        .iter()
+                        .take_while(|l| !l.starts_with("@@"))
+                        .copied(),
+                )
+                .collect::<Vec<_>>()
+                .join("\n");
+            let ranges = diff_ranges(&hunk);
+            let start = ranges.first().map(|r| r.0).unwrap_or(1);
+            let end = ranges.last().map(|r| r.1).unwrap_or(start);
             out.push(Finding {
                 tool: QualityTool::Rector,
                 path: d.path.clone(),
                 line: start,
                 column: None,
-                end_line: None,
+                end_line: (end > start).then_some(end),
                 end_column: None,
                 severity: FindingSeverity::WeakWarning,
                 message: format!("Rector ({rules}):\n{}", preview.join("\n")),
