@@ -490,6 +490,26 @@ pub fn render_doc(doc: &str) -> String {
         pick("throws").iter().map(|b| typed(b, false)).collect(),
         &mut out,
     );
+    // PHPStan/Psalm type assertions: the contract inference applies after the
+    // call (`@phpstan-assert`) or on its true/false outcome.
+    let mut assertions: Vec<String> = Vec::new();
+    for (tag, body) in &tags {
+        let when = match strip(tag).as_str() {
+            "assert" => "",
+            "assert-if-true" => " when it returns true",
+            "assert-if-false" => " when it returns false",
+            _ => continue,
+        };
+        let (ty, after) = split_type(body.trim_start());
+        let Some(target) = after.split_whitespace().next().filter(|t| t.starts_with('$')) else {
+            continue;
+        };
+        let line = format!("{} is {}{when}", code(target), code(ty));
+        if !assertions.contains(&line) {
+            assertions.push(line);
+        }
+    }
+    section("Asserts", assertions, &mut out);
     let deprecated = pick("deprecated");
     if !deprecated.is_empty() {
         out.push_str("\n\n**Deprecated**");
@@ -1226,6 +1246,14 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("**Returns:**\n- `User|null`"), "{md}");
+        let md = render_doc("/**\n * @phpstan-assert !null $this->getFoo()\n * @psalm-assert-if-true =int $value\n * @phpstan-assert-if-false array<int, string> $rows['ids'] reason\n * @assert !null $this->getFoo()\n */");
+        assert!(md.contains("**Asserts:**\n- `$this->getFoo()` is `!null`\n"), "{md}");
+        assert!(md.contains("- `$value` is `=int` when it returns true"), "{md}");
+        assert!(
+            md.contains("- `$rows['ids']` is ``array<int, string>`` when it returns false"),
+            "{md}"
+        );
+        assert_eq!(md.matches("getFoo()").count(), 1, "{md}");
         assert!(
             md.contains("**Throws:**\n- `NotFound` when missing"),
             "{md}"
