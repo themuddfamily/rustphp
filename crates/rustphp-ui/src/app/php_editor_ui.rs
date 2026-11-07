@@ -79,15 +79,19 @@ struct PhpDocProviderKey {
     unchecked: Vec<String>,
 }
 
+/// Background inlay hints: the `(document, version, index generation)` they
+/// are computed for and where they arrive.
+type HintsJob = (
+    (rustphp_text::DocumentId, u64, u64),
+    std::sync::mpsc::Receiver<Vec<rustphp_semantic::features::InlayHint>>,
+);
+
 #[derive(Default)]
 pub(super) struct PhpEditorUi {
     /// `(document, version)` the inlay hints were computed for.
     hints_for: Option<(rustphp_text::DocumentId, u64, u64)>,
     /// Inlay hints being computed off the UI thread for that key.
-    hints_job: Option<(
-        (rustphp_text::DocumentId, u64, u64),
-        std::sync::mpsc::Receiver<Vec<rustphp_semantic::features::InlayHint>>,
-    )>,
+    hints_job: Option<HintsJob>,
     /// Caret the exit-point highlights were computed for, and whether they are shown.
     exit_for: Option<(rustphp_text::DocumentId, u64, TextSize)>,
     exit_shown: bool,

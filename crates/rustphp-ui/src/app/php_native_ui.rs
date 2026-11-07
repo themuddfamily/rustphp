@@ -51,6 +51,7 @@ struct HelperPolicyOwner {
 
 /// The semantic database over the current PHP index (rebuilt when a new
 /// index generation lands).
+#[derive(Default)]
 pub(super) struct PhpNativeUi {
     db: Option<(u64, Option<PathBuf>, Arc<PhpDb>)>,
     cold_overlay: Option<PathBuf>,
@@ -60,21 +61,9 @@ pub(super) struct PhpNativeUi {
     /// A newer request `(explicit, smart)` made while the job ran: it is
     /// issued again when the job ends (one computation at a time).
     completion_pending: Option<(bool, bool)>,
-    /// Compute on the UI thread (unit tests that inspect the popup at once).
-    pub(super) sync_completion: bool,
-}
-
-impl Default for PhpNativeUi {
-    fn default() -> Self {
-        Self {
-            db: None,
-            cold_overlay: None,
-            model_helpers: None,
-            completion_job: None,
-            completion_pending: None,
-            sync_completion: cfg!(test),
-        }
-    }
+    /// Unit tests compute on the UI thread (they inspect the popup at once)
+    /// unless they exercise the background path.
+    pub(super) async_in_tests: bool,
 }
 
 /// A native PHP completion computed by a worker thread for one exact
@@ -287,7 +276,7 @@ impl IdeApp {
         let options = self.php_completion_options(explicit, second, smart);
         let path = self.php_native_path(i);
         let db = self.php_db();
-        if self.php_native.sync_completion {
+        if cfg!(test) && !self.php_native.async_in_tests {
             let result = completion::complete(&db, &path, &text, offset, &options);
             self.show_php_completion(i, result, &text, offset, explicit, smart, second);
             return true;
