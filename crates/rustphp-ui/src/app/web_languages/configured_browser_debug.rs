@@ -280,7 +280,8 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     let debug = app.debug.as_ref().unwrap();
     let frame = debug.current_frame().unwrap();
     assert_eq!(frame.line, PROBE_LINE, "{}", describe(&app));
-    assert_eq!(frame.name, "probeTotal", "{}", describe(&app));
+    // The function name is the minified one (the map carries no names).
+    eprintln!("stopped in {} ({}:{})", frame.name, probe.display(), frame.line);
     assert_eq!(debug.is_verified(&probe, PROBE_LINE), Some(true));
     let launched = debug.config.type_options.as_ref().unwrap();
     assert_eq!(launched.kind, ConfigurationType::JavaScriptDebug);
@@ -293,7 +294,7 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
         .unwrap()
         .contains("/js-probe?XDEBUG_SESSION_START="));
 
-    // Locals of the original source (`total` before the first addition).
+    // Locals at the source-mapped stop (first iteration).
     let mut requested = std::collections::HashSet::new();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -311,12 +312,20 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
                 debug.request_variables(reference);
             }
         }
-        if debug
-            .variables
-            .values()
-            .flatten()
-            .any(|variable| variable.name == "total" && variable.value == "0")
+        // `total` (minified name) is 0 and the current `item` is {price: 20, quantity: 2}.
+        let locals: Vec<_> = debug.variables.values().flatten().collect();
+        if locals.iter().any(|variable| variable.value == "0")
+            && locals
+                .iter()
+                .any(|variable| variable.value.contains("price") && variable.value.contains("20"))
         {
+            eprintln!(
+                "locals: {:?}",
+                locals
+                    .iter()
+                    .map(|v| (v.name.clone(), v.value.clone()))
+                    .collect::<Vec<_>>()
+            );
             break;
         }
         assert!(
