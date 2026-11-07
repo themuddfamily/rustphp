@@ -92,9 +92,19 @@ impl<V> Journaled<V> {
         self.note(key);
         self.map.remove(key)
     }
-    pub(super) fn retain(&mut self, keep: impl FnMut(&String, &mut V) -> bool) {
-        self.untrack();
-        self.map.retain(keep);
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&String, &mut V) -> bool) {
+        let tracked = self.epoch != 0;
+        let mut removed = Vec::new();
+        self.map.retain(|key, value| {
+            let kept = keep(key, value);
+            if !kept && tracked {
+                removed.push(key.clone());
+            }
+            kept
+        });
+        for key in removed {
+            self.note(&key);
+        }
     }
     pub(super) fn clear(&mut self) {
         self.untrack();
