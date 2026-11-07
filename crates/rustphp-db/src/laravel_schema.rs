@@ -218,6 +218,39 @@ mod tests {
             .any(|(_, modified, len)| modified.is_some() && *len > 0));
     }
 
+    /// The real Laravel 12 skeleton (gated; see rustphp-semantic's skeleton tests).
+    #[test]
+    fn real_skeleton_sqlite_database_exposes_migrated_tables() {
+        let root = Path::new("/root/.local/share/rustphp-tools/laravel-app");
+        if !root.join("database/database.sqlite").is_file() || !root.join("artisan").is_file() {
+            return;
+        }
+        let schemas = sqlite_schemas(root);
+        let schema = schemas
+            .iter()
+            .find(|s| s.default)
+            .unwrap_or_else(|| panic!("{schemas:?}"));
+        assert_eq!(schema.connection.as_deref(), Some("sqlite"));
+        assert_eq!(schema.file, root.join("database/database.sqlite"));
+        let (_, users) = schema
+            .tables
+            .iter()
+            .find(|(name, _)| name == "users")
+            .expect("users table from the default migrations");
+        let names: Vec<&str> = users.iter().map(|c| c.name.as_str()).collect();
+        for column in [
+            "id",
+            "name",
+            "email",
+            "email_verified_at",
+            "password",
+            "nickname",
+        ] {
+            assert!(names.contains(&column), "{names:?}");
+        }
+        assert!(schema.tables.iter().any(|(name, _)| name == "migrations"));
+    }
+
     #[test]
     fn empty_and_missing_databases_yield_no_tables() {
         let dir = project();
