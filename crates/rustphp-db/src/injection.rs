@@ -786,17 +786,16 @@ pub fn php_data_sources_with_documents(
     }
     // Doctrine / Symfony.
     if let Some(url) = env.get("DATABASE_URL").filter(|u| !u.is_empty()) {
-        if let Ok((mut source, secret)) = source_from_url(url, 0) {
+        // Kernel parameters are resolved before URL parsing: `%ke` is not a
+        // valid percent escape.
+        let url = url
+            .replace("%kernel.project_dir%", &root.display().to_string())
+            .replace("%kernel.environment%", &app_env(&env));
+        if let Ok((mut source, secret)) = source_from_url(&url, 0) {
             if source.dialect == Dialect::Sqlite {
                 let path = url
                     .split_once(":///")
-                    .map(|(_, p)| {
-                        p.split(['?', '#'])
-                            .next()
-                            .unwrap_or_default()
-                            .replace("%kernel.project_dir%", &root.display().to_string())
-                            .replace("%kernel.environment%", &app_env(&env))
-                    })
+                    .map(|(_, p)| p.split(['?', '#']).next().unwrap_or_default())
                     .unwrap_or_default();
                 let file = std::path::PathBuf::from(path);
                 source.file = if file.is_absolute() || file.as_os_str().is_empty() {
@@ -996,7 +995,9 @@ mod php_source_tests {
         assert!(items.contains(&"posts".to_string()));
         assert!(!items.contains(&"title".to_string()));
         // The FROM clause after the caret still decides the columns.
-        assert_eq!(labels("SELECT e| FROM users"), ["email"]);
+        let items = labels("SELECT e| FROM users");
+        assert_eq!(items[0], "email");
+        assert!(!items.contains(&"id".to_string()));
         // Alias and table qualifiers restrict to that table.
         assert_eq!(
             labels("SELECT p.| FROM users u JOIN posts AS p ON p.user_id = u.id"),

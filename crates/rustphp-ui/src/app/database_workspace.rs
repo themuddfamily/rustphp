@@ -162,8 +162,8 @@ impl IdeApp {
         let tab = &mut self.tabs[index];
         let text = tab.state.doc.text();
         let end = usize::from(tab.state.primary().head());
-        let start_limit = if tab.state.language == Language::Sql {
-            0
+        let (start_limit, end_limit) = if tab.state.language == Language::Sql {
+            (0, text.len())
         } else {
             let Some(injection) = tab
                 .state
@@ -176,28 +176,52 @@ impl IdeApp {
             if text.get(start..end).is_none_or(|s| s.contains('\\')) {
                 return false;
             }
-            start
+            // Interpolations are blanked so they never read as table names.
+            let end_limit = usize::from(injection.content.end());
+            (start, end_limit)
         };
         let Some(before) = text.get(start_limit..end) else {
             return false;
+        };
+        let statement = match tab.state.current_injection().and_then(|i| i.php.clone()) {
+            Some(php) if tab.state.language != Language::Sql => {
+                rustphp_analysis::php::injections::highlight_text(&text, &php)
+            }
+            _ => text
+                .get(start_limit..end_limit.max(end))
+                .unwrap_or(before)
+                .to_string(),
         };
         let prefix = before
             .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
             .next()
             .unwrap_or("");
         let start = end - prefix.len();
-        let (words, _) = self
+        let mut items = self
             .db_panel
-            .sql_schema_hints(tab.state.path.as_deref(), before);
-        let mut items = words
+            .sql_completion_items(tab.state.path.as_deref(), &statement, end - start_limit)
             .into_iter()
-            .map(|word| CompletionItem {
-                label: word.clone().into(),
-                insert: word,
-                detail: "Database resolution scope".into(),
-                kind: CompletionKind::Variable,
-                caret_offset: None,
-                priority: 0,
+            .map(|item| {
+                let (detail, kind) = match &item.kind {
+                    rustphp_db::injection::SqlCompletionKind::Column { table, data_type } => (
+                        format!("{table}.{} {data_type}", item.label),
+                        CompletionKind::Property,
+                    ),
+                    rustphp_db::injection::SqlCompletionKind::Table => {
+                        ("table".to_string(), CompletionKind::Class)
+                    }
+                    rustphp_db::injection::SqlCompletionKind::Keyword => {
+                        ("SQL keyword".to_string(), CompletionKind::Keyword)
+                    }
+                };
+                CompletionItem {
+                    label: item.label.clone().into(),
+                    insert: item.label,
+                    detail,
+                    kind,
+                    caret_offset: None,
+                    priority: item.rank,
+                }
             })
             .collect::<Vec<_>>();
         // SQL keywords (in the case the prefix is typed in).
