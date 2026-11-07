@@ -549,11 +549,11 @@ impl PhpConsoleSession {
     /// Interrupts running code (SIGINT on Unix; the process is killed elsewhere).
     pub fn interrupt(&mut self) {
         #[cfg(unix)]
-        {
-            let pid = self.child.id();
-            // SAFETY: a signal to our own child's pid.
+        if self.exited.is_none() {
+            // SAFETY: a signal to our own child's pid; `kill` has no
+            // memory-safety preconditions.
             unsafe {
-                libc_kill(pid as i32, 2);
+                libc::kill(self.child.id() as libc::pid_t, libc::SIGINT);
             }
         }
     }
@@ -622,19 +622,6 @@ impl PhpConsoleSession {
 impl Drop for PhpConsoleSession {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-#[cfg(unix)]
-unsafe fn libc_kill(pid: i32, signal: i32) {
-    // SAFETY: `kill` has no memory-safety preconditions.
-    unsafe {
-        kill(pid, signal);
     }
 }
 
