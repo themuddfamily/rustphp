@@ -167,7 +167,11 @@ impl PhpConsolePanel {
         backend: PhpConsoleBackend,
         interpreter_label: &str,
     ) {
+        // Input queued before the start (Execute Selection on a stopped
+        // console) runs on the new session.
+        let queued = std::mem::take(&mut self.queue);
         self.stop();
+        self.queue = queued;
         self.push_line(
             LineKind::Info,
             format!("{} — {}", backend.label(), session.launch().display()),
@@ -857,6 +861,69 @@ mod tests {
         assert_eq!(panel.seen_variables(), ["a"]);
         panel.execute("   ");
         assert_eq!(panel.history.entries().len(), 1);
+    }
+
+    /// Input queued on a stopped console (Execute Selection) runs, in
+    /// order, once the backend attaches: a fake REPL speaking the helper
+    /// protocol, then its PsySH-style completion and history recall.
+    #[cfg(unix)]
+    #[test]
+    fn queued_input_runs_on_the_attached_fake_repl() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-repl.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf '\n##rustphp-php-console## {"type":"ready","backend":"psysh","version":"1.0","php":"8.9","completion":true}\n'
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%,*}; id=${id%%\}*}
+  case "$line" in
+    *'"op":"exit"'*) exit 0 ;;
+    *'"op":"exec"'*)
+      code=${line#*\"code\":\"}; code=${code%%\"*}
+      printf 'ran %s\n' "$code"
+      printf '\n##rustphp-php-console## {"type":"result","id":%s,"ok":true}\n' "$id" ;;
+    *'"op":"complete"'*)
+      printf '\n##rustphp-php-console## {"type":"completions","id":%s,"items":["alpha","alpine"]}\n' "$id" ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let mut panel = PhpConsolePanel::default();
+        panel.execute("$a = 1;");
+        panel.execute("$a + 2");
+        assert_eq!(panel.take_requests(), vec![PhpConsoleRequest::Start]);
+        let session = PhpConsoleSession::start(PhpConsoleLaunch {
+            program: "sh".into(),
+            args: vec![script.display().to_string()],
+            cwd: Some(dir.path().into()),
+            env: Vec::new(),
+            protocol: rustphp_console::php::Protocol::Helper,
+        })
+        .unwrap();
+        panel.attach(session, PhpConsoleBackend::PsySh, "fake");
+        let wait = |panel: &mut PhpConsolePanel, what: &dyn Fn(&PhpConsolePanel) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline && !what(panel) {
+                panel.poll();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait(&mut panel, &|p| p.transcript().contains("ran $a + 2"));
+        let transcript = panel.transcript();
+        let first = transcript.find("ran $a = 1;").expect(&transcript);
+        let second = transcript.find("ran $a + 2").expect(&transcript);
+        assert!(first < second, "{transcript}");
+        assert!(transcript.contains(">>> $a + 2"), "{transcript}");
+        // Completion goes through the backend once it announced it.
+        panel.input = "$al".into();
+        panel.request_completion();
+        wait(&mut panel, &|p| p.completion_visible());
+        assert_eq!(panel.completions(), ["alpha", "alpine"]);
+        assert!(panel.take_requests().is_empty());
+        panel.stop();
+        assert!(!panel.is_running());
     }
 
     #[test]

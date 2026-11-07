@@ -415,6 +415,7 @@ mod tests {
         }
         let root = tempfile::tempdir().unwrap();
         let mut app = trusted_app(root.path());
+        app.sync_php_console_project();
         app.php_console.backend = Some(PhpConsoleBackend::Interactive);
         app.php_console.execute("$n = 20;");
         app.php_console.execute("$n + 1");
@@ -450,6 +451,7 @@ mod tests {
         }
         let root = tempfile::tempdir().unwrap();
         let mut app = trusted_app(root.path());
+        app.sync_php_console_project();
         app.php_console.backend = Some(PhpConsoleBackend::PsySh);
         assert!(PhpConsoleBackend::PsySh.available(root.path(), Some(&phar)));
         app.php_console.execute("$alpha = 1 + 2;");
