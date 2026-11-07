@@ -1850,6 +1850,56 @@ mod tests {
         }
     }
 
+    /// Ctrl+B on `Route::get` lands on `Router::get()` behind the facade
+    /// (accessor `router` → the core container alias, through the PHP index).
+    #[test]
+    fn facade_method_navigation_opens_the_service_method() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let cache = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "app/Support/Facades/Route.php",
+            "<?php\nnamespace Illuminate\\Support\\Facades;\n/**\n * @method static \\Illuminate\\Routing\\Route get(string $uri, $action = null)\n * @see \\Illuminate\\Routing\\Router\n */\nclass Route extends Facade\n{\n    protected static function getFacadeAccessor()\n    {\n        return 'router';\n    }\n}\n",
+        );
+        write(
+            "app/Support/Facades/Facade.php",
+            "<?php\nnamespace Illuminate\\Support\\Facades;\nabstract class Facade {}\n",
+        );
+        let router = "<?php\nnamespace Illuminate\\Routing;\nclass Router\n{\n    public function get($uri, $action = null)\n    {\n        return $this->addRoute(['GET', 'HEAD'], $uri, $action);\n    }\n    public function addRoute($methods, $uri, $action) {}\n}\n";
+        write("app/Routing/Router.php", router);
+        let src = "<?php\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/health', fn () => 'ok');\n";
+        let mut app = app_with(root, "routes/api.php", src);
+        app.php_index.sync(Some(root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PHP index did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let at = src.find("::get").unwrap() + 3;
+        assert!(
+            app.laravel_navigation(TextSize::new(at as u32)),
+            "facade navigation"
+        );
+        let i = app.active.unwrap();
+        let opened = app.tabs[i].state.path.clone().unwrap();
+        assert!(opened.ends_with("app/Routing/Router.php"), "{opened:?}");
+        let caret = usize::from(app.tabs[i].state.primary().head());
+        let method = router.find("function get").unwrap() + "function ".len();
+        assert!(
+            (method..method + 3).contains(&caret),
+            "caret {caret} is not on Router::get ({method})"
+        );
+    }
+
     #[test]
     fn quotes_generator_names_with_spaces() {
         assert_eq!(quote_word("Blog Post"), "\"Blog Post\"");
