@@ -123,7 +123,9 @@ pub fn tool_args(
             if analyze {
                 args.extend(["--report=json".into(), "-q".into(), "--no-colors".into()]);
             } else {
-                args.extend(["-q".into(), "--no-colors".into()]);
+                // No `-q`: PHP_CodeSniffer 4's quiet phpcbf prints the fixed
+                // file to stdout instead of rewriting it.
+                args.push("--no-colors".into());
             }
             if !custom.is_empty() {
                 args.push(format!("--standard={custom}"));
@@ -466,6 +468,17 @@ pub fn analyze_cancellable(
     Ok(findings)
 }
 
+/// Did the fixer of `tool` run (whether or not problems remain)? phpcbf 3
+/// exits 1 when it fixed everything and 2 when unfixable problems remain;
+/// phpcbf 4 exits with a bit mask (1 problems found, 2 fixable problems
+/// remain, 4 some could not be fixed) and 16 or more on processing errors.
+pub fn fixer_succeeded(tool: QualityTool, code: Option<i32>) -> bool {
+    match tool {
+        QualityTool::Phpcs => matches!(code, Some(0..=7)),
+        _ => code == Some(0),
+    }
+}
+
 /// Fixes `file` in place with the tool's fixer (`phpcbf`, `php-cs-fixer fix`, `pint`).
 pub fn fix_file(
     tool: QualityTool,
@@ -506,12 +519,7 @@ pub fn fix_file_cancellable(
         Duration::from_secs(config.timeout_secs.max(1)),
         cancel,
     )?;
-    // phpcbf exits 1 when it fixed everything, 2 when unfixable problems remain.
-    let ok = match tool {
-        QualityTool::Phpcs => matches!(output.code, Some(0..=2)),
-        _ => output.code == Some(0),
-    };
-    if ok {
+    if fixer_succeeded(tool, output.code) {
         Ok(())
     } else {
         Err(format!(

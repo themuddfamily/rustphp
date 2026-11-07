@@ -38,7 +38,7 @@ try {
     $closed = proc_close($process);
     $process = null;
     $code = $status['exitcode'] >= 0 ? $status['exitcode'] : $closed;
-    if ($code !== 0 && !($allowWarnings && $code >= 0 && $code <= 2)) { throw new RuntimeException('Remote PHP formatter failed (' . $code . ')'); }
+    if ($code !== 0 && !($allowWarnings && $code >= 0 && $code <= 7)) { throw new RuntimeException('Remote PHP formatter failed (' . $code . ')'); }
     $formatted = file_get_contents($file, false, null, 0, 16777217);
     if ($formatted === false || strlen($formatted) > 16777216) { throw new RuntimeException('Remote formatter output exceeds 16 MiB'); }
     $offset = 0;

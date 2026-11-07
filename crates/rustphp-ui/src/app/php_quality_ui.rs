@@ -106,11 +106,7 @@ pub(super) fn format_owned(
         Duration::from_secs(config.timeout_secs.max(1)),
         progress,
     )?;
-    let ok = match tool {
-        QualityTool::Phpcs => matches!(output.code, Some(0..=2)),
-        _ => output.code == Some(0),
-    };
-    if !ok {
+    if !quality::fixer_succeeded(tool, output.code) {
         return Err(format!(
             "{} failed ({:?}): {}",
             tool.label(),

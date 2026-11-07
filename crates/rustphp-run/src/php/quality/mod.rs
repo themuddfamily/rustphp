@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use command::{
-    analyze, analyze_cancellable, fix_file, fix_file_cancellable, format_text,
+    analyze, analyze_cancellable, fix_file, fix_file_cancellable, fixer_succeeded, format_text,
     format_text_cancellable, run_tool, tool_args, tool_command, Purpose, ToolCommand, ToolOutput,
 };
 pub use execution::run_tool_cancellable;
