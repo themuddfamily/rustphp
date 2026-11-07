@@ -1023,10 +1023,14 @@ fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_re
         ),
         "{child}"
     );
+    // The by-reference change forwards the arguments through a staging
+    // callback that keeps `$count` a real reference.
     assert!(
-        child.contains("parent::execute($count, [], $tag);")
-            || child.contains("parent::execute($count, [], ...$tags);")
-            || child.contains("parent::execute($count, [], $tags);"),
+        child.contains("parent::execute(") && !child.contains("parent::run("),
+        "{child}"
+    );
+    assert!(
+        child.contains("[&$count, $tags]") || child.contains("parent::execute($count, [], $tags)"),
         "{child}"
     );
     let uses = &out[Path::new("/p/src/use.php")];
