@@ -1,0 +1,55 @@
+[
+  {
+    "name": "User saves",
+    "pattern": "$receiver$->save()",
+    "replacement": "$receiver$->persist()",
+    "replace": true,
+    "options": {
+      "language": "php",
+      "constraints": {
+        "receiver": { "type_regex": "^App\\\\User$", "subtype": true }
+      }
+    },
+    "inspection": true,
+    "severity": "Warning",
+    "message": "Call persist() on users"
+  },
+  {
+    "name": "Persistable saves",
+    "pattern": "$receiver$->save()",
+    "replacement": "",
+    "replace": false,
+    "options": {
+      "language": "php",
+      "constraints": {
+        "receiver": { "type_regex": "^App\\\\Persistable$", "subtype": true }
+      }
+    },
+    "inspection": true,
+    "severity": "Error",
+    "message": ""
+  },
+  {
+    "name": "Two legacy arguments",
+    "pattern": "legacy($args...$)",
+    "replacement": "modern($args...$)",
+    "replace": true,
+    "options": {
+      "language": "php",
+      "constraints": {
+        "args": { "min": 2, "max": 2, "regex": "\\$user" }
+      }
+    },
+    "inspection": true,
+    "severity": null,
+    "message": ""
+  },
+  {
+    "name": "Not an inspection",
+    "pattern": "$receiver$->save()",
+    "replacement": "",
+    "replace": false,
+    "options": { "language": "php" },
+    "inspection": false
+  }
+]

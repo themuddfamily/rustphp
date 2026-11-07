@@ -1,6 +1,6 @@
 //! Saved PHP structural templates share native diagnostic/profile/quick-fix handling.
 use crate::inspections::{Problem, QuickFix};
-use rustphp_core::{CancellationToken, Diagnostic, Severity, TextRange};
+use rustphp_core::{CancellationToken, Diagnostic, TextRange};
 use rustphp_search::{php_structural, structural::Template};
 use rustphp_semantic::php::db::PhpDb;
 use rustphp_syntax::{
@@ -50,9 +50,9 @@ pub fn inspect(
             problems.push(Problem {
                 diagnostic: Diagnostic::new(
                     matched.range,
-                    Severity::WeakWarning,
+                    rule.inspection_severity(),
                     "StructuralSearchInspection",
-                    format!("Structural search: {}", rule.name),
+                    rule.inspection_message(),
                 ),
                 fixes: if rule.replace {
                     vec![QuickFix {
@@ -130,9 +130,54 @@ fn suppressions(text: &str) -> Vec<TextRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_core::Severity;
     use rustphp_search::structural::{Constraint, PatternOptions};
     use rustphp_semantic::php::db::MemorySource;
     use std::sync::Arc;
+
+    /// `tests/fixtures/php-structural/<name>.{php,json,expected}`: the saved
+    /// library is run as an inspection over the PHP file and the problems are
+    /// compared line by line (`line:column Code [Severity] message [=> fix]`).
+    #[test]
+    fn saved_library_fixture_reports_subtype_count_filters_severity_and_messages() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/php-structural");
+        let text = std::fs::read_to_string(fixtures.join("subtype_rules.php")).unwrap();
+        let rules =
+            rustphp_search::structural::load_library(&fixtures.join("subtype_rules.json")).unwrap();
+        assert_eq!(rules.len(), 4);
+        let source = Arc::new(MemorySource::new());
+        let path = Path::new("/subtype_rules.php");
+        source.insert(path, &text);
+        let db = PhpDb::new(source);
+        let mut problems = inspect(&db, path, &rules, None);
+        problems.sort_by_key(|problem| {
+            (
+                problem.diagnostic.range.start(),
+                problem.diagnostic.message.clone(),
+            )
+        });
+        let actual: Vec<String> = problems
+            .iter()
+            .map(|problem| {
+                let start = usize::from(problem.diagnostic.range.start());
+                let line = text[..start].matches('\n').count() + 1;
+                let column = start - text[..start].rfind('\n').map_or(0, |i| i + 1) + 1;
+                let fix = problem
+                    .fixes
+                    .first()
+                    .map(|fix| format!(" => {}", fix.edits[0].1))
+                    .unwrap_or_default();
+                format!(
+                    "{line}:{column} {} [{:?}] {}{fix}",
+                    problem.diagnostic.code,
+                    problem.diagnostic.severity,
+                    problem.diagnostic.message
+                )
+            })
+            .collect();
+        let expected = std::fs::read_to_string(fixtures.join("subtype_rules.expected")).unwrap();
+        assert_eq!(actual.join("\n"), expected.trim_end());
+    }
     #[test]
     fn native_inspection_filters_fixes_deletion_and_suppression() {
         let source = Arc::new(MemorySource::new());
@@ -157,10 +202,14 @@ mod tests {
             replace: true,
             options,
             inspection: true,
+            severity: Some(Severity::Warning),
+            message: "Legacy string call".into(),
         };
         let problems = inspect(&db, path, &[rule], None);
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].diagnostic.code, "StructuralSearchInspection");
+        assert_eq!(problems[0].diagnostic.severity, Severity::Warning);
+        assert_eq!(problems[0].diagnostic.message, "Legacy string call");
         assert_eq!(problems[0].fixes[0].edits[0].1, "");
         assert_eq!(
             db.text(path).unwrap()[problems[0].diagnostic.range].to_string(),

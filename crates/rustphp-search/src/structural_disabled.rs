@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use rustphp_core::TextRange;
+use rustphp_core::{Severity, TextRange};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,9 @@ pub struct Constraint {
     pub max: usize,
     pub kind: Option<NodeKindFilter>,
     pub type_regex: Option<String>,
+    /// The type regex also matches when any ancestor class, interface or
+    /// trait of the inferred class type satisfies it (`App\User` admits `App\Admin`).
+    pub subtype: bool,
     pub script: Option<String>,
 }
 
@@ -39,6 +42,7 @@ impl Default for Constraint {
             max: usize::MAX,
             kind: None,
             type_regex: None,
+            subtype: false,
             script: None,
         }
     }
@@ -61,6 +65,23 @@ pub struct Template {
     pub replace: bool,
     pub options: PatternOptions,
     pub inspection: bool,
+    /// Severity reported when the template runs as an inspection (weak warning by default).
+    pub severity: Option<Severity>,
+    /// Problem message reported by the inspection; empty uses "Structural search: <name>".
+    pub message: String,
+}
+
+impl Template {
+    pub fn inspection_severity(&self) -> Severity {
+        self.severity.unwrap_or(Severity::WeakWarning)
+    }
+    pub fn inspection_message(&self) -> String {
+        if self.message.trim().is_empty() {
+            format!("Structural search: {}", self.name)
+        } else {
+            self.message.trim().to_owned()
+        }
+    }
 }
 
 const LIBRARY_LIMIT: usize = 1_048_576;
@@ -111,6 +132,9 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
         }
         if template.replacement.len() > 65_536 {
             return Err("Replacement exceeds 64 KiB".into());
+        }
+        if template.message.len() > 1024 {
+            return Err("Inspection message exceeds 1024 bytes".into());
         }
         if template.options.constraints.len() > 64 {
             return Err("At most 64 placeholder filters are supported".into());
@@ -185,6 +209,8 @@ pub fn library_key(templates: &[Template]) -> Vec<u8> {
                 template.replace,
                 constraints,
                 &template.options.language,
+                template.severity,
+                &template.message,
             )
         })
         .collect();
@@ -253,6 +279,8 @@ mod tests {
             pattern: "$obj$->save($args...$)".into(),
             replacement: "$obj$->persist($args...$)".into(),
             inspection: true,
+            severity: Some(Severity::Error),
+            message: "Use persist()".into(),
             ..Default::default()
         };
         assert_eq!(placeholder_names(&template.pattern), ["obj", "args"]);
@@ -260,6 +288,8 @@ mod tests {
         let restored = load_library(&path).unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].pattern, "$obj$->save($args...$)");
+        assert_eq!(restored[0].inspection_severity(), Severity::Error);
+        assert_eq!(restored[0].inspection_message(), "Use persist()");
         let key = library_key(&restored);
         assert_eq!(key, library_key(&load_library(&path).unwrap()));
         assert_eq!(

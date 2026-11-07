@@ -8,6 +8,7 @@ use rustphp_core::TextRange;
 use rustphp_semantic::php::{
     db::{MemorySource, PhpDb},
     query, structural as php,
+    types::PhpType,
 };
 use rustphp_syntax::{
     php::{
@@ -25,6 +26,7 @@ struct Filter {
     max: usize,
     regex: Option<Regex>,
     ty: Option<Regex>,
+    subtype: bool,
     kind: Option<NodeKindFilter>,
     script: Option<Script>,
 }
@@ -78,6 +80,7 @@ pub fn compile(source: &str, options: &PatternOptions) -> Result<Pattern, String
                 max: constraint.max,
                 regex: regex(&constraint.regex)?,
                 ty: regex(&constraint.type_regex)?,
+                subtype: constraint.subtype,
                 kind: constraint.kind,
                 script: constraint
                     .script
@@ -166,7 +169,9 @@ pub fn search_with_db_cancellable(
     cancellation: Option<&rustphp_core::CancellationToken>,
 ) -> Vec<Match> {
     let root = rustphp_syntax::php::parse(text).syntax_node();
-    let type_cache = std::cell::RefCell::new(HashMap::<TextRange, Vec<String>>::new());
+    // Names are cached per (expression, subtype flag): the subtype view also
+    // lists the ancestors of the inferred class type.
+    let type_cache = std::cell::RefCell::new(HashMap::<(TextRange, bool), Vec<String>>::new());
     let matches = php::search_filtered(&pattern.inner, text, &|capture| {
         if cancellation.is_some_and(rustphp_core::CancellationToken::is_cancelled) {
             return false;
@@ -205,32 +210,17 @@ pub fn search_with_db_cancellable(
                     return false;
                 };
                 let range = expression.text_range();
-                let cached = type_cache.borrow().get(&range).cloned();
+                let key = (range, filter.subtype);
+                let cached = type_cache.borrow().get(&key).cloned();
                 let ty = cached.unwrap_or_else(|| {
                     let unit = query::unit_at(db, path, &root, range.start());
                     let value = unit
                         .types
                         .type_of(&expression)
                         .filter(|ty| ty.is_known())
-                        .map(|ty| {
-                            // Keep exact refinements available to regexes, while
-                            // also admitting their proven broad type (42 is int).
-                            let exact = ty.to_string();
-                            let base = ty.base_type();
-                            let mut names = vec![exact.clone()];
-                            if exact.starts_with('\\') {
-                                names.push(exact.trim_start_matches('\\').to_owned());
-                            }
-                            if base.is_known() {
-                                let base = base.to_string();
-                                if !names.contains(&base) {
-                                    names.push(base);
-                                }
-                            }
-                            names
-                        })
+                        .map(|ty| type_names(db, ty, filter.subtype))
                         .unwrap_or_default();
-                    type_cache.borrow_mut().insert(range, value.clone());
+                    type_cache.borrow_mut().insert(key, value.clone());
                     value
                 });
                 if !ty.iter().any(|ty| regex.is_match(ty)) {
@@ -245,6 +235,39 @@ pub fn search_with_db_cancellable(
     } else {
         matches
     }
+}
+
+/// The names a type filter regex may match: the exact (refined) type, its
+/// namespace-relative spelling, its proven base type and, for subtype
+/// filters, every ancestor class/interface/trait of each named component.
+fn type_names(db: &PhpDb, ty: &PhpType, subtype: bool) -> Vec<String> {
+    // Keep exact refinements available to regexes, while also admitting
+    // their proven broad type (42 is int).
+    let mut names = Vec::new();
+    let mut push = |name: String| {
+        if !names.contains(&name) {
+            if let Some(stripped) = name.strip_prefix('\\') {
+                let stripped = stripped.to_owned();
+                if !names.contains(&stripped) {
+                    names.push(stripped);
+                }
+            }
+            names.push(name);
+        }
+    };
+    push(ty.to_string());
+    let base = ty.base_type();
+    if base.is_known() {
+        push(base.to_string());
+    }
+    if subtype {
+        for component in [ty, &base] {
+            for (class, _) in db.hierarchy(component).into_iter().take(256) {
+                push(format!("\\{}", class.fqn.trim_start_matches('\\')));
+            }
+        }
+    }
+    names
 }
 
 pub fn replace_with_db(
@@ -361,6 +384,37 @@ mod tests {
             )
             .unwrap();
             assert_eq!(search(&pattern, text).len(), expected, "{regex}");
+        }
+    }
+    #[test]
+    fn subtype_filters_admit_descendants_interfaces_and_traits_but_not_siblings() {
+        let text = "<?php namespace App; interface Saveable {} trait Audited {} class User implements Saveable { use Audited; } class Admin extends User {} class Order {}\n$a = new Admin; $a->save(); $u = new User; $u->save(); $o = new Order; $o->save();";
+        for (regex, subtype, expected) in [
+            (r"^App\\User$", true, 2),
+            (r"^App\\User$", false, 1),
+            (r"^App\\Admin$", true, 1),
+            (r"^App\\Saveable$", true, 2),
+            (r"^\\App\\Audited$", true, 2),
+            (r"^App\\Order$", true, 1),
+            (r"^App\\Missing$", true, 0),
+        ] {
+            let pattern = compile(
+                "$receiver$->save()",
+                &options(
+                    "receiver",
+                    Constraint {
+                        type_regex: Some(regex.into()),
+                        subtype,
+                        ..Default::default()
+                    },
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                search(&pattern, text).len(),
+                expected,
+                "{regex} subtype={subtype}"
+            );
         }
     }
     #[test]
