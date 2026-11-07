@@ -1841,11 +1841,55 @@ impl IdeApp {
         if let Some(i) = remove {
             servers.remove(i);
         }
+        self.page_php_deployment_servers(ui, &root);
+        let page = &mut self.settings_ui.php;
         if page.project.servers != before {
             page.save_project(&root);
         }
         if let Some(message) = &page.message {
             ui.label(egui::RichText::new(message).color(dim));
+        }
+    }
+
+    /// Deployment servers with a web URL (Settings › Deployment) are PHP
+    /// servers too: listed read-only with their reused path mappings, with
+    /// "Add as PHP Server" to turn one into an editable, persisted entry.
+    fn page_php_deployment_servers(&mut self, ui: &mut egui::Ui, root: &std::path::Path) {
+        let dim = self.theme.text_dim;
+        let config = rustphp_deploy::config::DeploymentConfig::load_or_default(root);
+        let derived = rustphp_deploy::php_servers::php_servers(&config, root);
+        if derived.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(egui::RichText::new(tr_static("Deployment servers")).strong());
+        ui.label(
+            egui::RichText::new(tr_static(
+                "Deployment servers with a web URL are available as PHP servers under their deployment name; their deployment path mappings are used for Xdebug sessions. Add one as a PHP server to edit it.",
+            ))
+            .color(dim),
+        );
+        let page = &mut self.settings_ui.php;
+        for server in derived {
+            let configured = page
+                .project
+                .servers
+                .iter()
+                .any(|existing| existing.name == server.name);
+            ui.horizontal(|ui| {
+                ui.label(format!("{} — {}:{}", server.name, server.host, server.port));
+                if configured {
+                    ui.label(
+                        egui::RichText::new(tr_static("(overridden by the PHP server above)"))
+                            .color(dim),
+                    );
+                } else if ui.button(tr_static("Add as PHP Server")).clicked() {
+                    page.project.servers.push(server.clone());
+                }
+            });
+            for (local, remote) in &server.mappings {
+                ui.label(egui::RichText::new(format!("    {local} → {remote}")).color(dim));
+            }
         }
     }
 }

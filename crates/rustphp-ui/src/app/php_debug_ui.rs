@@ -157,10 +157,18 @@ impl PhpDebugState {
 }
 
 impl IdeApp {
+    /// The project's PHP settings with the deployment servers that have a web
+    /// URL appended as PHP servers (Settings › Deployment → Settings › PHP ›
+    /// Servers). A working view: never saved back to `.rustphp/php.xml`.
     fn php_settings_snapshot(&mut self) -> PhpProjectSettings {
         let root = self.project.as_ref().map(|p| p.root.clone());
         self.settings_ui.php.ensure_loaded(root.as_deref());
-        self.settings_ui.php.project.clone()
+        let mut settings = self.settings_ui.php.project.clone();
+        if let Some(root) = &root {
+            let config = rustphp_deploy::config::DeploymentConfig::load_or_default(root);
+            rustphp_deploy::php_servers::merge_into(&mut settings.servers, &config, root);
+        }
+        settings
     }
 
     /// Toolbar toggle "Start / Stop Listening for PHP Debug Connections".
@@ -927,7 +935,7 @@ impl IdeApp {
         if self.php_debug.incoming.is_empty() {
             return;
         }
-        let servers = self.settings_ui.php.project.servers.clone();
+        let servers = self.php_settings_snapshot().servers;
         let mut accept = false;
         let mut ignore = false;
         let form = &mut self.php_debug.incoming[0];
@@ -1359,6 +1367,77 @@ mod tests {
         assert_eq!(app.php_debug.launches[0].key, "SESSION");
         app.toggle_php_listening();
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A deployment server with a web URL is a PHP server: an incoming
+    /// connection reporting its name (`PHP_IDE_CONFIG="serverName=staging"`)
+    /// routes to it and its deployment mappings map the remote script to the
+    /// project file, without any entry in Settings › PHP › Servers.
+    #[test]
+    fn deployment_server_is_offered_as_php_server_for_incoming_connections() {
+        let dir = crate::run_context::tests::ScratchDir::new("php-deploy-server");
+        std::fs::create_dir_all(dir.0.join("public")).unwrap();
+        std::fs::write(dir.0.join("public/index.php"), "<?php\n").unwrap();
+        let mut config = rustphp_deploy::config::DeploymentConfig::default();
+        config.upsert_server(
+            rustphp_deploy::config::Server::new(
+                "staging",
+                rustphp_deploy::config::ServerKind::Sftp,
+                "/var/www/app",
+            )
+            .with_mapping("public", "/htdocs")
+            .with_web_url("https://staging.example.com"),
+        );
+        config.save(&dir.0).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&dir.0);
+        let settings = app.php_settings_snapshot();
+        assert!(
+            app.settings_ui.php.project.servers.is_empty(),
+            "derived servers are not persisted settings"
+        );
+        let info = RequestInfo {
+            server_name: Some("staging".into()),
+            host: None,
+            port: None,
+        };
+        let Route::Server(index) = route(
+            "file:///var/www/app/htdocs/index.php",
+            None,
+            &info,
+            &[],
+            &settings.servers,
+            &settings.debug,
+        ) else {
+            panic!("deployment server not routed: {:?}", settings.servers);
+        };
+        let server = &settings.servers[index];
+        assert_eq!(
+            (server.name.as_str(), server.host.as_str(), server.port),
+            ("staging", "staging.example.com", 443)
+        );
+        let mappings =
+            incoming_server_mappings(&dir.0, "/var/www/app/htdocs/index.php", &settings, server);
+        assert_eq!(
+            PathMapper::new(mappings).to_local("file:///var/www/app/htdocs/index.php"),
+            Some(dir.0.join("public/index.php"))
+        );
+        // Host/port of the web URL also identify the server when no serverName is sent.
+        let by_host = RequestInfo {
+            server_name: None,
+            host: Some("staging.example.com".into()),
+            port: Some(443),
+        };
+        assert_eq!(
+            route(
+                "file:///var/www/app/htdocs/index.php",
+                None,
+                &by_host,
+                &[],
+                &settings.servers,
+                &settings.debug
+            ),
+            Route::Server(index)
+        );
     }
 
     /// PHP Remote Debug: connections with the configured IDE key get the
