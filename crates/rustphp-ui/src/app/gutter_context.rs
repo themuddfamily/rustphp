@@ -92,11 +92,9 @@ impl IdeApp {
                 return;
             };
             if !path.is_dir()
-                && !path
-                    .extension()
-                    .is_some_and(|extension| {
-                        cfg!(feature = "python") && (extension == "py" || extension == "pyw")
-                    })
+                && !path.extension().is_some_and(|extension| {
+                    cfg!(feature = "python") && (extension == "py" || extension == "pyw")
+                })
                 && !rustphp_run::php::is_php_script(&path)
             {
                 self.set_status(if cfg!(feature = "python") {

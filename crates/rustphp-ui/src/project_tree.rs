@@ -2210,12 +2210,9 @@ impl ProjectTree {
                 }
             });
             if entry.is_dir
-                || entry
-                    .path
-                    .extension()
-                    .is_some_and(|extension| {
-                        cfg!(feature = "python") && (extension == "py" || extension == "pyw")
-                    })
+                || entry.path.extension().is_some_and(|extension| {
+                    cfg!(feature = "python") && (extension == "py" || extension == "pyw")
+                })
                 || rustphp_run::php::is_php_script(&entry.path)
             {
                 if let Some(stamp) = stamp {

@@ -139,6 +139,7 @@ fn safe_comments_and_json_body_do_not_create_additional_http_requests() {
     e.body = Some("{\"text\":\"### not a delimiter\"}".into());
     assert!(checked_http_request(&e, "http://localhost:8000").is_ok());
 }
+#[cfg(feature = "python")]
 #[test]
 fn old_plain_python_requests_keep_their_exact_shape_and_framework_converters() {
     let mut e = endpoint("/items/<int:item_id>");

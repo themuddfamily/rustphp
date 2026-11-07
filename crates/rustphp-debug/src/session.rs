@@ -2635,7 +2635,7 @@ fn push_chunk(output: &mut Vec<OutputChunk>, chunk: OutputChunk) {
 /// Why a debuggee that exited before the debugger connected failed (`code`:
 /// its exit code), from the last line it wrote to stderr; and, when debugpy is
 /// missing, how to install it.
-#[cfg(any(feature = "python", test))]
+#[cfg(feature = "python")]
 fn startup_failure(code: Option<i32>, output: &[OutputChunk]) -> (String, Option<&'static str>) {
     let stderr: String = output
         .iter()
@@ -2765,6 +2765,7 @@ mod console_io_tests {
         let _ = child.wait();
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn startup_failures_name_the_reason() {
         let out = [

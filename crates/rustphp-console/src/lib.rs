@@ -798,6 +798,7 @@ fn protocol_event(v: &serde_json::Value) -> Option<ConsoleEvent> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn ipython_injected_and_history_variables_are_special() {
         let var = |name: &str, type_name: &str, callable: bool| VarInfo {

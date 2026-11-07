@@ -197,12 +197,7 @@ impl Cache {
                     })
                     .collect()
             } else {
-                parse(
-                    &source,
-                    language,
-                    path,
-                    key.ini_interpreter.as_deref(),
-                )
+                parse(&source, language, path, key.ini_interpreter.as_deref())
             };
             if composer_document {
                 diagnostics.extend(crate::app::composer_json_diagnostics(
@@ -884,12 +879,7 @@ mod disabled_python_template_tests {
             None
         )
         .is_empty());
-        let ini = parse(
-            "[broken",
-            Language::Ini,
-            Some(Path::new("php.ini")),
-            None,
-        );
+        let ini = parse("[broken", Language::Ini, Some(Path::new("php.ini")), None);
         assert_eq!(ini.len(), 1);
         assert_eq!(ini[0].code.as_str(), "php-ini");
         assert_eq!(

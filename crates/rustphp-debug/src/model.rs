@@ -793,6 +793,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn log_templates_become_python_expressions() {
         assert_eq!(log_expression("x is {x}"), "''.join(['x is ', str(x)])");
