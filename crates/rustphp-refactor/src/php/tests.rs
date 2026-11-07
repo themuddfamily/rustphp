@@ -190,7 +190,7 @@ fn rename_text_occurrences_in_plain_comments_is_an_option() {
     assert!(cart.contains("# a cart line"), "{cart}");
     let shop = &out[Path::new("/p/src/Shop.php")];
     assert!(
-        shop.contains("// Uses App\\Basket and the Basket::class string: 'App\\Cart'."),
+        shop.contains("// Uses App\\Basket and the Basket::class string: 'App\\Basket'."),
         "{shop}"
     );
     assert!(shop.contains("function shop(Basket $c)"), "{shop}");
