@@ -119,12 +119,15 @@ fn main() {
     let mut cache = std::env::temp_dir().join("rustphp-laravel-latency-cache");
     let mut samples = 30usize;
     let mut json_out: Option<PathBuf> = None;
+    let mut file: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--root" => root = PathBuf::from(args.next().expect("--root dir")),
             "--cache" => cache = PathBuf::from(args.next().expect("--cache dir")),
             "--samples" => samples = args.next().and_then(|v| v.parse().ok()).expect("N"),
             "--json" => json_out = Some(PathBuf::from(args.next().expect("--json file"))),
+            // Also complete variables at the end of this project file.
+            "--file" => file = Some(PathBuf::from(args.next().expect("--file path"))),
             other => panic!("unknown argument {other}"),
         }
     }
@@ -186,6 +189,33 @@ fn main() {
         results.push(serde_json::json!({
             "scenario": label, "items": items, "first_ms": first_ms,
             "p50_ms": p50, "p95_ms": p95, "max_ms": max, "samples": samples,
+        }));
+    }
+    if let Some(file) = &file {
+        let path = root.join(file);
+        let base = std::fs::read_to_string(&path).expect("--file is readable");
+        let db = database(&project, &root);
+        let mut times = Vec::new();
+        let mut items = 0;
+        for sample in 0..=samples {
+            let text = format!("{base}{}$", "\n".repeat(sample % 2));
+            let started = Instant::now();
+            let out = complete(&db, &path, &text, text.len(), &options);
+            times.push(ms(started.elapsed()));
+            items = out.items.len();
+        }
+        let first = times.remove(0);
+        times.sort_by(|a, b| a.total_cmp(b));
+        let label = format!("{} end: $", file.display());
+        eprintln!(
+            "{label:<22} items {items:>4}  first {first:>8.1} ms  p50 {:>6.1} ms  p95 {:>6.1} ms",
+            percentile(&times, 50.0),
+            percentile(&times, 95.0)
+        );
+        results.push(serde_json::json!({
+            "scenario": label, "items": items, "first_ms": first,
+            "p50_ms": percentile(&times, 50.0), "p95_ms": percentile(&times, 95.0),
+            "max_ms": times.last().copied().unwrap_or(0.0), "samples": samples,
         }));
     }
     let summary = serde_json::json!({
