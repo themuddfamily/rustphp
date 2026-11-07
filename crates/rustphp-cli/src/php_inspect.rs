@@ -19,16 +19,34 @@ use serde::{Deserialize, Serialize};
 
 // Bump when native inspection behavior changes without a package-version bump.
 // Legacy caches must not hide newly implemented native rules on unchanged files.
-const INSPECTION_CACHE_SCHEMA: &str = "php-native-inspections-2026-10-30";
+const INSPECTION_CACHE_SCHEMA: &str = "php-native-inspections-2026-11-07";
 
 /// The PHP side of an inspection run.
 pub struct PhpInspector {
     pub project: ProjectIndex,
     pub db: PhpDb,
     pub policy: Option<Policy>,
+    /// The effective PHP language level of the project.
+    level: (u8, u8),
     unchecked_exceptions: Option<Vec<String>>,
     throws_depth: Option<u32>,
     cache: Option<ResultCache>,
+}
+
+/// PSR-4 roots of Project Structure (Sources roots with a package prefix),
+/// as the IDE passes them; a project without Composer or prefixes is one
+/// root without a prefix.
+fn root_prefixes(root: &Path, has_composer: bool) -> Vec<(String, PathBuf)> {
+    let model = rustphp_project::project::ProjectModel::load(root);
+    let prefixes: Vec<(String, PathBuf)> = model
+        .package_prefixes
+        .iter()
+        .map(|(dir, prefix)| (prefix.clone(), dir.clone()))
+        .collect();
+    if prefixes.is_empty() && !has_composer {
+        return vec![(String::new(), root.to_path_buf())];
+    }
+    prefixes
 }
 
 /// Cached diagnostics of one file.
@@ -138,7 +156,10 @@ impl PhpInspector {
                 db.model_helper_policy()
             ),
         });
+        let settings = rustphp_project::php::project_settings::PhpProjectSettings::load(project);
+        let (major, minor) = settings.effective_level(project).version();
         PhpInspector {
+            level: (major as u8, minor as u8),
             project: index,
             db,
             policy,
@@ -188,17 +209,20 @@ impl PhpInspector {
             })
             .collect();
         if out.is_empty() {
+            let composer =
+                rustphp_analysis::php::composer::ComposerFacts::load(&self.project.root)
+                    .map(std::sync::Arc::new);
             let mut problems = rustphp_analysis::php::inspect_with(
                 &self.db,
                 path,
                 &rustphp_analysis::php::Options {
                     unchecked_exceptions: self.unchecked_exceptions.clone(),
                     throws_depth: self.throws_depth,
-                    composer: rustphp_analysis::php::composer::ComposerFacts::load(
-                        &self.project.root,
-                    )
-                    .map(std::sync::Arc::new),
-                    root_prefixes: vec![(String::new(), self.project.root.clone())],
+                    // The project's language level, as in the IDE (explode()
+                    // returns `array` from PHP 8.0, not `array|false`).
+                    level: Some(self.level),
+                    root_prefixes: root_prefixes(&self.project.root, composer.is_some()),
+                    composer,
                     ..Default::default()
                 },
             );
