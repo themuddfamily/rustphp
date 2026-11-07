@@ -570,9 +570,11 @@ mod tests {
         let mut spec = ConfigurationSpec::new(kind);
         let mut texts = Vec::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 fields(ui, &mut spec, &[], &[], None);
             });
+            // No renderer frees the font atlas in this headless fixture.
+            output.textures_delta.clear();
             texts.clear();
             for clipped in &output.shapes {
                 collect_text(&clipped.shape, &mut texts);
