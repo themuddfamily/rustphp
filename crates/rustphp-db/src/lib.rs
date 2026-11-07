@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod extractor;
 pub mod injection;
+pub mod laravel_schema;
 pub mod native;
 pub mod routine;
 pub mod schema;
