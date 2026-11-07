@@ -819,22 +819,15 @@ fn file_occurrences(
 /// `name(` for members, and the (last segment of a) qualified name for
 /// classes, functions and constants. Namespaces are not searched in text.
 fn text_occurrences(path: &Path, root: &PhpSyntaxNode, symbol: &Symbol, out: &mut Vec<Occurrence>) {
-    let (name, case_sensitive) = match symbol {
+    // Text occurrences are textual: the name must match exactly (case too).
+    let name = match symbol {
         Symbol::Namespace { .. } => return,
-        Symbol::Variable { name, .. } => (name.clone(), true),
-        Symbol::Member { kind, name, .. } => (name.clone(), *kind != MemberKind::Method),
-        Symbol::Constant { fqn } => (fqn.rsplit('\\').next().unwrap_or(fqn).to_string(), true),
-        Symbol::Class { fqn } | Symbol::Function { fqn } => {
-            (fqn.rsplit('\\').next().unwrap_or(fqn).to_string(), false)
+        Symbol::Variable { name, .. } | Symbol::Member { name, .. } => name.clone(),
+        Symbol::Constant { fqn } | Symbol::Class { fqn } | Symbol::Function { fqn } => {
+            fqn.rsplit('\\').next().unwrap_or(fqn).to_string()
         }
     };
-    let matches = |word: &str| {
-        if case_sensitive {
-            word == name
-        } else {
-            word.eq_ignore_ascii_case(&name)
-        }
-    };
+    let matches = |word: &str| word == name;
     for token in root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
