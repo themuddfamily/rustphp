@@ -102,8 +102,8 @@ impl Cx<'_> {
                     value.syntax().text_range(),
                     format!(
                         "Expected parameter of type '{template} of {}', '{}' provided",
-                        super::type_check::show(bound),
-                        super::type_check::show(&ty)
+                        super::signature::show(bound),
+                        super::signature::show(&ty)
                     ),
                 );
             }
