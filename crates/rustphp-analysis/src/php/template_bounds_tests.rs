@@ -64,7 +64,7 @@ function run(Shape $s, mixed $m, $untyped) {
 }
 
 #[test]
-fn class_templates_and_spread_arguments_stay_silent() {
+fn class_templates_keep_the_receiver_contract_and_spread_arguments_stay_silent() {
     let source = r#"<?php
 /** @template T of object */
 class Holder {
@@ -85,5 +85,8 @@ function run(Holder $h, array $rest) {
 "#;
     let found = messages(source);
     let ranges: Vec<&str> = found.iter().map(|(r, _)| r.as_str()).collect();
-    assert_eq!(ranges, ["'x'"], "{found:?}");
+    // The class template's bound is the receiver contract of `add` (existing
+    // argument check); variadic template parameters are not judged.
+    assert_eq!(ranges, ["'text'"], "{found:?}");
+    assert!(found[0].1.contains("'object'"), "{found:?}");
 }
