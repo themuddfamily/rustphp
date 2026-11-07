@@ -1124,6 +1124,40 @@ impl DbPanel {
 }
 
 #[cfg(test)]
+impl DbPanel {
+    /// Test driver for the "Save properties" + "Connect / New console" route
+    /// (the buttons themselves are covered by the panel fixture tests).
+    pub(crate) fn test_save_draft_and_connect(&mut self) -> Result<(), String> {
+        let w = &mut self.workspace;
+        let source = w.draft.clone();
+        w.model.sources.retain(|s| s.id != source.id);
+        w.model.sources.push(source.clone());
+        w.properties = false;
+        w.selected = Some(source.id);
+        w.connect(source)
+    }
+    /// Cells of the active console's current result set, one row per line.
+    pub(crate) fn test_result_text(&self) -> Option<String> {
+        self.workspace.current_result().map(|result| {
+            result
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|value| value.display())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+    pub(crate) fn test_pending_parameters(&self) -> bool {
+        self.workspace.pending_query.is_some()
+    }
+}
+
+#[cfg(test)]
 mod schema_selection_tests {
     use super::*;
     #[test]
@@ -1155,39 +1189,5 @@ mod schema_selection_tests {
         workspace.edit_selected_schemas();
         assert!(!workspace.properties);
         assert!(!workspace.last_error.is_empty());
-    }
-}
-
-#[cfg(test)]
-impl DbPanel {
-    /// Test driver for the "Save properties" + "Connect / New console" route
-    /// (the buttons themselves are covered by the panel fixture tests).
-    pub(crate) fn test_save_draft_and_connect(&mut self) -> Result<(), String> {
-        let w = &mut self.workspace;
-        let source = w.draft.clone();
-        w.model.sources.retain(|s| s.id != source.id);
-        w.model.sources.push(source.clone());
-        w.properties = false;
-        w.selected = Some(source.id);
-        w.connect(source)
-    }
-    /// Cells of the active console's current result set, one row per line.
-    pub(crate) fn test_result_text(&self) -> Option<String> {
-        self.workspace.current_result().map(|result| {
-            result
-                .rows
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|value| value.display())
-                        .collect::<Vec<_>>()
-                        .join("|")
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-    }
-    pub(crate) fn test_pending_parameters(&self) -> bool {
-        self.workspace.pending_query.is_some()
     }
 }
