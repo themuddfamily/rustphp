@@ -288,6 +288,11 @@ impl ColorScheme {
         value
     }
 
+    /// The attribute's own style, without the PHP/Twig/Blade background layer.
+    pub fn unlayered_style(&self, tag: HighlightTag) -> TextStyle {
+        self.style_unlayered(tag)
+    }
+
     fn style_unlayered(&self, tag: HighlightTag) -> TextStyle {
         let mut tag = tag;
         let mut seen = Vec::new();

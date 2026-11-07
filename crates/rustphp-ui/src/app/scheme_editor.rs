@@ -85,8 +85,11 @@ pub struct SchemeImportReport {
     pub attribute_keys: usize,
     /// Applied PHP, PHPDoc, Blade and Twig keys (`PHP_*`, `BLADE_*`, …).
     pub php_keys: Vec<String>,
-    /// Applied general (`DEFAULT_*`, …) and Python keys.
+    /// Applied general (inspection, `DEFAULT_*`) and Python keys.
     pub general_keys: usize,
+    /// Applied language-default `DEFAULT_*` keys (also counted in
+    /// `general_keys`); PHP keys the scheme leaves unset inherit them.
+    pub default_keys: Vec<String>,
     /// Keys RustPHP has no attribute for (other languages, plugins).
     pub ignored_keys: Vec<String>,
     /// PHP styles survive export to `.icls` and import again unchanged.
@@ -126,6 +129,7 @@ pub fn import_report(path: &Path) -> Result<SchemeImportReport, String> {
         attribute_keys: keys.len(),
         php_keys: Vec::new(),
         general_keys: 0,
+        default_keys: Vec::new(),
         ignored_keys: Vec::new(),
         php_round_trip: true,
     };
@@ -134,6 +138,9 @@ pub fn import_report(path: &Path) -> Result<SchemeImportReport, String> {
         if let Some(tag) = rustphp_highlight::php_attribute_tag(key) {
             report.php_keys.push(key.into());
             report.php_round_trip &= reimported.style(tag) == scheme.style(tag);
+        } else if rustphp_highlight::default_attribute_key(key).is_some() {
+            report.default_keys.push(key.into());
+            report.general_keys += 1;
         } else if external_key_tag(key).is_some()
             || scheme.general_attribute_style(key).is_some()
             || scheme.python_attribute_style(key).is_some()
@@ -143,6 +150,11 @@ pub fn import_report(path: &Path) -> Result<SchemeImportReport, String> {
             report.ignored_keys.push(key.into());
         }
     }
+    // Keys the scheme leaves unset may inherit `DEFAULT_*` values: they
+    // must survive the round trip too.
+    report.php_round_trip &= rustphp_highlight::PHP_ATTRIBUTE_KEYS
+        .iter()
+        .all(|(_, tag, _)| reimported.style(*tag) == scheme.style(*tag));
     Ok(report)
 }
 
@@ -278,77 +290,148 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
         })
         .ok_or("Unknown parent scheme")?;
     scheme.name = root.attribute("name").unwrap_or("Imported").into();
-    for option in root
-        .descendants()
+    let parent = scheme.clone();
+    let options: Vec<_> = root
+        .children()
+        .filter(|node| node.has_tag_name("attributes"))
+        .flat_map(|attributes| attributes.children())
         .filter(|node| node.has_tag_name("option"))
-    {
-        let Some(key) = option.attribute("name") else {
+        .filter_map(|option| Some((option.attribute("name")?, option)))
+        .collect();
+    // Language defaults first: language keys set by the scheme override them.
+    let mut defaults = std::collections::BTreeMap::new();
+    for (key, option) in &options {
+        let Some((generic, _)) = rustphp_highlight::default_attribute_key(key) else {
             continue;
         };
+        if option.attribute("baseAttributes").is_some() {
+            continue;
+        }
+        let start = generic.map_or_else(rustphp_highlight::TextStyle::default, |tag| {
+            scheme.unlayered_style(tag)
+        });
+        let style = read_style(*option, start)?;
+        if let Some(tag) = generic {
+            scheme.inherits.remove(&tag);
+            scheme.styles.insert(tag, style);
+        }
+        defaults.insert(*key, style);
+    }
+    for (key, option) in &options {
+        if rustphp_highlight::default_attribute_key(key).is_some() {
+            continue;
+        }
         let python = scheme.python_attribute_style(key).is_some();
         let general = !python && scheme.general_attribute_style(key).is_some();
         let found = scheme
             .python_attribute_style(key)
             .or_else(|| scheme.general_attribute_style(key))
             .or_else(|| scheme.php_attribute_style(key));
-        if let Some(mut style) = found {
-            if let Some(base_key) = option.attribute("baseAttributes") {
-                if let (Some(parent), Some(tag)) =
-                    (external_key_tag(base_key), external_key_tag(key))
-                {
-                    if !scheme.inherit_style(tag, parent) {
+        let Some(style) = found else {
+            continue;
+        };
+        if let Some(base_key) = option.attribute("baseAttributes") {
+            let Some(tag) = external_key_tag(key) else {
+                continue;
+            };
+            if let Some(parent) = external_key_tag(base_key) {
+                if !scheme.inherit_style(tag, parent) {
+                    return Err("Cyclic inherited attributes".into());
+                }
+            } else if let Some(style) = defaults.get(base_key) {
+                // A language default RustPHP has no generic attribute for.
+                scheme.inherits.remove(&tag);
+                scheme.styles.insert(tag, *style);
+            }
+            continue;
+        }
+        let style = read_style(*option, style)?;
+        if python {
+            scheme.set_python_attribute_style(key, style);
+        } else if general {
+            scheme.set_general_attribute_style(key, style);
+        } else {
+            scheme.set_php_attribute_style(key, style);
+        }
+    }
+    // rustphp's fallback chain: a PHP, PHPDoc or Twig key the scheme leaves
+    // unset inherits its `DEFAULT_*` base, unless the parent scheme gives the
+    // key its own style (the PHP plugin's scheme overlays).
+    let set_by_scheme = |tag: rustphp_highlight::HighlightTag| {
+        options
+            .iter()
+            .any(|(key, _)| rustphp_highlight::php_attribute_tag(key) == Some(tag))
+    };
+    for (key, generic, dependents) in rustphp_highlight::DEFAULT_ATTRIBUTE_KEYS {
+        let Some(style) = defaults.get(key) else {
+            continue;
+        };
+        for &tag in *dependents {
+            if set_by_scheme(tag) {
+                continue;
+            }
+            match generic {
+                Some(base) if parent.unlayered_style(tag) == parent.unlayered_style(*base) => {
+                    scheme.inherits.remove(&tag);
+                    if !scheme.inherit_style(tag, *base) {
                         return Err("Cyclic inherited attributes".into());
                     }
                 }
-                continue;
-            }
-            for field in option
-                .children()
-                .filter(|node| node.has_tag_name("value"))
-                .flat_map(|value| value.children())
-                .filter(|node| node.has_tag_name("option"))
-            {
-                let value = field.attribute("value").unwrap_or("");
-                match field.attribute("name").unwrap_or("") {
-                    "FOREGROUND" => style.fg = Some(hex(value)?),
-                    "BACKGROUND" => style.bg = Some(hex(value)?),
-                    "EFFECT_COLOR" => style.effect_color = Some(hex(value)?),
-                    "FONT_TYPE" => {
-                        let flags = value.parse::<u8>().map_err(|e| e.to_string())?;
-                        style.bold = flags & 1 != 0;
-                        style.italic = flags & 2 != 0;
-                    }
-                    "EFFECT_TYPE" => {
-                        style.underline = false;
-                        style.bold_underline = false;
-                        style.wave = false;
-                        style.strikeout = false;
-                        style.border = false;
-                        match value {
-                            "0" => style.border = true,
-                            "1" => style.underline = true,
-                            "2" => style.wave = true,
-                            "3" => style.strikeout = true,
-                            "4" => style.bold_underline = true,
-                            _ => {}
-                        }
-                    }
-                    _ => {}
+                Some(_) => {}
+                None => {
+                    scheme.inherits.remove(&tag);
+                    scheme.styles.insert(tag, *style);
                 }
-            }
-            if python {
-                scheme.set_python_attribute_style(key, style);
-            } else if general {
-                scheme.set_general_attribute_style(key, style);
-            } else {
-                scheme.set_php_attribute_style(key, style);
             }
         }
     }
     Ok(scheme)
 }
 
-/// Tag of a Python (`PY.*`) or PHP (`PHP_*`) external attribute key.
+/// Overlays an attribute option's `<value>` fields on `style`.
+fn read_style(
+    option: roxmltree::Node,
+    mut style: rustphp_highlight::TextStyle,
+) -> Result<rustphp_highlight::TextStyle, String> {
+    for field in option
+        .children()
+        .filter(|node| node.has_tag_name("value"))
+        .flat_map(|value| value.children())
+        .filter(|node| node.has_tag_name("option"))
+    {
+        let value = field.attribute("value").unwrap_or("");
+        match field.attribute("name").unwrap_or("") {
+            "FOREGROUND" => style.fg = Some(hex(value)?),
+            "BACKGROUND" => style.bg = Some(hex(value)?),
+            "EFFECT_COLOR" => style.effect_color = Some(hex(value)?),
+            "FONT_TYPE" => {
+                let flags = value.parse::<u8>().map_err(|e| e.to_string())?;
+                style.bold = flags & 1 != 0;
+                style.italic = flags & 2 != 0;
+            }
+            "EFFECT_TYPE" => {
+                style.underline = false;
+                style.bold_underline = false;
+                style.wave = false;
+                style.strikeout = false;
+                style.border = false;
+                match value {
+                    "0" => style.border = true,
+                    "1" => style.underline = true,
+                    "2" => style.wave = true,
+                    "3" => style.strikeout = true,
+                    "4" => style.bold_underline = true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(style)
+}
+
+/// Tag of a Python (`PY.*`), general, PHP (`PHP_*`) or language-default
+/// (`DEFAULT_*`) external attribute key.
 fn external_key_tag(key: &str) -> Option<HighlightTag> {
     rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
         .iter()
@@ -356,6 +439,7 @@ fn external_key_tag(key: &str) -> Option<HighlightTag> {
         .map(|(_, tag)| *tag)
         .or_else(|| rustphp_highlight::general_attribute_tag(key))
         .or_else(|| rustphp_highlight::php_attribute_tag(key))
+        .or_else(|| rustphp_highlight::default_attribute_tag(key))
 }
 fn hex(value: &str) -> Result<Rgb, String> {
     if value.is_empty() || value.len() > 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -379,9 +463,10 @@ fn export_icls(scheme: &ColorScheme) -> String {
         xml(&scheme.name),
         if scheme.dark { "Darcula" } else { "Default" }
     );
-    let keys = rustphp_highlight::PYTHON_ATTRIBUTE_KEYS
+    let keys = rustphp_highlight::DEFAULT_ATTRIBUTE_KEYS
         .iter()
-        .copied()
+        .filter_map(|(key, tag, _)| Some((*key, (*tag)?)))
+        .chain(rustphp_highlight::PYTHON_ATTRIBUTE_KEYS.iter().copied())
         .chain(
             rustphp_highlight::GENERAL_ATTRIBUTE_KEYS
                 .iter()
@@ -495,9 +580,9 @@ mod tests {
         assert!(report.dark);
         assert_eq!(report.attribute_keys, 5);
         assert_eq!(report.php_keys, ["PHP_VAR", "PHP_THIS_VAR"]);
-        assert_eq!(report.general_keys, 1);
-        // Language defaults (`DEFAULT_*`) have no RustPHP attribute yet.
-        assert_eq!(report.ignored_keys, ["DEFAULT_KEYWORD", "RUBY_SYMBOL"]);
+        assert_eq!(report.general_keys, 2);
+        assert_eq!(report.ignored_keys, ["RUBY_SYMBOL"]);
+        assert_eq!(report.default_keys, ["DEFAULT_KEYWORD"]);
         assert!(report.php_round_trip);
         std::fs::write(
             &path,
@@ -510,6 +595,100 @@ mod tests {
         save(&json, &ColorScheme::darcula()).unwrap();
         assert!(import_report(&json).is_err());
     }
+    #[test]
+    fn php_keys_inherit_imported_language_defaults() {
+        use rustphp_highlight::{HighlightTag as T, Rgb};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Defaults.icls");
+        // Only the language defaults change: PHP and Twig keywords and
+        // strings follow, like rustphp's PHP_KEYWORD → DEFAULT_KEYWORD.
+        std::fs::write(
+            &path,
+            r#"<scheme name="Defaults" version="142" parent_scheme="Darcula"><colors><option name="CARET_ROW_COLOR" value="323232"/></colors><attributes><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0088"/><option name="FONT_TYPE" value="1"/></value></option><option name="DEFAULT_STRING"><value><option name="FOREGROUND" value="00aa44"/></value></option><option name="DEFAULT_CONSTANT"><value><option name="FOREGROUND" value="112233"/></value></option></attributes></scheme>"#,
+        )
+        .unwrap();
+        let scheme = load(&path).unwrap();
+        let darcula = ColorScheme::darcula();
+        for tag in [T::Keyword, T::PhpKeyword, T::TwigKeyword] {
+            let style = scheme.unlayered_style(tag);
+            assert_eq!(style.fg, Some(Rgb::hex(0xff0088)), "{tag:?}");
+            assert!(style.bold, "{tag:?}");
+        }
+        for tag in [T::String, T::PhpString, T::TwigString] {
+            assert_eq!(
+                scheme.unlayered_style(tag).fg,
+                Some(Rgb::hex(0x00aa44)),
+                "{tag:?}"
+            );
+        }
+        // No generic attribute: copied onto PHP_CONSTANT.
+        assert_eq!(
+            scheme.unlayered_style(T::PhpConstant).fg,
+            Some(Rgb::hex(0x112233))
+        );
+        // The PHP scripting background layer still applies.
+        assert_eq!(
+            scheme.style(T::PhpKeyword).bg,
+            darcula.style(T::PhpKeyword).bg
+        );
+        // Keys based on other defaults keep the parent's styles.
+        for tag in [T::PhpVar, T::PhpNumber, T::PhpComment, T::PhpFunction] {
+            assert_eq!(scheme.style(tag), darcula.style(tag), "{tag:?}");
+        }
+        let report = import_report(&path).unwrap();
+        assert_eq!(
+            report.default_keys,
+            ["DEFAULT_KEYWORD", "DEFAULT_STRING", "DEFAULT_CONSTANT"]
+        );
+        assert!(report.ignored_keys.is_empty());
+        assert!(report.php_round_trip);
+
+        // Export and import again (ICLS and JAR): every PHP style survives.
+        for name in ["Defaults-out.icls", "Defaults-out.jar"] {
+            let out = directory.path().join(name);
+            save(&out, &scheme).unwrap();
+            let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).to_string();
+            if name.ends_with(".icls") {
+                assert!(text.contains(r#"<option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0088"/>"#), "{text}");
+            }
+            let again = load(&out).unwrap();
+            for (key, tag, _) in rustphp_highlight::PHP_ATTRIBUTE_KEYS {
+                assert_eq!(again.style(*tag), scheme.style(*tag), "{key}");
+            }
+            for (key, tag, _) in rustphp_highlight::DEFAULT_ATTRIBUTE_KEYS {
+                if let Some(tag) = tag {
+                    assert_eq!(again.style(*tag), scheme.style(*tag), "{key}");
+                }
+            }
+        }
+
+        // A language key set by the scheme wins over its default, and an
+        // explicit `baseAttributes` on a default without a generic attribute
+        // takes that default's style.
+        std::fs::write(
+            &path,
+            r#"<scheme name="Defaults" version="142" parent_scheme="Darcula"><attributes><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0088"/></value></option><option name="PHP_KEYWORD"><value><option name="FOREGROUND" value="445566"/></value></option><option name="DEFAULT_LABEL"><value><option name="FOREGROUND" value="778899"/></value></option><option name="GOTO_LABEL" baseAttributes="DEFAULT_LABEL"/><option name="PHP_THIS_VAR" baseAttributes="DEFAULT_KEYWORD"/></attributes></scheme>"#,
+        )
+        .unwrap();
+        let scheme = load(&path).unwrap();
+        assert_eq!(
+            scheme.unlayered_style(T::PhpKeyword).fg,
+            Some(Rgb::hex(0x445566))
+        );
+        assert_eq!(
+            scheme.unlayered_style(T::TwigKeyword).fg,
+            Some(Rgb::hex(0xff0088))
+        );
+        assert_eq!(
+            scheme.unlayered_style(T::PhpThis).fg,
+            Some(Rgb::hex(0xff0088))
+        );
+        assert_eq!(
+            scheme.unlayered_style(T::PhpGotoLabel).fg,
+            Some(Rgb::hex(0x778899))
+        );
+    }
+
     #[test]
     fn php_keys_import_and_export_through_icls() {
         let source = r#"<scheme name="PhpCustom" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/><option name="FONT_TYPE" value="1"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/><option name="PHP_PARAMETER" baseAttributes="PHP_VAR"/></attributes></scheme>"#;
