@@ -118,9 +118,9 @@ impl PhpCompletion {
             (&item.label, item.kind, &item.insert).hash(&mut hasher);
             hasher.finish()
         }
-        // Items added directly to `items` are hashed before the check.
-        if self.seen.0.len() < self.items.len() {
-            self.seen.0.extend(self.items.iter().map(key));
+        // Items added to or removed from `items` directly: rehash them.
+        if self.seen.0.len() != self.items.len() {
+            self.seen.0 = self.items.iter().map(key).collect();
         }
         if !self.seen.0.insert(key(&item))
             && self
