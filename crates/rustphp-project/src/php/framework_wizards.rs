@@ -611,6 +611,10 @@ pub fn run_setup(
                     .args(args)
                     .current_dir(&cwd)
                     .env("COMPOSER_NO_INTERACTION", "1")
+                    // The wizard asked for Flex recipes and framework plugins:
+                    // Composer disables plugins for root in non-interactive runs
+                    // (a no-op for other users).
+                    .env("COMPOSER_ALLOW_SUPERUSER", "1")
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
