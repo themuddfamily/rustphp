@@ -1400,6 +1400,7 @@ mod tests {
             server_name: Some("staging".into()),
             host: None,
             port: None,
+            http_host: None,
         };
         let Route::Server(index) = route(
             "file:///var/www/app/htdocs/index.php",
@@ -1427,6 +1428,7 @@ mod tests {
             server_name: None,
             host: Some("staging.example.com".into()),
             port: Some(443),
+            http_host: None,
         };
         assert_eq!(
             route(
@@ -1928,7 +1930,8 @@ mod tests {
             eprintln!("SKIP Docker Xdebug: image {image} is not available");
             return;
         }
-        let dir = crate::run_context::tests::ScratchDir::new("php-docker-debug");
+        // A snap Docker cannot bind-mount /tmp: a mountable scratch project.
+        let dir = super::acceptance_tests::Scratch::new("php-docker-debug");
         let script = dir.0.join("calc.php");
         std::fs::write(
             &script,
@@ -2016,6 +2019,10 @@ mod tests {
 #[cfg(test)]
 #[path = "php_debug_mapping_tests.rs"]
 mod mapping_tests;
+
+#[cfg(test)]
+#[path = "php_debug_acceptance_tests.rs"]
+mod acceptance_tests;
 
 #[path = "php_debug_launch.rs"]
 mod debug_launch;

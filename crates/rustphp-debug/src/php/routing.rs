@@ -39,6 +39,18 @@ pub fn route(
     }) {
         return Route::Server(i);
     }
+    // The published address the browser used (container port mappings).
+    if info.server_name.is_none() {
+        if let Some((host, port)) = &info.http_host {
+            let default_port = if port.is_none() { Some(80) } else { *port };
+            if let Some(i) = servers
+                .iter()
+                .position(|server| server.matches(None, Some(host), default_port))
+            {
+                return Route::Server(i);
+            }
+        }
+    }
     let local = uri_to_path(fileuri).is_some_and(|path| Path::new(&path).is_file());
     if local && info.server_name.is_none() {
         return Route::Local;
@@ -133,6 +145,33 @@ mod tests {
                 &settings
             ),
             Route::Server(0)
+        );
+        // A container's `php -S 0.0.0.0:8080` published on localhost:8080
+        // reports its bind; the Host header names the configured server.
+        let published = RequestInfo {
+            host: Some("0.0.0.0".into()),
+            port: Some(80),
+            http_host: super::super::parse_http_host("LOCALHOST:8080"),
+            ..Default::default()
+        };
+        assert_eq!(
+            route(
+                "file:///var/www/x.php",
+                None,
+                &published,
+                &keys,
+                &servers,
+                &settings
+            ),
+            Route::Server(0)
+        );
+        assert_eq!(
+            super::super::parse_http_host("[::1]:9000"),
+            Some(("::1".into(), Some(9000)))
+        );
+        assert_eq!(
+            super::super::parse_http_host("example.test"),
+            Some(("example.test".into(), None))
         );
         let script = std::env::temp_dir().join("rustphp-route-test.php");
         std::fs::write(&script, "<?php").unwrap();
