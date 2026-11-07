@@ -498,6 +498,9 @@ impl<'a> Layout<'a> {
                 None => self.column_after(self.end_column(i - 1), &gap),
             };
             self.gaps[i] = gap;
+            if self.items[i].kind == T::StartHeredoc && !self.items[i].in_string {
+                self.reindent_heredoc(i);
+            }
             let item = &self.items[i];
             if item.in_string {
                 continue;
@@ -516,7 +519,127 @@ impl<'a> Layout<'a> {
         self.phpdoc_separators();
     }
 
+    /// INDENT_HEREDOC_BODY (PER-CS s10): a flexible heredoc/nowdoc (PHP 7.3+,
+    /// closing marker already indented) gets its body and closing marker one
+    /// indent level deeper than the line holding `<<<`. The closing marker's
+    /// indentation is not part of the string value, so replacing that prefix
+    /// on every body line keeps the value; anything irregular stays verbatim.
+    fn reindent_heredoc(&mut self, start: usize) {
+        if !self.style.flag("INDENT_HEREDOC_BODY") || self.conservative || self.disabled[start] {
+            return;
+        }
+        let Some(node) = self.items[start]
+            .token
+            .parent()
+            .filter(|node| node_kind(node) == Some(N::Heredoc))
+        else {
+            return;
+        };
+        if self
+            .range
+            .is_some_and(|range| !range.contains_range(node.text_range()))
+            || node
+                .descendants()
+                .skip(1)
+                .any(|inner| node_kind(&inner) == Some(N::Heredoc))
+        {
+            return;
+        }
+        let old = heredoc_closing_indent(&node);
+        let Some(end) = node.last_token().filter(|t| t.kind().token() == Some(T::EndHeredoc))
+        else {
+            return;
+        };
+        let old_prefix = &end.text()[..old];
+        let tabs = old_prefix.starts_with('\t');
+        if old == 0 || old_prefix.chars().any(|c| c != if tabs { '\t' } else { ' ' }) {
+            return;
+        }
+        let columns = self.line_indent[start] + self.indent_unit;
+        let new_prefix = self.php_indentation(start, columns);
+        // CRLF bodies stay verbatim: replacements are re-terminated later.
+        if new_prefix == old_prefix
+            || (new_prefix.contains('\t') && new_prefix.contains(' '))
+            || node.text().contains_char('\r')
+        {
+            return;
+        }
+        let mut updates = Vec::new();
+        let mut previous_ends_line = true;
+        for element in node.children_with_tokens().skip(1) {
+            let (text, token) = match &element {
+                NodeOrToken::Token(token) => (token.text().to_string(), Some(token.clone())),
+                NodeOrToken::Node(inner) => (inner.text().to_string(), None),
+            };
+            let kind = token.as_ref().and_then(|t| t.kind().token());
+            let rewritable = matches!(kind, Some(T::EncapsedAndWhitespace | T::EndHeredoc));
+            if !rewritable {
+                // Interpolations neither start a line nor span lines.
+                if previous_ends_line || text.contains('\n') {
+                    return;
+                }
+                previous_ends_line = false;
+                continue;
+            }
+            let token = token.expect("token");
+            let Some(&item) = self.index.get(&token.text_range().start()) else {
+                return;
+            };
+            if self.disabled[item] {
+                return;
+            }
+            let Some(rewritten) = replace_line_prefixes(&text, old_prefix, &new_prefix, previous_ends_line)
+            else {
+                return;
+            };
+            previous_ends_line = text.ends_with('\n');
+            updates.push((item, rewritten));
+        }
+        for (item, rewritten) in updates {
+            if rewritten != self.items[item].token.text() {
+                self.replace[item] = Some(rewritten);
+            }
+        }
+    }
+
     // ----- conversions ------------------------------------------------------
+
+    /// `new Foo` → `new Foo()` (PSR-12/PER s4). Only a plain class name or
+    /// variable gets parentheses; anonymous classes and dynamic references
+    /// (`new $a->b`, `new (expr)`) stay as written.
+    fn new_with_parentheses(&mut self) {
+        for i in 0..self.items.len() {
+            if self.items[i].kind != T::New || self.items[i].in_string || self.disabled[i] {
+                continue;
+            }
+            let Some(new) = self.items[i]
+                .token
+                .parent()
+                .filter(|node| node_kind(node) == Some(N::NewExpr))
+            else {
+                continue;
+            };
+            let mut children = new.children();
+            let (Some(class), None) = (children.next(), children.next()) else {
+                continue;
+            };
+            if !matches!(node_kind(&class), Some(N::Name | N::Variable)) {
+                continue;
+            }
+            let Some(last) = last_sig(&class)
+                .and_then(|token| self.index.get(&token.text_range().start()).copied())
+            else {
+                continue;
+            };
+            if self.disabled[last] || self.items[last].token.text().contains('\n') {
+                continue;
+            }
+            let text = self.replace[last]
+                .clone()
+                .unwrap_or_else(|| self.items[last].token.text().to_string());
+            self.replace[last] = Some(format!("{text}()"));
+        }
+    }
 
     fn conversions(&mut self) {
         let lower_bool = self.style.flag("LOWER_CASE_BOOLEAN_CONST");
@@ -585,6 +708,9 @@ impl<'a> Layout<'a> {
                     }
                 }
             }
+        }
+        if self.style.flag("NEW_WITH_PARENTHESES") {
+            self.new_with_parentheses();
         }
         if self.conservative {
             return;
@@ -871,6 +997,49 @@ impl<'a> Layout<'a> {
 
     fn realign_comment(&mut self, i: usize, indent: usize) {
         let text = self.items[i].token.text();
+        // A block comment whose body lines are not `*`-prefixed (Laravel's
+        // `/*` … `|` … `*/` config banners) is shifted as a whole: its lines,
+        // including the closing `*/`, keep their columns relative to `/*`.
+        let starred = text.split('\n').skip(1).all(|line| {
+            let line = line.trim();
+            line.is_empty() || line.starts_with('*')
+        });
+        if !starred {
+            let offset = usize::from(self.items[i].token.text_range().start());
+            let line_start = self.text[..offset].rfind('\n').map_or(0, |at| at + 1);
+            let prefix = &self.text[line_start..offset];
+            if !prefix.chars().all(|c| matches!(c, ' ' | '\t')) {
+                return;
+            }
+            let width = |ws: &str| {
+                ws.chars().fold(0, |column, c| {
+                    if c == '\t' {
+                        column + self.tab_size - column % self.tab_size
+                    } else {
+                        column + 1
+                    }
+                })
+            };
+            let old = width(prefix);
+            let mut lines = text.split('\n');
+            let mut out = lines.next().unwrap_or("").trim_end().to_string();
+            for line in lines {
+                out.push('\n');
+                let line = line.trim_end();
+                let trimmed = line.trim_start();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let columns = (width(&line[..line.len() - trimmed.len()]) + indent)
+                    .saturating_sub(old);
+                out.push_str(&self.php_indentation(i, columns));
+                out.push_str(trimmed);
+            }
+            if out != text {
+                self.replace[i] = Some(out);
+            }
+            return;
+        }
         let mut lines = text.split('\n');
         let first = lines.next().unwrap_or("").trim_end();
         let mut out = first.to_string();
@@ -978,7 +1147,7 @@ impl<'a> Layout<'a> {
         let owner = token.parent()?.parent();
         let owner_kind = owner.as_ref().and_then(node_kind);
         Some(match (container, owner_kind) {
-            (N::MemberList, Some(N::AnonymousClass)) => "LAMBDA_BRACE_STYLE",
+            (N::MemberList, Some(N::AnonymousClass)) => "ANONYMOUS_CLASS_BRACE_STYLE",
             (N::MemberList, _) => "CLASS_BRACE_STYLE",
             (N::Block, Some(N::FunctionDecl | N::MethodDecl)) => "METHOD_BRACE_STYLE",
             (N::Block, Some(N::Closure)) => "LAMBDA_BRACE_STYLE",
@@ -1905,7 +2074,9 @@ impl<'a> Layout<'a> {
             if block_container(tb).is_some() {
                 let key = match self.brace_style_key(b) {
                     Some("CLASS_BRACE_STYLE") => "SPACE_BEFORE_CLASS_LBRACE",
-                    Some("METHOD_BRACE_STYLE") | Some("LAMBDA_BRACE_STYLE") => {
+                    Some("METHOD_BRACE_STYLE")
+                    | Some("LAMBDA_BRACE_STYLE")
+                    | Some("ANONYMOUS_CLASS_BRACE_STYLE") => {
                         "SPACE_BEFORE_METHOD_LBRACE"
                     }
                     _ => match ka {
@@ -2065,3 +2236,48 @@ fn import_kind(node: &PhpSyntaxNode) -> Option<T> {
 
 /// Keyed items of each array: first token index -> (first, `=>` index).
 type KeyedArrays = HashMap<TextRange, (PhpSyntaxNode, HashMap<usize, (usize, usize)>)>;
+
+/// The indentation (characters) of a heredoc's closing marker; 0 when the
+/// marker is at the start of its line (pre-7.3 heredoc).
+pub(crate) fn heredoc_closing_indent(node: &PhpSyntaxNode) -> usize {
+    node.last_token()
+        .filter(|t| t.kind().token() == Some(T::EndHeredoc))
+        .map_or(0, |end| {
+            let text = end.text();
+            text.len() - text.trim_start_matches([' ', '\t']).len()
+        })
+}
+
+/// Removes up to `strip` leading blanks from every line of a heredoc token.
+pub(crate) fn strip_heredoc_indent(text: &str, strip: usize, at_line_start: bool) -> String {
+    if strip == 0 {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (number, line) in text.split_inclusive('\n').enumerate() {
+        if number > 0 || at_line_start {
+            let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+            out.push_str(&line[blanks.min(strip)..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Replaces `old` with `new` at the start of each line of a heredoc token;
+/// `None` when a non-empty line does not start with `old`.
+fn replace_line_prefixes(text: &str, old: &str, new: &str, at_line_start: bool) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 16);
+    for (number, line) in text.split_inclusive('\n').enumerate() {
+        if number == 0 && !at_line_start {
+            out.push_str(line);
+        } else if line == "\n" {
+            out.push_str(line);
+        } else {
+            out.push_str(new);
+            out.push_str(line.strip_prefix(old)?);
+        }
+    }
+    Some(out)
+}

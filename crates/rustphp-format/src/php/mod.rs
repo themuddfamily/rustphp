@@ -476,9 +476,38 @@ fn fingerprint_with_style(
     normalize_doc: bool,
 ) -> Vec<String> {
     let mut out = Vec::new();
+    // `new Foo` and `new Foo()` are the same expression (NEW_WITH_PARENTHESES).
+    let mut skipped: Option<PhpSyntaxNode> = None;
+    let mut heredoc_indent: Vec<(TextRange, usize)> = Vec::new();
     for event in root.preorder_with_tokens() {
+        if let Some(node) = &skipped {
+            if let rustphp_syntax::rowan::WalkEvent::Leave(NodeOrToken::Node(left)) = &event {
+                if left == node {
+                    skipped = None;
+                }
+            }
+            continue;
+        }
         match event {
             rustphp_syntax::rowan::WalkEvent::Enter(NodeOrToken::Node(node)) => {
+                if node.kind().node() == Some(N::ArgList)
+                    && node
+                        .parent()
+                        .is_some_and(|parent| parent.kind().node() == Some(N::NewExpr))
+                    && node.children().next().is_none()
+                    && node
+                        .children_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .filter(|t| !t.kind().is_trivia() && t.kind() != T::Whitespace)
+                        .count()
+                        == 2
+                {
+                    skipped = Some(node);
+                    continue;
+                }
+                if node.kind().node() == Some(N::Heredoc) {
+                    heredoc_indent.push((node.text_range(), layout::heredoc_closing_indent(&node)));
+                }
                 out.push(format!("({}", node.kind().node().map_or("?", N::name)));
             }
             rustphp_syntax::rowan::WalkEvent::Leave(NodeOrToken::Node(_)) => out.push(")".into()),
@@ -497,6 +526,23 @@ fn fingerprint_with_style(
                         .unwrap_or_else(|_| text.to_string()),
                     ),
                     T::OpenTag => out.push(text.trim_end().to_ascii_lowercase()),
+                    // A flexible heredoc's value does not include the closing
+                    // marker's indentation: compare bodies without it.
+                    T::EncapsedAndWhitespace | T::EndHeredoc
+                        if heredoc_indent
+                            .iter()
+                            .any(|(range, _)| range.contains_range(token.text_range())) =>
+                    {
+                        let strip = heredoc_indent
+                            .iter()
+                            .rev()
+                            .find(|(range, _)| range.contains_range(token.text_range()))
+                            .map_or(0, |(_, strip)| *strip);
+                        let at_line_start = token
+                            .prev_token()
+                            .is_some_and(|previous| previous.text().ends_with('\n'));
+                        out.push(layout::strip_heredoc_indent(text, strip, at_line_start));
+                    }
                     T::DocComment if normalize_doc => out.push(doc_identity(text)),
                     T::Comment | T::DocComment => out.push(
                         text.lines()

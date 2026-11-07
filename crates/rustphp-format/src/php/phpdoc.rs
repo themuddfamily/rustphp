@@ -155,15 +155,7 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
         && (!wrap || lines[0].chars().count() + column + 7 <= style.number("RIGHT_MARGIN"))
     {
         let tag = parse_tag(&lines[0])?;
-        let tag_space = style
-            .number("PHPDOC_PARAM_SPACES_BETWEEN_TAG_AND_TYPE")
-            .clamp(1, 16);
-        let type_space = style
-            .number("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME")
-            .clamp(1, 16);
-        let desc_space = style
-            .number("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION")
-            .clamp(1, 16);
+        let (tag_space, type_space, desc_space) = spaces(style, &tag);
         let mut content = header(&tag, tag_space, type_space, 0);
         if let Some(description) = tag
             .descriptions
@@ -218,15 +210,6 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
         .clamp(20, 1000)
         .saturating_sub(column + 3)
         .max(8);
-    let tag_space = style
-        .number("PHPDOC_PARAM_SPACES_BETWEEN_TAG_AND_TYPE")
-        .clamp(1, 16);
-    let type_space = style
-        .number("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME")
-        .clamp(1, 16);
-    let desc_space = style
-        .number("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION")
-        .clamp(1, 16);
     // Align across tag separators as well: adding required blank lines must
     // not change the columns selected on a subsequent formatting pass.
     let all_tags: Vec<_> = blocks
@@ -241,6 +224,7 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
             .iter()
             .filter(|tag| !tag.name.is_empty())
             .map(|tag| {
+                let (tag_space, type_space, _) = spaces(style, tag);
                 tag.tag.chars().count()
                     + tag_space
                     + tag.ty.chars().count()
@@ -255,6 +239,7 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
         all_tags
             .iter()
             .map(|tag| {
+                let (tag_space, type_space, desc_space) = spaces(style, tag);
                 header(tag, tag_space, type_space, name_column)
                     .chars()
                     .count()
@@ -283,7 +268,10 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
                 .collect();
             let headers: Vec<_> = tags
                 .iter()
-                .map(|tag| header(tag, tag_space, type_space, name_column))
+                .map(|tag| {
+                    let (tag_space, type_space, _) = spaces(style, tag);
+                    header(tag, tag_space, type_space, name_column)
+                })
                 .collect();
             for (offset, (tag, header)) in tags.iter().zip(headers).enumerate() {
                 let parameter = tag.tag.ends_with("param");
@@ -302,6 +290,7 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
                     blank(&mut output);
                 }
                 seen_tag = true;
+                let (_, _, desc_space) = spaces(style, tag);
                 let desc_column = description_column
                     .max(header.chars().count() + desc_space)
                     .min(256);
@@ -433,6 +422,22 @@ fn literal_prose(line: &str) -> bool {
                     !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
                 })
         })
+}
+
+/// The "Spaces" options of the PHPDoc tab apply to `@param` tags (as in
+/// rustphp, whose group is the parameter-tag layout; Laravel writes
+/// `@param  string  $key` but `@var string` and `@return void`). Other tags
+/// use single spaces.
+fn spaces(style: &PhpStyle, tag: &Tag) -> (usize, usize, usize) {
+    if !tag.tag.ends_with("param") {
+        return (1, 1, 1);
+    }
+    let get = |key| style.number(key).clamp(1, 16);
+    (
+        get("PHPDOC_PARAM_SPACES_BETWEEN_TAG_AND_TYPE"),
+        get("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME"),
+        get("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION"),
+    )
 }
 
 fn header(tag: &Tag, tag_space: usize, type_space: usize, name_column: usize) -> String {
