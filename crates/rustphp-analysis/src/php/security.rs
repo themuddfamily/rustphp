@@ -405,8 +405,11 @@ impl Cx<'_> {
             "_description",
         ];
         // `':secret:'` (an emoji map key) is not a variable-like name.
+        // `'setPassword' => 'bool'` (a method-name key) names an accessor.
+        const ACCESSOR: &[&str] = &["set_", "get_", "has_", "is_"];
         if !is_secret_name(&snake)
             || DESCRIPTIVE.iter().any(|d| snake.ends_with(d))
+            || ACCESSOR.iter().any(|a| snake.starts_with(a))
             || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
             return;
