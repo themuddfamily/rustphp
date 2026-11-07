@@ -179,3 +179,13 @@ fn a_converted_array_on_its_own_line_indents_its_items() {
         "<?php\n\nwp_link_pages(\n    [\n        'before' => 1,\n        'after' => 2,\n    ],\n);\n"
     );
 }
+
+#[test]
+fn an_attribute_with_wrapped_arguments_keeps_its_closing_bracket_after_the_paren() {
+    for name in ["PSR-12", "PER Coding Style 2.0", "Drupal"] {
+        let style = preset(name);
+        let source = "<?php\n\n#[Constraint(\n  id: 'X',\n  label: 1,\n)]\nclass A\n{\n    public $a;\n}\n";
+        let out = fmt_with(source, &style);
+        assert!(out.contains(")]\nclass A"), "{name}: {out}");
+    }
+}
