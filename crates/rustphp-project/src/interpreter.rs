@@ -996,16 +996,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn untrusted_recorded_external_provider_is_never_executed() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let provider = dir.path().join("python");
         let marker = dir.path().join("executed");
-        std::fs::write(
+        crate::test_executable::write(
             &provider,
             format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         discover_interpreters_with_preferred(Some(dir.path()), false, Some(&provider));
         assert!(!marker.exists());
     }
@@ -1371,12 +1369,10 @@ pub fn discovery_receiver(
 #[cfg(all(test, unix))]
 mod probe_timeout_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn executable(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_executable::write(path, text, 0o755);
     }
 
     /// Regression: a Windows Store alias run from WSL hung for hours holding an

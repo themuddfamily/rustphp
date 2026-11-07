@@ -617,15 +617,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failed_manager_step_reports_the_tools_own_diagnostic() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let tool = root.path().join("conda");
-        std::fs::write(
+        crate::test_executable::write(
             &tool,
             "#!/bin/sh\necho 'Collecting package metadata'\necho 'PackagesNotFoundError: python=9.9' >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let mut r = request(root.path(), Manager::Conda);
         r.executable = tool;
         r.python_version = "9.9".into();
