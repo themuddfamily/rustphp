@@ -51,6 +51,14 @@ fn receiver_matches(p: &TwigProject<'_>, ty: &PhpType, base: &str) -> bool {
     }
 }
 fn args_named(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<ast::Expr>> {
+    let mut values = arg_slots(list, names)?;
+    while values.last().is_some_and(Option::is_none) {
+        values.pop();
+    }
+    values.into_iter().collect()
+}
+/// Positional/named arguments by parameter slot; skipped named parameters stay `None`.
+fn arg_slots(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<Option<ast::Expr>>> {
     let mut values: Vec<Option<ast::Expr>> = vec![None; names.len()];
     let mut next = 0;
     for arg in list?.args() {
@@ -69,10 +77,7 @@ fn args_named(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<ast::Exp
         }
         values[slot] = Some(arg.value()?);
     }
-    while values.last().is_some_and(Option::is_none) {
-        values.pop();
-    }
-    values.into_iter().collect()
+    Some(values)
 }
 
 fn context_array(
@@ -702,7 +707,7 @@ fn attribute_extensions(
                     "twig\\attribute\\astwigfunction" => false,
                     _ => continue,
                 };
-                let Some(arguments) = args_named(
+                let Some(arguments) = arg_slots(
                     attribute.args(),
                     &[
                         "name",
@@ -722,13 +727,18 @@ fn attribute_extensions(
                 };
                 let Some(name) = arguments
                     .first()
+                    .and_then(Option::as_ref)
                     .and_then(|e| literal(&e.syntax().text().to_string()))
                     .filter(|n| !n.is_empty() && !n.contains('*'))
                 else {
                     continue;
                 };
                 let flag = |index: usize| -> Option<bool> {
-                    match arguments.get(index).map(|e| e.syntax().text().to_string()) {
+                    match arguments
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .map(|e| e.syntax().text().to_string())
+                    {
                         None => Some(false),
                         Some(value) => match value.trim() {
                             "true" => Some(true),
