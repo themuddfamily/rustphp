@@ -48,7 +48,7 @@ impl IdeApp {
                         text
                     };
                     let req = self.ai_chat_request(&text);
-                    self.ai_panel.prompt_preview = Some(crate::ai_panel::render_request(&req));
+                    self.ai_panel.prompt_preview = Some(req);
                 }
                 crate::ai_panel::AiPanelEvent::InsertAtCaret(code) => {
                     if self.non_text_source_hidden() {

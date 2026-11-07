@@ -26,7 +26,7 @@ pub struct AiPanel {
     redirect_buf: String,
     /// The exact request the next Send would make (system prompt, history
     /// and editor/project context), shown on demand; nothing is sent.
-    pub prompt_preview: Option<String>,
+    pub prompt_preview: Option<ChatRequest>,
 }
 
 impl Default for AiPanel {
@@ -219,7 +219,41 @@ impl AiPanel {
         }
         let input_h = 96.0;
         let avail = ui.available_height() - input_h - 40.0;
-        egui::ScrollArea::vertical().id_salt("ai_chat").max_height(avail.max(80.0)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+        if let Some(preview) = &self.prompt_preview {
+            let mut close = false;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Prompt preview (not sent)").strong());
+                if ui.small_button("Close preview").clicked() {
+                    close = true;
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("ai_prompt_preview")
+                .max_height((avail - 24.0).max(80.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // The message that would be sent (with the editor and PHP
+                    // project context) first, then the history and system prompt.
+                    for message in preview.messages.iter().rev() {
+                        let role = match message.role {
+                            Role::User => "User message",
+                            Role::Assistant => "Assistant (history)",
+                        };
+                        ui.label(egui::RichText::new(role).color(theme.text_dim).small());
+                        ui.label(egui::RichText::new(message.content.trim_end()).monospace());
+                        ui.add_space(6.0);
+                    }
+                    egui::CollapsingHeader::new("System prompt")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(preview.system.trim_end()).monospace());
+                        });
+                });
+            if close {
+                self.prompt_preview = None;
+            }
+        } else {
+            egui::ScrollArea::vertical().id_salt("ai_chat").max_height(avail.max(80.0)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
             if self.turns.is_empty() {
                 ui.label(egui::RichText::new("Ask about your code. The current file or selection is attached when \"Use editor context\" is on. Editor › AI Actions offers Explain, Refactor, Write Tests, Docstring and Fix Error.").color(theme.text_dim));
             }
@@ -260,24 +294,6 @@ impl AiPanel {
                 ui.add_space(6.0);
             }
         });
-        let mut close_preview = false;
-        if let Some(preview) = &self.prompt_preview {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Prompt preview (not sent)").strong());
-                if ui.small_button("Close preview").clicked() {
-                    close_preview = true;
-                }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("ai_prompt_preview")
-                .max_height(220.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new(preview).monospace().small());
-                });
-        }
-        if close_preview {
-            self.prompt_preview = None;
         }
         if let Some(s) = &self.status {
             let is_err = !s.contains("tokens") && s != "Stopped";
