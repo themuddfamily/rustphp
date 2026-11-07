@@ -338,9 +338,16 @@ fn configuration_detection_rector_and_deptrac_annotations() {
         true,
     )
     .unwrap();
-    assert_eq!(deptrac.len(), 1, "{deptrac:?}");
-    assert_eq!((deptrac[0].path.clone(), deptrac[0].line), (order, 9));
-    assert_eq!(deptrac[0].severity, FindingSeverity::Error);
+    // `totals(Database $db)` (line 9) and `first(Database $db)` (line 18).
+    assert_eq!(
+        deptrac
+            .iter()
+            .map(|f| (f.path.clone(), f.line))
+            .collect::<Vec<_>>(),
+        vec![(order.clone(), 9), (order, 18)],
+        "{deptrac:?}"
+    );
+    assert!(deptrac.iter().all(|f| f.severity == FindingSeverity::Error));
     assert!(deptrac[0]
         .message
         .contains("must not depend on App\\Infrastructure\\Database"));
