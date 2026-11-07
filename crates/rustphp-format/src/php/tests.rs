@@ -145,7 +145,7 @@ fn array_alignment_handles_partial_and_mixed_lists() {
 #[test]
 fn array_alignment_respects_comments_protected_spans_ranges_and_html() {
     let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
-    let commented = "<?php\n$values = [\n'a' => 1,\n// explanation\n'longer' => 2,\n];\n";
+    let commented = "<?php\n$values = [\n'a' => 1,\n  // explanation\n'longer' => 2,\n];\n";
     let out = format_php(commented, &style).unwrap();
     // Comment lines between items do not break the aligned run.
     assert!(out.contains("'a'      => 1,"), "{out}");
