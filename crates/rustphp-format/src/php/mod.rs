@@ -118,6 +118,26 @@ pub fn php_on_type_edits(text: &str, style: &PhpStyle, offset: TextSize) -> Opti
     let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
     let range = TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
     let edits = php_format_edits(text, style, Some(range)).ok()?;
+    // Typing never changes the lines before the edited construct: an edit of
+    // the gap reaching back past the first line keeps only its indentation.
+    let edits: Vec<PhpEdit> = edits
+        .into_iter()
+        .filter_map(|edit| {
+            let edit_start = usize::from(edit.range.start());
+            if edit_start >= start {
+                return Some(edit);
+            }
+            let end = usize::from(edit.range.end());
+            if end < start || text[start..end].contains('\n') {
+                return None;
+            }
+            let indent = edit.text.rsplit('\n').next().unwrap_or_default();
+            (edit.text.contains('\n') && text[start..end] != *indent).then(|| PhpEdit {
+                range: TextRange::new(TextSize::from(start as u32), edit.range.end()),
+                text: indent.to_owned(),
+            })
+        })
+        .collect();
     (!edits.is_empty()).then_some(edits)
 }
 
