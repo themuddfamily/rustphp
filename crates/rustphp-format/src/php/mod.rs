@@ -83,10 +83,63 @@ pub fn format_php_range(
 /// the file does not parse.
 pub fn php_on_type_edits(text: &str, style: &PhpStyle, offset: TextSize) -> Option<Vec<PhpEdit>> {
     let offset = usize::from(offset).min(text.len());
-    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    // A just-typed `}` formats the whole construct it closes (rustphp's
+    // on-type behaviour): from the line of the statement or declaration
+    // owning the brace, not just the closing line.
+    let owner_start = (offset > 0 && text.as_bytes()[offset - 1] == b'}')
+        .then(|| {
+            let root = rustphp_syntax::php::parse(text).syntax_node();
+            let token = root
+                .token_at_offset(TextSize::from(offset as u32 - 1))
+                .right_biased()?;
+            (token.kind().token() == Some(rustphp_syntax::php::PhpTokenKind::RBrace))
+                .then(|| {
+                    token.parent_ancestors().find(|node| {
+                        <rustphp_syntax::php::ast::Stmt as rustphp_syntax::php::ast::PhpAstNode>::can_cast(
+                                node.kind(),
+                            )
+                            || matches!(
+                                node.kind().node(),
+                                Some(
+                                    rustphp_syntax::php::PhpNodeKind::MethodDecl
+                                        | rustphp_syntax::php::PhpNodeKind::PropertyDecl
+                                        | rustphp_syntax::php::PhpNodeKind::Closure
+                                        | rustphp_syntax::php::PhpNodeKind::MatchExpr
+                                )
+                            )
+                    })
+                })
+                .flatten()
+                .map(|node| usize::from(node.text_range().start()))
+        })
+        .flatten();
+    let line_start = owner_start.unwrap_or(offset);
+    let start = text[..line_start].rfind('\n').map_or(0, |i| i + 1);
     let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
     let range = TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32));
     let edits = php_format_edits(text, style, Some(range)).ok()?;
+    // Typing never changes the lines before the edited construct: an edit of
+    // the gap before its first token keeps only that line's indentation.
+    let first = start + text[start..].len() - text[start..].trim_start_matches([' ', '\t']).len();
+    let edits: Vec<PhpEdit> = edits
+        .into_iter()
+        .filter_map(|edit| {
+            let edit_start = usize::from(edit.range.start());
+            let end = usize::from(edit.range.end());
+            if edit_start > first || end > first {
+                return Some(edit);
+            }
+            if end < start || text[start.max(edit_start)..end].contains('\n') {
+                return None;
+            }
+            let indent = edit.text.rsplit('\n').next().unwrap_or_default();
+            let from = start.max(edit_start);
+            (text[from..end] != *indent).then(|| PhpEdit {
+                range: TextRange::new(TextSize::from(from as u32), edit.range.end()),
+                text: indent.to_owned(),
+            })
+        })
+        .collect();
     (!edits.is_empty()).then_some(edits)
 }
 

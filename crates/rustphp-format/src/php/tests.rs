@@ -117,12 +117,45 @@ fn associative_array_keys_align_when_enabled() {
 }
 
 #[test]
+fn array_alignment_handles_partial_and_mixed_lists() {
+    let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
+    // Unkeyed items split the list into independently aligned runs.
+    let mixed =
+        "<?php\n$values = [\n'a' => 1,\n'longer' => 2,\n$plain,\n'x' => 3,\n'yyyy' => 4,\n];\n";
+    let out = format_php(mixed, &style).unwrap();
+    assert!(
+        out.contains("    'a'      => 1,\n    'longer' => 2,\n    $plain,\n    'x'    => 3,\n    'yyyy' => 4,"),
+        "{out}"
+    );
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+    // Items sharing a line, or whose key spans lines, are left alone while
+    // the remaining consecutive items still align.
+    let partial = "<?php\n$values = ['first' => 0,\n'a' => 1,\n'longer' => 2,\n'k'\n=> 3,\n'b' => 4, 'c' => 5,\n];\n";
+    let out = format_php(partial, &style).unwrap();
+    assert!(out.contains("'a'      => 1,\n    'longer' => 2,"), "{out}");
+    assert!(!out.contains("'first'  =>"), "{out}");
+    assert!(!out.contains("'b'      =>"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+    // A single keyed item between unkeyed ones has nothing to align with.
+    let lone = "<?php\n$values = [\n$x,\n'only' => 1,\n$y,\n];\n";
+    let out = format_php(lone, &style).unwrap();
+    assert!(out.contains("    'only' => 1,"), "{out}");
+}
+
+#[test]
 fn array_alignment_respects_comments_protected_spans_ranges_and_html() {
     let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
-    let commented = "<?php\n$values = [\n'a' => 1,\n// explanation\n'longer' => 2,\n];\n";
+    let commented = "<?php\n$values = [\n'a' => 1,\n  // explanation\n'longer' => 2,\n];\n";
     let out = format_php(commented, &style).unwrap();
-    assert!(out.contains("'a' => 1,"), "{out}");
-    assert!(out.contains("// explanation"), "{out}");
+    // Comment lines between items do not break the aligned run.
+    assert!(out.contains("'a'      => 1,"), "{out}");
+    assert!(out.contains("    // explanation\n"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+    let inside = "<?php\n$values = [\n'a' /* key */ => 1,\n'longer' => 2,\n'bb' => 3,\n];\n";
+    let out = format_php(inside, &style).unwrap();
+    assert!(out.contains("'a' /* key */ => 1,"), "{out}");
+    assert!(out.contains("'longer' => 2,\n    'bb'     => 3,"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
 
     let guarded = "<?php\n$values = [\n// @formatter:off\n'a'    => 1,\n// @formatter:on\n'longer' => 2,\n];\n";
     let out = format_php(guarded, &style).unwrap();
@@ -640,6 +673,25 @@ fn on_type_reindents_the_line() {
 }
 
 #[test]
+fn on_type_closing_brace_formats_the_construct_it_closes() {
+    let text = "<?php\nfunction f($a)\n{\nif($a){foo();}\n$b=1;\n}\n";
+    let offset = text.find("foo();}").unwrap() as u32 + 7;
+    let edits = php_on_type_edits(text, &psr12(), offset.into()).expect("edits");
+    assert_eq!(
+        apply(text, &edits),
+        "<?php\nfunction f($a)\n{\n    if ($a) {\n        foo();\n    }\n$b=1;\n}\n"
+    );
+    // A multi-line block typed closed is re-indented from its opening line.
+    let text = "<?php\nif($a){\nfoo();\n}\n$b=1;\n";
+    let offset = text.rfind('}').unwrap() as u32 + 1;
+    let edits = php_on_type_edits(text, &psr12(), offset.into()).expect("edits");
+    assert_eq!(
+        apply(text, &edits),
+        "<?php\nif ($a) {\n    foo();\n}\n$b=1;\n"
+    );
+}
+
+#[test]
 fn fingerprint_ignores_whitespace_only() {
     let a = rustphp_syntax::php::parse("<?php $a=[1,2];");
     let b = rustphp_syntax::php::parse("<?php\n$a = array(1, 2,);");
@@ -881,6 +933,61 @@ fn psr12_golden_agreement() {
     }
     eprintln!("PSR-12 agreement with php-cs-fixer: {agree}/{total}");
     assert!(total > 0);
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+/// PER-CS 2.0 conformance: `tests/php_per_cs/<case>.php` formatted with the
+/// "PER Coding Style 2.0" preset vs `<case>.expected.php` (derived from the
+/// specification's rule text; provenance in `tests/php_per_cs/README`).
+/// Divergences must be listed, with a reason, in `KNOWN_DIFFERENCES`.
+#[test]
+fn per_cs_conformance() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php_per_cs");
+    let style = PhpStyle::preset("PER Coding Style 2.0").expect("preset");
+    let known = std::fs::read_to_string(dir.join("KNOWN_DIFFERENCES")).unwrap_or_default();
+    let known: Vec<&str> = known
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fixtures")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".php") && !n.ends_with(".expected.php"))
+        .collect();
+    names.sort();
+    let (mut agree, mut unexpected) = (0, Vec::new());
+    for name in &names {
+        let input = std::fs::read_to_string(dir.join(name)).unwrap();
+        let expected =
+            std::fs::read_to_string(dir.join(name.replace(".php", ".expected.php"))).unwrap();
+        let out = format_php(&input, &style).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            format_php(&out, &style).unwrap(),
+            out,
+            "{name}: not idempotent"
+        );
+        assert_eq!(
+            format_php(&expected, &style).unwrap(),
+            format_php(&format_php(&expected, &style).unwrap(), &style).unwrap(),
+            "{name}: expected layout not idempotent"
+        );
+        let stem = name.trim_end_matches(".php");
+        if out == expected {
+            agree += 1;
+            assert!(
+                !known.contains(&stem),
+                "{name} now agrees; remove it from KNOWN_DIFFERENCES"
+            );
+        } else if !known.contains(&stem) {
+            unexpected.push(format!(
+                "{name}:\n--- ours\n{out}--- PER-CS 2.0\n{expected}"
+            ));
+        }
+    }
+    eprintln!("PER-CS 2.0 conformance: {agree}/{}", names.len());
+    assert!(names.len() >= 12);
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
 }
 
@@ -1190,4 +1297,36 @@ fn phpdoc_prose_variables_glued_names_and_unmatched_quotes_stay_structure_safe()
         out.contains("* @version CVS: $Id: JSON.php 305040 2010-11-02 23:19:03Z alan_k $"),
         "{out}"
     );
+}
+
+/// Mixed PHP/HTML templates: every fragment kind (short echo, alternative
+/// syntax spanning fragments, PHP blocks closing mid-element, heredoc, inline
+/// comments, `<script>` with embedded PHP) formats idempotently, keeps the PHP
+/// token structure and changes whitespace only.
+#[test]
+fn mixed_fragment_template_is_idempotent_and_whitespace_only() {
+    let input = include_str!("fixtures/mixed_fragments.php");
+    for style in [
+        psr12(),
+        PhpStyle::preset("PER Coding Style 2.0").expect("preset"),
+    ] {
+        let once = format_php(input, &style).unwrap();
+        assert_eq!(
+            format_php(&once, &style).unwrap(),
+            once,
+            "not idempotent:\n{once}"
+        );
+        let strip = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        assert_eq!(strip(&once), strip(input), "non-whitespace change:\n{once}");
+        let a = rustphp_syntax::php::parse(input);
+        let b = rustphp_syntax::php::parse(&once);
+        assert_eq!(fingerprint(&a.syntax_node()), fingerprint(&b.syntax_node()));
+        // The heredoc body and HTML text are byte-identical.
+        assert!(once.contains("  <div>{$title}</div>\n  HTML;"), "{once}");
+        assert!(once.contains("  <ul class=\"list\">\n"), "{once}");
+        assert!(
+            once.contains("$message = sprintf('%d items', count($items));"),
+            "{once}"
+        );
+    }
 }

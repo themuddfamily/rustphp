@@ -1,0 +1,4 @@
+45:15 PhpDeprecationInspection: 'Service::legacy' is deprecated: Renamed [fix: Replace deprecated call with '$service->current(1)']
+46:15 PhpDeprecationInspection: 'Service::native' is deprecated since 8.4: native attribute
+47:15 PhpDeprecationInspection: 'Service::documented' is deprecated: since 2.0, use current()
+48:12 PhpDeprecationInspection: 'old' is deprecated: Use modern() [fix: Replace deprecated call with '\App\Legacy\modern('x')']

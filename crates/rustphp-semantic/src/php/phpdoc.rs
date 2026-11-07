@@ -29,6 +29,90 @@ pub struct DocAssertion {
     pub target: String,
     pub ty: PhpType,
     pub negated: bool,
+    /// `=Type` / `!=Type`: an equality (value) assertion. Failing it proves
+    /// nothing about the type, so only the holding direction narrows.
+    pub equality: bool,
+}
+
+/// One step of an assertion target after its root variable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssertionSegment {
+    Property(String),
+    /// A zero-argument method call; only the last segment.
+    Method(String),
+    /// A literal array offset (`['key']`, `[0]`), directly after the root.
+    Offset(String),
+}
+
+/// `this->getFoo()` / `options['key']` / `x->a->b` (no initial `$`).
+pub fn assertion_target(target: &str) -> Option<(String, Vec<AssertionSegment>)> {
+    fn identifier(text: &str) -> bool {
+        let mut chars = text.chars();
+        chars
+            .next()
+            .is_some_and(|first| first == '_' || first.is_alphabetic())
+            && chars.all(|c| c == '_' || c.is_alphanumeric())
+    }
+    let end = target.find(['[', '-']).unwrap_or(target.len());
+    let root = &target[..end];
+    if !identifier(root) {
+        return None;
+    }
+    let mut rest = &target[end..];
+    let mut segments = Vec::new();
+    while let Some(after) = rest.strip_prefix('[') {
+        if segments
+            .iter()
+            .any(|s| !matches!(s, AssertionSegment::Offset(_)))
+        {
+            return None;
+        }
+        let close = after.find(']')?;
+        let raw = &after[..close];
+        let key = if let Some(quoted) = raw
+            .strip_prefix('\'')
+            .and_then(|r| r.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')))
+        {
+            if quoted.contains(['\'', '"', '\\', '$']) {
+                return None;
+            }
+            quoted.to_owned()
+        } else {
+            let number = raw.strip_prefix('-').unwrap_or(raw);
+            if number.is_empty()
+                || !number.chars().all(|c| c.is_ascii_digit())
+                || number.len() > 1 && number.starts_with('0')
+            {
+                return None;
+            }
+            raw.to_owned()
+        };
+        segments.push(AssertionSegment::Offset(key));
+        rest = &after[close + 1..];
+    }
+    while let Some(after) = rest.strip_prefix("->") {
+        if segments
+            .last()
+            .is_some_and(|s| matches!(s, AssertionSegment::Method(_)))
+        {
+            return None;
+        }
+        let end = after.find("->").unwrap_or(after.len());
+        let segment = &after[..end];
+        if let Some(name) = segment.strip_suffix("()") {
+            if !identifier(name) {
+                return None;
+            }
+            segments.push(AssertionSegment::Method(name.to_owned()));
+        } else if identifier(segment) {
+            segments.push(AssertionSegment::Property(segment.to_owned()));
+        } else {
+            return None;
+        }
+        rest = &after[end..];
+    }
+    (rest.is_empty() && segments.len() <= 8).then(|| (root.to_owned(), segments))
 }
 
 /// A parsed PHPDoc block.
@@ -382,12 +466,13 @@ pub fn parse(doc: &str, names: &dyn TypeNames) -> DocBlock {
 }
 
 // Contracts: https://phpstan.org/writing-php-code/narrowing-types and
-// https://psalm.dev/docs/annotating_code/adding_assertions/ . Only static
-// parameter/property paths are represented; method calls and equality
-// assertions need distinct semantics and must not become ordinary narrowing.
+// https://psalm.dev/docs/annotating_code/adding_assertions/ . Targets are
+// parameter/`$this` roots with literal offsets, property paths and a final
+// zero-argument method call; `=`/`!=` mark equality assertions.
 fn parse_assertion(body: &str, names: &dyn TypeNames, when: AssertionWhen) -> Option<DocAssertion> {
     let body = body.trim_start();
     let (negated, body) = body.strip_prefix('!').map_or((false, body), |s| (true, s));
+    let (equality, body) = body.strip_prefix('=').map_or((false, body), |s| (true, s));
     if body.starts_with(['=', '!']) {
         return None;
     }
@@ -399,25 +484,13 @@ fn parse_assertion(body: &str, names: &dyn TypeNames, when: AssertionWhen) -> Op
         return None;
     }
     let token = rest.split_whitespace().next()?.strip_prefix('$')?;
-    let mut count = 0;
-    for segment in token.split("->") {
-        count += 1;
-        if count > 9 {
-            return None;
-        }
-        let mut chars = segment.chars();
-        let first = chars.next()?;
-        if !(first == '_' || first.is_alphabetic())
-            || !chars.all(|c| c == '_' || c.is_alphanumeric())
-        {
-            return None;
-        }
-    }
+    assertion_target(token)?;
     Some(DocAssertion {
         when,
         target: token.to_owned(),
         ty,
         negated,
+        equality,
     })
 }
 
@@ -544,8 +617,12 @@ mod tests {
     #[test]
     fn assertions_reject_unsupported_targets_instead_of_truncating_them() {
         for target in [
-            "$x->method()",
-            "$x[0]",
+            "$x->method($a)",
+            "$x->method()->other",
+            "$x->a['k']",
+            "$x[$k]",
+            "$x['a'b']",
+            "$x[01]",
             "$x->$dynamic",
             "$x?->field",
             "$x->",
@@ -561,7 +638,7 @@ mod tests {
                 "{target}"
             );
         }
-        for ty in ["=int", "!=int", "!!int"] {
+        for ty in ["==int", "!==int", "!!int"] {
             assert!(
                 parse(&format!("/** @psalm-assert {ty} $x */"), &Ns)
                     .assertions
@@ -569,6 +646,27 @@ mod tests {
                 "{ty}"
             );
         }
+        let block = parse(
+            "/**\n * @assert int $x->getFoo()\n * @assert int $y['k'][0]\n * @psalm-assert =int $z\n * @psalm-assert !=string $w\n */",
+            &Ns,
+        );
+        assert_eq!(block.assertions.len(), 4);
+        assert_eq!(
+            assertion_target(&block.assertions[0].target),
+            Some(("x".into(), vec![AssertionSegment::Method("getFoo".into())]))
+        );
+        assert_eq!(
+            assertion_target(&block.assertions[1].target),
+            Some((
+                "y".into(),
+                vec![
+                    AssertionSegment::Offset("k".into()),
+                    AssertionSegment::Offset("0".into())
+                ]
+            ))
+        );
+        assert!(block.assertions[2].equality && !block.assertions[2].negated);
+        assert!(block.assertions[3].equality && block.assertions[3].negated);
         let block = parse("/** @assert int $x->a->b->c->d->e->f->g->h */", &Ns);
         assert_eq!(block.assertions.len(), 1);
         let tags = (0..70)

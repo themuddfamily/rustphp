@@ -1,0 +1,10 @@
+PER Coding Style 2.0 conformance fixtures.
+
+Provenance: each case was written for RustPHP from the normative rule text of
+"PER Coding Style 2.0" (PHP-FIG, https://www.php-fig.org/per/coding-style/,
+version 2.0.0, 2023; the cited section numbers are those of 2.0). The inputs
+deliberately violate one section's rules; the `.expected.php` file is the
+layout the cited section's MUST/SHOULD statements require. No example text is
+copied from the specification. Cases are formatted with the
+"PER Coding Style 2.0" preset by `per_cs_conformance` in src/php/tests.rs;
+divergences are listed in KNOWN_DIFFERENCES with the reason.

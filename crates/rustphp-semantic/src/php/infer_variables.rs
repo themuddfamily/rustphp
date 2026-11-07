@@ -390,6 +390,9 @@ impl Analyzer<'_> {
     }
     pub(super) fn variable_place_key(&self, node: &PhpSyntaxNode, env: &Env) -> Option<String> {
         place_key(node).or_else(|| {
+            if let Some(key) = assertions::method_place_key(node) {
+                return Some(key);
+            }
             if kind(node) == Some(N::VariableVariable) {
                 let mut names = self.indirect_names(node, env)?;
                 (names.len() == 1).then(|| names.remove(0))

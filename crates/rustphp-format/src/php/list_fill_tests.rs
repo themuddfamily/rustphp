@@ -151,3 +151,21 @@ fn normal_fill_honors_delimiter_line_options_without_chopping_every_item() {
         "{out}"
     );
 }
+
+#[test]
+fn unbreakable_items_wider_than_the_margin_stay_whole_and_neighbours_still_fill() {
+    let long = "'".to_string() + &"x".repeat(70) + "'";
+    let source =
+        format!("<?php\nfoo(1, {long}, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);\n");
+    let out = stable(&source, &style(false));
+    // The literal is never split and sits on a line of its own content.
+    assert!(out.contains(&format!("\n    {long},")), "{out}");
+    for line in out.lines().filter(|l| !l.contains(&long)) {
+        assert!(line.chars().count() <= 60, "{line:?}\n{out}");
+    }
+    // A pre-existing multiline list with a comment before an unbreakable item
+    // keeps the comment attached to the item it precedes.
+    let source = format!("<?php\nfoo(\n1,\n2,\n// why\n{long},\n3,\n);\n");
+    let out = stable(&source, &style(false));
+    assert!(out.contains(&format!("// why\n    {long},")), "{out}");
+}

@@ -1238,7 +1238,7 @@ impl<'a> Layout<'a> {
         if self.conservative || self.tabs || !self.style.flag("ALIGN_KEY_VALUE_PAIRS") {
             return columns;
         }
-        let mut arrays: HashMap<TextRange, (PhpSyntaxNode, Vec<(usize, usize)>)> = HashMap::new();
+        let mut arrays: KeyedArrays = HashMap::new();
         for (arrow, entry) in self.items.iter().enumerate() {
             if entry.kind != T::DoubleArrow || entry.in_string {
                 continue;
@@ -1261,19 +1261,14 @@ impl<'a> Layout<'a> {
             };
             arrays
                 .entry(array.text_range())
-                .or_insert_with(|| (array, Vec::new()))
+                .or_insert_with(|| (array, HashMap::new()))
                 .1
-                .push((first, arrow));
+                .insert(first, (first, arrow));
         }
         for (_, (array, pairs)) in arrays {
             if range.is_some_and(|r| {
                 r.start() > array.text_range().start() || r.end() < array.text_range().end()
             }) || pairs.len() < 2
-                || pairs.len()
-                    != array
-                        .children()
-                        .filter(|node| node_kind(node) == Some(N::ArrayItem))
-                        .count()
             {
                 continue;
             }
@@ -1283,25 +1278,44 @@ impl<'a> Layout<'a> {
             let Some(close) = self.partner[open] else {
                 continue;
             };
-            if self.disabled[open..=close].contains(&true)
-                || (open..=close).any(|i| self.is_comment(i))
-                || pairs.iter().any(|&(first, arrow)| {
-                    !self.gaps[first].contains('\n')
-                        || (first + 1..=arrow).any(|i| self.gaps[i].contains('\n'))
-                })
+            if self.disabled[open..=close].contains(&true) {
+                continue;
+            }
+            // Partial and mixed lists (rustphp aligns `=>` per array): each
+            // run of consecutive keyed items that start their own line and
+            // keep key and arrow together aligns on its own. Unkeyed items,
+            // items sharing a line and keys spanning lines or holding a
+            // comment end a run; comments between items do not.
+            let mut runs: Vec<Vec<usize>> = vec![Vec::new()];
+            for item in array
+                .children()
+                .filter(|node| node_kind(node) == Some(N::ArrayItem))
             {
-                continue;
+                let eligible = self
+                    .first_item(&item)
+                    .and_then(|first| pairs.get(&first))
+                    .filter(|&&(first, arrow)| {
+                        self.gaps[first].contains('\n')
+                            && !(first + 1..=arrow)
+                                .any(|i| self.gaps[i].contains('\n') || self.is_comment(i))
+                    });
+                match eligible {
+                    Some(&(_, arrow)) => runs.last_mut().expect("run").push(arrow),
+                    None => runs.push(Vec::new()),
+                }
             }
-            let target = pairs
-                .iter()
-                .map(|&(_, arrow)| self.column[arrow])
-                .max()
-                .unwrap_or(0);
-            if target >= self.style.number("RIGHT_MARGIN") {
-                continue;
-            }
-            for (_, arrow) in pairs {
-                columns.insert(arrow, target);
+            for run in runs.into_iter().filter(|run| run.len() >= 2) {
+                let target = run
+                    .iter()
+                    .map(|&arrow| self.column[arrow])
+                    .max()
+                    .unwrap_or(0);
+                if target >= self.style.number("RIGHT_MARGIN") {
+                    continue;
+                }
+                for arrow in run {
+                    columns.insert(arrow, target);
+                }
             }
         }
         columns
@@ -1326,6 +1340,10 @@ impl<'a> Layout<'a> {
             .and_then(|n| n.parent())
             .is_some_and(|p| node_kind(&p) == Some(N::MemberList));
         if in_members {
+            // PSR-12/PER-CS s4.2: a blank line follows the trait `use` block.
+            if ended_kind == Some(N::TraitUse) && started_kind != Some(N::TraitUse) {
+                return newlines.max(2);
+            }
             let around = |kind: Option<N>| match kind {
                 Some(N::MethodDecl) => self.style.number("BLANK_LINES_AROUND_METHOD"),
                 Some(N::PropertyDecl) => self.style.number("BLANK_LINES_AROUND_FIELD"),
@@ -1345,6 +1363,16 @@ impl<'a> Layout<'a> {
             match ended_kind {
                 Some(N::UseDecl) if started_kind != Some(N::UseDecl) => {
                     minimum = self.style.number("BLANK_LINES_AFTER_IMPORTS")
+                }
+                // PSR-12/PER-CS s3: class, function and constant import
+                // blocks are separated by one blank line.
+                Some(N::UseDecl)
+                    if ended
+                        .as_ref()
+                        .zip(started.as_ref())
+                        .is_some_and(|(a, b)| import_kind(a) != import_kind(b)) =>
+                {
+                    minimum = 1
                 }
                 Some(N::NamespaceDecl) => minimum = self.style.number("BLANK_LINES_AFTER_PACKAGE"),
                 Some(
@@ -1763,7 +1791,8 @@ impl<'a> Layout<'a> {
             {
                 "SPACE_AROUND_ASSIGNMENT_OPERATORS"
             }
-            N::DeclareItem if kind == T::Eq => return None,
+            // PSR-12/PER-CS s3: `declare(strict_types=1)` has no spaces.
+            N::DeclareItem if kind == T::Eq => "NEVER",
             N::InstanceofExpr if kind == T::InstanceOf => "ALWAYS",
             _ => return None,
         })
@@ -1914,7 +1943,7 @@ impl<'a> Layout<'a> {
         // Operators.
         let around = |token: &PhpSyntaxToken| -> Option<bool> {
             self.operator_option(token)
-                .map(|key| key == "ALWAYS" || self.flag(key))
+                .map(|key| key == "ALWAYS" || key != "NEVER" && self.flag(key))
         };
         if let Some(space) = around(ta) {
             // `?:` keeps its two characters together.
@@ -2025,3 +2054,14 @@ impl<'a> Layout<'a> {
 #[cfg(test)]
 #[path = "structural_indent_tests.rs"]
 mod structural_indent_tests;
+
+/// `function` / `const` / class import of a `use` declaration.
+fn import_kind(node: &PhpSyntaxNode) -> Option<T> {
+    rustphp_syntax::php::ast::significant_tokens(node)
+        .nth(1)
+        .map(|token| token.kind().token())
+        .and_then(|kind| kind.filter(|k| matches!(k, T::Function | T::Const)))
+}
+
+/// Keyed items of each array: first token index -> (first, `=>` index).
+type KeyedArrays = HashMap<TextRange, (PhpSyntaxNode, HashMap<usize, (usize, usize)>)>;
