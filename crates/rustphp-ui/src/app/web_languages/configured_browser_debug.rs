@@ -312,12 +312,12 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
                 debug.request_variables(reference);
             }
         }
-        // `total` (minified name) is 0 and the current `item` is {price: 20, quantity: 2}.
+        // Source names through the map: `total` is 0, `item` the first item.
         let locals: Vec<_> = debug.variables.values().flatten().collect();
-        if locals.iter().any(|variable| variable.value == "0")
+        if locals.iter().any(|v| v.name == "total" && v.value == "0")
             && locals
                 .iter()
-                .any(|variable| variable.value.contains("price") && variable.value.contains("20"))
+                .any(|v| v.name == "item" && v.value == "{price: 20, quantity: 2}")
         {
             eprintln!(
                 "locals: {:?}",
