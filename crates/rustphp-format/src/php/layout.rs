@@ -1879,6 +1879,7 @@ impl<'a> Layout<'a> {
                 parent_kind(&self.items[p].token),
                 Some(
                     N::TraitUse
+                        | N::NameList
                         | N::UseDecl
                         | N::GlobalStmt
                         | N::StaticVarStmt
