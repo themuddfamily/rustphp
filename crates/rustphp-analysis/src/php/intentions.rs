@@ -888,7 +888,12 @@ impl Cx<'_> {
                         let mut edits = Vec::new();
                         for (i, c) in commented.iter().enumerate() {
                             if i == 0 {
-                                edits.push((trimmed(&nodes[0]).0, grouped.clone()));
+                                // The statement and its trailing comment (moved
+                                // into the group).
+                                edits.push((
+                                    TextRange::new(trimmed(&nodes[0]).0.start(), c.range.end()),
+                                    grouped.clone(),
+                                ));
                             } else {
                                 // The whole lines of the statement and its comments.
                                 edits.push((imports::line_range(self.text, c), String::new()));

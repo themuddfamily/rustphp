@@ -54,17 +54,19 @@ fn comment_tokens(scope: &PhpSyntaxNode, within: TextRange) -> Vec<PhpSyntaxToke
 pub(super) fn attach_comments(
     text: &str,
     scope: &PhpSyntaxNode,
+    from: Option<TextSize>,
     items: &[(TextRange, String)],
     barriers: &[TextRange],
 ) -> (Vec<Commented>, Vec<String>) {
     let Some(first) = items.first() else {
         return (Vec::new(), Vec::new());
     };
+    let from = from.unwrap_or(first.0.start()).min(first.0.start());
     let last_end = usize::from(items.last().map_or(first.0, |i| i.0).end());
     let line_end = text[last_end..]
         .find('\n')
         .map_or(text.len(), |i| last_end + i);
-    let within = TextRange::new(first.0.start(), TextSize::from(line_end as u32));
+    let within = TextRange::new(from, TextSize::from(line_end as u32));
     let mut out: Vec<Commented> = items
         .iter()
         .map(|(range, text)| Commented {
@@ -138,7 +140,13 @@ pub(super) fn group_clauses(
         .iter()
         .map(|clause| trimmed(clause.syntax()))
         .collect();
-    let (commented, orphans) = attach_comments(text, decl.syntax(), &items, &[]);
+    let (commented, orphans) = attach_comments(
+        text,
+        decl.syntax(),
+        Some(decl.syntax().text_range().start()),
+        &items,
+        &[],
+    );
     (clauses.into_iter().zip(commented).collect(), orphans)
 }
 
@@ -155,7 +163,7 @@ pub(super) fn statements(
         .filter(|child| kind(child) != Some(N::UseDecl))
         .map(|child| trimmed(&child).0)
         .collect();
-    attach_comments(text, scope, &items, &barriers)
+    attach_comments(text, scope, None, &items, &barriers)
 }
 
 /// The whole-line range of `item` (from the newline before its first line
