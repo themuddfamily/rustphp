@@ -126,13 +126,23 @@ fn compile(bytes: &[u8]) -> Result<Arc<LoadedSchema>, String> {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let response = rustphp_net::agent_builder(url)
+    let response = match rustphp_net::agent_builder(url)
         .redirects(0)
         .timeout(FETCH_TIMEOUT)
         .build()
         .get(url)
         .call()
-        .map_err(|_| "Remote JSON schema fetch failed; using cached or bundled Composer schema")?;
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(..)) => {
+            return Err("Remote JSON schema did not return HTTP 200".into());
+        }
+        Err(_) => {
+            return Err(
+                "Remote JSON schema fetch failed; using cached or bundled Composer schema".into(),
+            );
+        }
+    };
     if response.status() != 200 {
         return Err("Remote JSON schema did not return HTTP 200".into());
     }
@@ -471,6 +481,111 @@ mod tests {
             .next()
             .is_none());
         assert!(cached(project.path(), second, false).is_err());
+    }
+
+    /// A one-shot loopback HTTP server: answers `responses` in order, then exits.
+    fn loopback(responses: Vec<(u16, Vec<u8>)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                    assert!(request.len() <= 16384);
+                }
+                requests.push(String::from_utf8(request).unwrap());
+                let reason = if status == 200 { "OK" } else { "Not Found" };
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(&body).unwrap();
+            }
+            requests
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[test]
+    fn loopback_http_schema_is_fetched_once_cached_on_disk_and_used_offline() {
+        let project = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (base, server) = loopback(vec![(200, schema("integer", "served"))]);
+        let url = format!("{base}/composer-schema.json");
+        let ticket = admit(project.path(), &url);
+        worker(project.path(), &url, ticket, directory.path(), fetch);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET /composer-schema.json HTTP/1.1"));
+        assert!(cached(project.path(), &url, true).is_ok());
+        assert_eq!(warning(project.path(), &url), None);
+        let path = cache_path(directory.path(), project.path(), &url);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            schema("integer", "served"),
+            "successful fetch is cached on disk"
+        );
+        let source = format!(r#"{{"$schema":"{url}","remote-option":"text"}}"#);
+        assert!(
+            validate_with_local_schema(&source, Some(project.path()), true)
+                .iter()
+                .any(|problem| problem.message.contains("remote-option")),
+            "validation uses the fetched schema"
+        );
+        // The server is gone: the refresh fails but the disk copy keeps serving.
+        let ticket = admit(project.path(), &url);
+        worker(project.path(), &url, ticket, directory.path(), fetch);
+        assert!(cached(project.path(), &url, true).is_ok());
+        assert!(
+            warning(project.path(), &url).is_some_and(|message| message.contains("fetch failed"))
+        );
+        assert!(
+            validate_with_local_schema(&source, Some(project.path()), true)
+                .iter()
+                .any(|problem| problem.message.contains("remote-option")),
+            "offline validation keeps the cached schema"
+        );
+        invalidate_project(project.path());
+    }
+
+    #[test]
+    fn loopback_http_error_status_and_oversized_bodies_fall_back_to_bundled_schema() {
+        let project = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (base, server) = loopback(vec![
+            (404, b"missing".to_vec()),
+            (200, vec![b' '; MAX_BYTES as usize + 1]),
+        ]);
+        for (name, expected) in [("missing.json", "HTTP 200"), ("huge.json", "256 KiB")] {
+            let url = format!("{base}/{name}");
+            let ticket = admit(project.path(), &url);
+            worker(project.path(), &url, ticket, directory.path(), fetch);
+            let error = cached(project.path(), &url, true).err().unwrap();
+            assert!(error.contains(expected), "{name}: {error}");
+            assert!(
+                !cache_path(directory.path(), project.path(), &url).exists(),
+                "{name}: failures are never cached"
+            );
+            // Bundled Composer schema still validates the document.
+            let source = format!(r#"{{"$schema":"{url}","config":{{"process-timeout":"wrong"}}}}"#);
+            let problems = validate_with_local_schema(&source, Some(project.path()), true);
+            assert!(problems
+                .iter()
+                .any(|problem| problem.message.contains("config.process-timeout")));
+            invalidate_project(project.path());
+        }
+        assert_eq!(server.join().unwrap().len(), 2);
     }
 
     #[test]

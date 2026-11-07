@@ -1839,17 +1839,12 @@ impl IdeApp {
         let mut open = true;
         let theme = self.theme.clone();
         let behat_discovery = self.php_behat_dialog_snapshot(ctx);
-        let php_servers: Vec<String> = {
-            let root = self.project.as_ref().map(|p| p.root.clone());
-            self.settings_ui.php.ensure_loaded(root.as_deref());
-            self.settings_ui
-                .php
-                .project
-                .servers
-                .iter()
-                .map(|server| server.name.clone())
-                .collect()
-        };
+        let php_servers: Vec<String> = self
+            .php_settings_snapshot()
+            .servers
+            .iter()
+            .map(|server| server.name.clone())
+            .collect();
         let Some(p) = &mut self.project else {
             return false;
         };

@@ -346,9 +346,7 @@ impl IdeApp {
                         if let Some(session_id) = &zend_session {
                             let root = self.project_root();
                             let mappings = self
-                                .settings_ui
-                                .php
-                                .project
+                                .php_settings_snapshot()
                                 .servers
                                 .iter()
                                 .find(|server| server.name == spec.php.server_name.trim())

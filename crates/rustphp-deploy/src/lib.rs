@@ -34,6 +34,7 @@ pub mod local;
 pub mod options;
 pub mod paths;
 pub mod php_interpreter;
+pub mod php_servers;
 mod policy_transport;
 pub mod ssh;
 pub mod ssh_config;
