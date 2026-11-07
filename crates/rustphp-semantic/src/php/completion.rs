@@ -2217,8 +2217,13 @@ fn doc_completion(
         .max(doc_start);
     let line = &text[line_start..offset];
     let word = word_at(text, offset);
-    // `@ta|`.
-    let tag_start = word.start;
+    // `@ta|`, `@psalm-su|` (tag names may contain `-`).
+    let tag_start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '-' || *c == '_')
+        .last()
+        .map_or(offset, |(i, _)| i);
     if text[..tag_start].ends_with('@') && !word.dollar {
         out.prefix_start = TextSize::new(tag_start as u32);
         for tag in DOC_TAGS {
@@ -2231,7 +2236,7 @@ fn doc_completion(
             it.priority = 20;
             out.push(it, None);
         }
-        filter(out, word.ident, false);
+        filter(out, &text[tag_start..offset], false);
         return;
     }
     let trimmed = line.trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '/');
