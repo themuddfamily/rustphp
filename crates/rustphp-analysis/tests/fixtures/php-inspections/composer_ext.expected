@@ -1,6 +1,2 @@
 9:19 PhpComposerExtensionStubsInspection: The 'mbstring' extension is used but 'ext-mbstring' is not required in composer.json [fix: Add '"ext-mbstring": "*"' to composer.json]
-12:17 PhpUndefinedFunctionInspection: Undefined function 'hash'
-13:26 PhpUndefinedClassInspection: Undefined class '\NumberFormatter'
-13:49 PhpUndefinedClassInspection: Undefined class '\NumberFormatter'
-14:20 PhpUndefinedClassInspection: Undefined class '\DOMDocument'
-15:18 PhpUndefinedFunctionInspection: Undefined function 'imagecreate'
+13:27 PhpComposerExtensionStubsInspection: The 'curl' extension is used but 'ext-curl' is not required in composer.json [fix: Add '"ext-curl": "*"' to composer.json]

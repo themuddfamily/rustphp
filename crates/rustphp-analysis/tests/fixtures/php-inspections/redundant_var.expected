@@ -1,3 +1,2 @@
 8:9 PhpRedundantVariableDocTypeInspection: PHPDoc repeats types already known from source [fix: Remove redundant PHPDoc]
-12:18 PhpUndefinedClassInPhpDocInspection: Undefined class '\App\Docs\Row' in PHPDoc
 18:9 PhpRedundantVariableDocTypeInspection: PHPDoc repeats types already known from source [fix: Remove redundant PHPDoc]
