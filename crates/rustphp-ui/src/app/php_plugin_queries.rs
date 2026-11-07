@@ -471,6 +471,7 @@ impl Host {
                                 occurrences::OccurrenceKind::NamedArgument => "named_argument",
                                 occurrences::OccurrenceKind::Doc => "doc",
                                 occurrences::OccurrenceKind::String => "string",
+                                occurrences::OccurrenceKind::Text => "text",
                             }
                             .into(),
                             range: span(item.range),

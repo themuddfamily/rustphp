@@ -526,7 +526,7 @@ impl IdeApp {
         };
         let name = name.trim_start_matches('$');
         let mut edits = match plan.ops.as_slice() {
-            [FileOp::Edit(p, edits)] if p == path => edits.clone(),
+            [php_refactor::FileOp::Edit(p, edits)] if p == path => edits.clone(),
             _ => return false,
         };
         edits.sort_by_key(|(r, _)| r.start());
