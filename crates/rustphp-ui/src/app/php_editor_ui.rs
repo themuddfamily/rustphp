@@ -1171,15 +1171,10 @@ mod tests {
         };
         assert!(at("Chain::start()", " Chain"), "{hints:?}");
         assert!(at("'ok'", "label:") || hints.iter().any(|hint| hint.label == "label:"));
-        // Native integer arithmetic includes PHP's overflow-to-float outcome.
-        // This typed operand is known; do not confuse it with the unresolved chain.
-        assert!(
-            at(
-                "fn(int $n)",
-                ": int<-9223372036854775807, 9223372036854775807>|float"
-            ),
-            "{hints:?}"
-        );
+        // Arithmetic on an unbounded `int` stays `int` (as in rustphp and
+        // PHPStan). This typed operand is known; do not confuse it with the
+        // unresolved chain.
+        assert!(at("fn(int $n)", ": int"), "{hints:?}");
         assert!(!hints.iter().any(|hint| {
             usize::from(hint.offset)
                 == code.find("missingFactory()").unwrap() + "missingFactory()".len()
