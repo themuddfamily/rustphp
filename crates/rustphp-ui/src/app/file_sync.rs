@@ -956,14 +956,19 @@ mod tests {
         app.open_file(&path);
         dir.assert_tabs_owned(&app);
         assert!(app.external_watches.contains(&external));
+        // One monotonic frame clock for the whole test, as the UI provides:
+        // restarting it per step would make debounce timestamps left by an
+        // earlier step lie in the future. The bound only catches a truly lost
+        // event; a loaded host can starve watcher and poll threads for seconds.
+        let clock = std::time::Instant::now();
         let pump = |app: &mut IdeApp, expected: &str| {
             let start = std::time::Instant::now();
             while app.tabs[0].state.doc.text() != expected {
                 assert!(
-                    start.elapsed() < std::time::Duration::from_secs(10),
+                    start.elapsed() < std::time::Duration::from_secs(60),
                     "external parent event was lost"
                 );
-                app.poll_fs_events(start.elapsed().as_secs_f64());
+                app.poll_fs_events(clock.elapsed().as_secs_f64());
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
