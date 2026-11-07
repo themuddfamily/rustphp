@@ -1886,6 +1886,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
+        write("composer.json", "{\"name\": \"acme/site\"}");
         write(
             "core/lib/Drupal.php",
             "<?php\nclass Drupal {\n  const VERSION = '11.2.5';\n}\n",
