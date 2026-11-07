@@ -263,3 +263,33 @@ fn magento_catalog_shaped_di_xml_yields_preference_and_plugin_markers() {
         .for_class("Acme\\Catalog\\Plugin\\ProductPricePlugin", &[])
         .is_empty());
 }
+/// A captured app/code project lists each declaration once.
+#[test]
+fn captured_app_code_module_lists_each_plugin_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "composer.json",
+        r#"{"require":{"magento/framework":"103.0.*"},"autoload":{"psr-4":{"Acme\\Catalog\\":"app/code/Acme/Catalog/"}}}"#,
+    );
+    write(
+        "app/etc/config.php",
+        "<?php\nreturn ['modules' => ['Acme_Catalog' => 1]];\n",
+    );
+    write(
+        "app/code/Acme/Catalog/etc/module.xml",
+        "<?xml version=\"1.0\"?>\n<config><module name=\"Acme_Catalog\"/></config>\n",
+    );
+    write(
+        "app/code/Acme/Catalog/etc/di.xml",
+        "<?xml version=\"1.0\"?>\n<config>\n    <type name=\"Acme\\Catalog\\Model\\Product\">\n        <plugin name=\"acme_catalog_product_price\" type=\"Acme\\Catalog\\Plugin\\ProductPricePlugin\" sortOrder=\"10\" />\n    </type>\n</config>\n",
+    );
+    let s = capture(root, &[]);
+    let found = s.for_class("Acme\\Catalog\\Model\\Product", &[]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+}
