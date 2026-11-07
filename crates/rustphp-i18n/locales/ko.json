@@ -3303,5 +3303,8 @@
   "Creating the project with Composer…": "Composer로 프로젝트를 만드는 중…",
   "7.4 (LTS)": "7.4 (LTS 장기 지원)",
   "6.4 (LTS)": "6.4 (LTS 장기 지원)",
-  "Add leading '\\' to imported names (overrides removal)": "가져온 이름에 앞쪽 '\\' 추가(제거 설정보다 우선)"
+  "Add leading '\\' to imported names (overrides removal)": "가져온 이름에 앞쪽 '\\' 추가(제거 설정보다 우선)",
+  "Between 'use' groups (classes, functions, constants)": "'use' 그룹 사이(클래스, 함수, 상수)",
+  "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "가져오기 그룹 사이의 빈 줄(개수: 빈 줄 › 'use' 그룹 사이)",
+  "Remove unused 'use' statements": "사용하지 않는 'use' 문 제거"
 }

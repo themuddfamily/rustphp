@@ -3303,5 +3303,8 @@
   "Creating the project with Composer…": "正在使用 Composer 创建项目…",
   "7.4 (LTS)": "7.4（长期支持）",
   "6.4 (LTS)": "6.4（长期支持）",
-  "Add leading '\\' to imported names (overrides removal)": "为导入的名称添加前导 '\\'（覆盖移除设置）"
+  "Add leading '\\' to imported names (overrides removal)": "为导入的名称添加前导 '\\'（覆盖移除设置）",
+  "Between 'use' groups (classes, functions, constants)": "'use' 组之间（类、函数、常量）",
+  "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "导入组之间的空行（数量：空行 › 'use' 组之间）",
+  "Remove unused 'use' statements": "移除未使用的 'use' 语句"
 }

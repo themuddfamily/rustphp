@@ -3303,5 +3303,8 @@
   "Creating the project with Composer…": "Composer でプロジェクトを作成中…",
   "7.4 (LTS)": "7.4（LTS 長期サポート）",
   "6.4 (LTS)": "6.4（LTS 長期サポート）",
-  "Add leading '\\' to imported names (overrides removal)": "インポートした名前に先頭の '\\' を付ける（削除設定より優先）"
+  "Add leading '\\' to imported names (overrides removal)": "インポートした名前に先頭の '\\' を付ける（削除設定より優先）",
+  "Between 'use' groups (classes, functions, constants)": "'use' グループ間（クラス、関数、定数）",
+  "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "インポートグループ間の空行（数: 空行 › 'use' グループ間）",
+  "Remove unused 'use' statements": "未使用の 'use' 文を削除"
 }

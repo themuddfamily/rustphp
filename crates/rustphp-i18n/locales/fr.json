@@ -3331,5 +3331,8 @@
   "Creating the project with Composer…": "Création du projet avec Composer…",
   "7.4 (LTS)": "7.4 (LTS)",
   "6.4 (LTS)": "6.4 (LTS)",
-  "Add leading '\\' to imported names (overrides removal)": "Ajouter un '\\' initial aux noms importés (prioritaire sur la suppression)"
+  "Add leading '\\' to imported names (overrides removal)": "Ajouter un '\\' initial aux noms importés (prioritaire sur la suppression)",
+  "Between 'use' groups (classes, functions, constants)": "Entre les groupes 'use' (classes, fonctions, constantes)",
+  "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "Lignes vides entre les groupes d'imports (nombre : Lignes vides › Entre les groupes 'use')",
+  "Remove unused 'use' statements": "Supprimer les instructions 'use' inutilisées"
 }
