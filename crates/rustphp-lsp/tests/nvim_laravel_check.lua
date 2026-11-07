@@ -84,6 +84,16 @@ end, 100) then
 end
 ok('diagnostics (' .. #vim.diagnostic.get(buf) .. ')')
 
+-- Library members need the project index: re-ask while completion is incomplete.
+local ready = vim.wait(timeout, function()
+  local result = request('textDocument/completion', find('$user->update', 7))
+  return result ~= nil and result.isIncomplete == false
+end, 1000)
+if not ready then
+  fail('project index (completion stayed incomplete)')
+end
+ok('index ready')
+
 local hover = request('textDocument/hover', find('validate(', 2))
 if not hover or not vim.inspect(hover):find('validate') then
   fail('hover ' .. vim.inspect(hover))
