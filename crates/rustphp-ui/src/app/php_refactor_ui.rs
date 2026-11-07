@@ -1202,6 +1202,26 @@ impl IdeApp {
     }
 }
 
+/// Where `$name` reads after sorted `edits` are applied (the name without `$`).
+pub(super) fn introduced_name_ranges(edits: &[(TextRange, String)], name: &str) -> Vec<TextRange> {
+    let mut ranges = Vec::new();
+    let mut delta: i64 = 0;
+    let dollar = format!("${name}");
+    for (range, text) in edits {
+        let start = i64::from(u32::from(range.start())) + delta;
+        for (idx, _) in text.match_indices(&dollar) {
+            let after = text[idx + dollar.len()..].chars().next();
+            if after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let s = (start + idx as i64 + 1) as u32;
+            ranges.push(TextRange::new(s.into(), (s + name.len() as u32).into()));
+        }
+        delta += text.len() as i64 - i64::from(u32::from(range.len()));
+    }
+    ranges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1433,24 +1453,4 @@ mod tests {
             .unwrap()
             .contains("use App\\Service\\User;"));
     }
-}
-
-/// Where `$name` reads after sorted `edits` are applied (the name without `$`).
-pub(super) fn introduced_name_ranges(edits: &[(TextRange, String)], name: &str) -> Vec<TextRange> {
-    let mut ranges = Vec::new();
-    let mut delta: i64 = 0;
-    let dollar = format!("${name}");
-    for (range, text) in edits {
-        let start = i64::from(u32::from(range.start())) + delta;
-        for (idx, _) in text.match_indices(&dollar) {
-            let after = text[idx + dollar.len()..].chars().next();
-            if after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                continue;
-            }
-            let s = (start + idx as i64 + 1) as u32;
-            ranges.push(TextRange::new(s.into(), (s + name.len() as u32).into()));
-        }
-        delta += text.len() as i64 - i64::from(u32::from(range.len()));
-    }
-    ranges
 }
