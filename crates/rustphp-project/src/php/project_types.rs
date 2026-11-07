@@ -1,9 +1,14 @@
 //! PHP project types of New Project and the Welcome screen: an empty PHP
 //! project, a Composer package (what `composer init` writes), a project from a
 //! Packagist template through `composer create-project` (Laravel, Symfony,
-//! Slim, …), a WordPress plugin and a Drupal module skeleton.
+//! Slim, …), a WordPress plugin and a Drupal module skeleton. The Laravel,
+//! Symfony and Drupal site wizards add the steps of [`super::framework_wizards`].
 
 use std::path::{Path, PathBuf};
+
+use super::framework_wizards::{
+    self as wizards, DrupalSiteOptions, LaravelOptions, SetupStep, SymfonyOptions,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PhpProjectType {
@@ -16,6 +21,8 @@ pub enum PhpProjectType {
     Symfony,
     WordPressPlugin,
     DrupalModule,
+    /// `drupal/recommended-project`, Drush and `drush site:install`.
+    DrupalSite,
     /// "PHP Project from Existing Files": open a folder, optionally with
     /// its web server / deployment setup.
     ExistingFiles,
@@ -48,7 +55,7 @@ pub const COMPOSER_TEMPLATES: &[(&str, &str)] = &[
 ];
 
 impl PhpProjectType {
-    pub const ALL: [PhpProjectType; 13] = [
+    pub const ALL: [PhpProjectType; 14] = [
         PhpProjectType::Empty,
         PhpProjectType::ComposerPackage,
         PhpProjectType::ComposerProject,
@@ -56,6 +63,7 @@ impl PhpProjectType {
         PhpProjectType::Symfony,
         PhpProjectType::WordPressPlugin,
         PhpProjectType::DrupalModule,
+        PhpProjectType::DrupalSite,
         PhpProjectType::WordPress,
         PhpProjectType::ExistingFiles,
         PhpProjectType::Html5,
@@ -73,6 +81,7 @@ impl PhpProjectType {
             PhpProjectType::Symfony => "Symfony",
             PhpProjectType::WordPressPlugin => "WordPress Plugin",
             PhpProjectType::DrupalModule => "Drupal Module",
+            PhpProjectType::DrupalSite => "Drupal Site",
             PhpProjectType::ExistingFiles => "PHP Project from Existing Files",
             PhpProjectType::WordPress => "WordPress",
             PhpProjectType::Html5 => "HTML5 Boilerplate",
@@ -93,6 +102,9 @@ impl PhpProjectType {
             PhpProjectType::Symfony => "composer create-project symfony/skeleton",
             PhpProjectType::WordPressPlugin => "A WordPress plugin skeleton",
             PhpProjectType::DrupalModule => "A Drupal module skeleton",
+            PhpProjectType::DrupalSite => {
+                "composer create-project drupal/recommended-project, Drush and site install"
+            }
             PhpProjectType::ExistingFiles => {
                 "Open existing sources, optionally with their web server and deployment"
             }
@@ -123,6 +135,7 @@ impl PhpProjectType {
         match self {
             PhpProjectType::Laravel => Some("laravel/laravel"),
             PhpProjectType::Symfony => Some("symfony/skeleton"),
+            PhpProjectType::DrupalSite => Some("drupal/recommended-project"),
             _ => None,
         }
     }
@@ -130,7 +143,10 @@ impl PhpProjectType {
     pub fn uses_create_project(self) -> bool {
         matches!(
             self,
-            PhpProjectType::ComposerProject | PhpProjectType::Laravel | PhpProjectType::Symfony
+            PhpProjectType::ComposerProject
+                | PhpProjectType::Laravel
+                | PhpProjectType::Symfony
+                | PhpProjectType::DrupalSite
         )
     }
 }
@@ -149,6 +165,10 @@ pub struct PhpProjectOptions {
     /// `composer create-project` template and optional version constraint.
     pub template: String,
     pub template_version: String,
+    /// Wizard options of the framework project types.
+    pub laravel: LaravelOptions,
+    pub symfony: SymfonyOptions,
+    pub drupal: DrupalSiteOptions,
 }
 
 impl Default for PhpProjectOptions {
@@ -160,6 +180,9 @@ impl Default for PhpProjectOptions {
             php_constraint: ">=8.2".into(),
             template: "laravel/laravel".into(),
             template_version: String::new(),
+            laravel: LaravelOptions::default(),
+            symfony: SymfonyOptions::default(),
+            drupal: DrupalSiteOptions::default(),
         }
     }
 }
@@ -177,6 +200,8 @@ pub struct PhpProjectPlan {
     /// `composer create-project …` run first (in the parent directory, with the
     /// project directory as its target); `None` for generated skeletons.
     pub create_project: Option<Vec<String>>,
+    /// Wizard steps run in the new project after `create_project`.
+    pub steps: Vec<SetupStep>,
     pub files: Vec<GeneratedFile>,
     /// Opened in the editor once the project is open.
     pub open: Option<PathBuf>,
@@ -269,6 +294,7 @@ pub fn plan(
     };
     let mut plan = PhpProjectPlan {
         create_project: None,
+        steps: Vec::new(),
         files: Vec::new(),
         open: None,
         download_wordpress: false,
@@ -313,11 +339,15 @@ pub fn plan(
             plan.files.push(file(".gitignore", "/vendor/\n".into()));
             plan.open = Some("src/Example.php".into());
         }
-        PhpProjectType::ComposerProject | PhpProjectType::Laravel | PhpProjectType::Symfony => {
-            let template = kind
-                .fixed_template()
-                .unwrap_or(options.template.trim())
-                .to_string();
+        PhpProjectType::ComposerProject
+        | PhpProjectType::Laravel
+        | PhpProjectType::Symfony
+        | PhpProjectType::DrupalSite => {
+            let template = match kind {
+                PhpProjectType::Laravel => options.laravel.starter_kit.template(),
+                _ => kind.fixed_template().unwrap_or(options.template.trim()),
+            }
+            .to_string();
             if let Some(problem) = package_problem(&template) {
                 return Err(problem);
             }
@@ -326,6 +356,22 @@ pub fn plan(
                 &options.template_version,
                 root,
             ));
+            plan.steps = match kind {
+                PhpProjectType::Laravel => wizards::laravel_steps(&options.laravel, name),
+                PhpProjectType::Symfony => wizards::symfony_steps(&options.symfony),
+                PhpProjectType::DrupalSite => {
+                    if let Some(problem) = wizards::drupal_problem(&options.drupal) {
+                        return Err(problem);
+                    }
+                    wizards::drupal_site_steps(&options.drupal, name)
+                }
+                _ => Vec::new(),
+            };
+            plan.open = match kind {
+                PhpProjectType::Laravel => Some("routes/web.php".into()),
+                PhpProjectType::DrupalSite => Some("composer.json".into()),
+                _ => None,
+            };
         }
         PhpProjectType::WordPressPlugin => {
             let slug = slug(name);

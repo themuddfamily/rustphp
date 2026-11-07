@@ -8,11 +8,15 @@ use super::project_dialogs::FileBrowser;
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::i18n::tr_static;
+use rustphp_project::php::framework_wizards::{
+    self as wizards, DrupalDatabase, LaravelDatabase, LaravelStarterKit, LaravelTesting, SetupStep,
+    StepTools, SymfonyDatabase, DRUPAL_PROFILES, SYMFONY_RELEASES,
+};
 use rustphp_project::php::project_types::{
     self as types, ExistingFilesServer, PhpProjectOptions, PhpProjectPlan, PhpProjectType,
     COMPOSER_TEMPLATES,
 };
-use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A running `composer create-project`.
@@ -20,6 +24,8 @@ pub(super) struct CreateProjectJob {
     lines: crossbeam_channel::Receiver<String>,
     done: crossbeam_channel::Receiver<Result<(), String>>,
     child: Arc<Mutex<Option<std::process::Child>>>,
+    /// Stops the remaining wizard steps.
+    cancel: Arc<AtomicBool>,
     root: PathBuf,
     plan: PhpProjectPlan,
     git_init: bool,
@@ -27,6 +33,7 @@ pub(super) struct CreateProjectJob {
 
 impl Drop for CreateProjectJob {
     fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
         if let Ok(mut child) = self.child.lock() {
             if let Some(child) = child.as_mut() {
                 let _ = child.kill();
@@ -65,107 +72,43 @@ impl NewPhpProjectState {
     }
 }
 
-/// Output lines, the exit result and the process of a started create-project.
+/// Output lines, the exit result, the running process and the cancel flag
+/// of a started create-project and its wizard steps.
 type StartedJob = (
     crossbeam_channel::Receiver<String>,
     crossbeam_channel::Receiver<Result<(), String>>,
     Arc<Mutex<Option<std::process::Child>>>,
+    Arc<AtomicBool>,
 );
 
+/// Runs `composer create-project` and the framework wizard's steps in the
+/// background (see [`wizards::run_setup`]).
 fn start_create_project(
-    composer: &Path,
-    args: &[String],
-    cwd: &Path,
+    tools: StepTools,
+    steps: Vec<SetupStep>,
+    root: &Path,
 ) -> Result<StartedJob, String> {
-    let mut command = std::process::Command::new(composer);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env("COMPOSER_NO_INTERACTION", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("Cannot start {}: {e}", composer.display()))?;
     let (line_tx, lines) = crossbeam_channel::unbounded();
-    for stream in [
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let tx = line_tx.clone();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stream)
-                .lines()
-                .map_while(Result::ok)
-            {
-                // Composer's --ansi colours: keep the text.
-                let plain = strip_ansi(&line);
-                if tx.send(plain).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    let child = Arc::new(Mutex::new(Some(child)));
     let (done_tx, done) = crossbeam_channel::bounded(1);
-    let waiter = child.clone();
-    std::thread::spawn(move || loop {
-        let status = {
-            let mut guard = waiter.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.as_mut().map(|c| c.try_wait()) {
-                Some(Ok(Some(status))) => Some(Ok(status)),
-                Some(Err(e)) => Some(Err(e.to_string())),
-                Some(Ok(None)) => None,
-                None => Some(Err("cancelled".into())),
-            }
-        };
-        match status {
-            Some(Ok(status)) if status.success() => {
-                let _ = done_tx.send(Ok(()));
-                return;
-            }
-            Some(Ok(status)) => {
-                let _ = done_tx.send(Err(format!("composer create-project failed ({status})")));
-                return;
-            }
-            Some(Err(e)) => {
-                let _ = done_tx.send(Err(e));
-                return;
-            }
-            None => std::thread::sleep(std::time::Duration::from_millis(100)),
-        }
-    });
-    Ok((lines, done, child))
+    let child = Arc::new(Mutex::new(None));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (slot, stop, root) = (child.clone(), cancel.clone(), root.to_path_buf());
+    std::thread::Builder::new()
+        .name("php-project-wizard".into())
+        .spawn(move || {
+            let tx = Mutex::new(line_tx);
+            let result = wizards::run_setup(&steps, &root, &tools, &slot, &stop, &|line| {
+                let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(line);
+            });
+            let _ = done_tx.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((lines, done, child, cancel))
 }
 
+#[cfg(test)]
 fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
+    wizards::strip_ansi(text)
 }
 
 impl IdeApp {
@@ -292,10 +235,18 @@ impl IdeApp {
                                 ui.add(egui::TextEdit::singleline(&mut st.options.template_version).hint_text("^11.0").desired_width(160.0)).labelled_by(label.id);
                                 ui.end_row();
                             }
-                            PhpProjectType::Laravel | PhpProjectType::Symfony => {
+                            PhpProjectType::Laravel => {
                                 let label = ui.label(tr_static("Version (optional):"));
                                 ui.add(egui::TextEdit::singleline(&mut st.options.template_version).desired_width(160.0)).labelled_by(label.id);
                                 ui.end_row();
+                                laravel_wizard_ui(ui, &mut st.options);
+                            }
+                            PhpProjectType::Symfony => symfony_wizard_ui(ui, &mut st.options),
+                            PhpProjectType::DrupalSite => {
+                                let label = ui.label(tr_static("Version (optional):"));
+                                ui.add(egui::TextEdit::singleline(&mut st.options.template_version).hint_text("^11").desired_width(160.0)).labelled_by(label.id);
+                                ui.end_row();
+                                drupal_site_wizard_ui(ui, &mut st.options);
                             }
                             _ => {}
                         }
@@ -316,7 +267,7 @@ impl IdeApp {
                     ui.horizontal(|ui| {
                         if running {
                             ui.spinner();
-                            ui.label(tr_static("composer create-project is running…"));
+                            ui.label(tr_static(if st.kind.uses_create_project() { "Creating the project with Composer…" } else { "composer create-project is running…" }));
                         }
                     });
                     egui::ScrollArea::vertical().id_salt("php_create_project_output").max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
@@ -390,13 +341,21 @@ impl IdeApp {
         let plan = types::plan(st.kind, &st.options, &root)?;
         if let Some(args) = &plan.create_project {
             let composer = types::find_composer(None).ok_or("Composer was not found on PATH")?;
+            let tools = StepTools {
+                composer,
+                php: super::project_setup::find_on_path("php").unwrap_or_else(|| "php".into()),
+                npm: super::project_setup::find_on_path("npm"),
+            };
             std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-            let (lines, done, child) = start_create_project(&composer, args, &parent)?;
-            st.output = vec![format!("$ composer {}", args.join(" "))];
+            let mut steps = vec![wizards::create_project_step(args.clone())];
+            steps.extend(plan.steps.iter().cloned());
+            let (lines, done, child, cancel) = start_create_project(tools, steps, &root)?;
+            st.output = Vec::new();
             st.job = Some(CreateProjectJob {
                 lines,
                 done,
                 child,
+                cancel,
                 root,
                 plan,
                 git_init: st.git_init,
@@ -421,6 +380,7 @@ impl IdeApp {
                 lines,
                 done,
                 child: Arc::new(Mutex::new(None)),
+                cancel: Arc::new(AtomicBool::new(false)),
                 root,
                 plan,
                 git_init: st.git_init,
@@ -548,6 +508,185 @@ impl IdeApp {
         }
         self.focus_editor = true;
         Ok(())
+    }
+}
+
+/// A labelled combo row of the wizard grids.
+fn wizard_combo<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    id: &str,
+    value: &mut T,
+    choices: &[T],
+    name: impl Fn(T) -> &'static str,
+) {
+    let label = ui.label(tr_static(label));
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(tr_static(name(*value)))
+        .show_ui(ui, |ui| {
+            for choice in choices {
+                ui.selectable_value(value, *choice, tr_static(name(*choice)));
+            }
+        })
+        .response
+        .combo_labelled(&label);
+    ui.end_row();
+}
+
+/// Laravel: starter kit, database, testing framework, npm build.
+fn laravel_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
+    let laravel = &mut options.laravel;
+    wizard_combo(
+        ui,
+        "Starter kit:",
+        "laravel_starter_kit",
+        &mut laravel.starter_kit,
+        &LaravelStarterKit::ALL,
+        LaravelStarterKit::label,
+    );
+    wizard_combo(
+        ui,
+        "Database:",
+        "laravel_database",
+        &mut laravel.database,
+        &LaravelDatabase::ALL,
+        LaravelDatabase::label,
+    );
+    ui.label(tr_static("Testing framework:"));
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut laravel.testing, LaravelTesting::Pest, "Pest");
+        ui.radio_value(&mut laravel.testing, LaravelTesting::PhpUnit, "PHPUnit");
+    });
+    ui.end_row();
+    ui.label("");
+    ui.checkbox(
+        &mut laravel.npm_build,
+        tr_static("Run npm install and npm run build"),
+    );
+    ui.end_row();
+}
+
+/// Symfony: release, webapp pack, Docker recipes, Doctrine database.
+fn symfony_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
+    let label = ui.label(tr_static("Version:"));
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut options.template_version)
+                .hint_text(tr_static("Latest stable"))
+                .desired_width(120.0),
+        )
+        .labelled_by(label.id);
+        let current = SYMFONY_RELEASES
+            .iter()
+            .find(|(version, _)| *version == options.template_version.trim())
+            .map_or(tr_static("Custom"), |(_, name)| tr_static(name));
+        egui::ComboBox::from_id_salt("symfony_release")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (version, name) in SYMFONY_RELEASES {
+                    if ui
+                        .selectable_label(
+                            options.template_version.trim() == *version,
+                            tr_static(name),
+                        )
+                        .clicked()
+                    {
+                        options.template_version = version.to_string();
+                    }
+                }
+            })
+            .response
+            .combo_named(tr_static("Symfony release"));
+    });
+    ui.end_row();
+    let symfony = &mut options.symfony;
+    ui.label(tr_static("Application:"));
+    ui.vertical(|ui| {
+        ui.radio_value(
+            &mut symfony.webapp,
+            false,
+            tr_static("Microservice, console or API (symfony/skeleton)"),
+        );
+        ui.radio_value(
+            &mut symfony.webapp,
+            true,
+            tr_static("Web application (composer require webapp)"),
+        );
+    });
+    ui.end_row();
+    wizard_combo(
+        ui,
+        "Database (Doctrine):",
+        "symfony_database",
+        &mut symfony.database,
+        &SymfonyDatabase::ALL,
+        SymfonyDatabase::label,
+    );
+    ui.label("");
+    ui.checkbox(&mut symfony.docker, tr_static("Add Docker Compose recipes"));
+    ui.end_row();
+}
+
+/// Drupal site: Drush, `drush site:install` with profile, database and admin account.
+fn drupal_site_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
+    let drupal = &mut options.drupal;
+    ui.label("");
+    ui.checkbox(&mut drupal.drush, tr_static("Install Drush"));
+    ui.end_row();
+    ui.label("");
+    ui.checkbox(
+        &mut drupal.site_install,
+        tr_static("Install the site (drush site:install)"),
+    );
+    ui.end_row();
+    if drupal.site_install {
+        drupal.drush = true;
+        let label = ui.label(tr_static("Install profile:"));
+        let current = DRUPAL_PROFILES
+            .iter()
+            .find(|(name, _)| *name == drupal.profile)
+            .map_or(drupal.profile.clone(), |(_, label)| {
+                tr_static(label).to_string()
+            });
+        egui::ComboBox::from_id_salt("drupal_profile")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (name, label) in DRUPAL_PROFILES {
+                    ui.selectable_value(&mut drupal.profile, name.to_string(), tr_static(label));
+                }
+            })
+            .response
+            .combo_labelled(&label);
+        ui.end_row();
+        wizard_combo(
+            ui,
+            "Database:",
+            "drupal_database",
+            &mut drupal.database,
+            &DrupalDatabase::ALL,
+            DrupalDatabase::label,
+        );
+        let label = ui.label(tr_static("Database URL:"));
+        ui.add(
+            egui::TextEdit::singleline(&mut drupal.db_url)
+                .hint_text(drupal.database.default_url())
+                .desired_width(300.0),
+        )
+        .labelled_by(label.id);
+        ui.end_row();
+        let label = ui.label(tr_static("Administrator:"));
+        ui.add(egui::TextEdit::singleline(&mut drupal.admin_user).desired_width(160.0))
+            .labelled_by(label.id);
+        ui.end_row();
+        let label = ui.label(tr_static("Password:"));
+        ui.add(
+            egui::TextEdit::singleline(&mut drupal.admin_password)
+                .password(true)
+                .hint_text(tr_static("generated by Drush"))
+                .desired_width(160.0),
+        )
+        .labelled_by(label.id);
+        ui.end_row();
     }
 }
 

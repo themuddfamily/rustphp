@@ -228,7 +228,11 @@ impl IdeApp {
                         .selected_text(&state.target)
                         .show_ui(ui, |ui| {
                             for target in ["latest", "first", "prev", "next", "current"] {
-                                ui.selectable_value(&mut state.target, target.into(), target);
+                                ui.selectable_value(
+                                    &mut state.target,
+                                    target.into(),
+                                    tr_static(target),
+                                );
                             }
                             for migration in &inventory.migrations {
                                 ui.selectable_value(

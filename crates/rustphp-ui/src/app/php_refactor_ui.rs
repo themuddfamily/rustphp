@@ -1003,7 +1003,7 @@ impl IdeApp {
                                 .selected_text(if st.return_type.is_empty() { "private" } else { &st.return_type })
                                 .show_ui(ui, |ui| {
                                     for value in ["private", "protected", "public"] {
-                                        ui.selectable_value(&mut st.return_type, value.to_string(), value);
+                                        ui.selectable_value(&mut st.return_type, value.to_string(), crate::i18n::tr_static(value));
                                     }
                                 }).combo_labelled(&visibility_label);
                         });

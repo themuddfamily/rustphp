@@ -32,7 +32,7 @@ class Mixed
         passthru("ls $file");
         extract($_GET);
         extract(['safe' => 1]);
-        $config = ['api_key' => 'sk_test_51H8z9QW4vF3x7c2L', 'password' => '${PASSWORD}', 'token' => '', 'setPassword' => 'bool'];
+        $config = ['api_key' => 'sk_test_51H8z9QW4vF3x7c2L', 'password' => '${PASSWORD}', 'token' => '', 'setPassword' => 'bool', 'user_password' => 'hashed'];
         return $checksum . $digest . $hash . $csrfToken . $nonce . $slot . $query . $prepared . $typed
             . get_class($client) . get_class($strict) . get_resource_type($context) . $safe . $config['api_key']
             . self::API_KEY . $this->placeholder;

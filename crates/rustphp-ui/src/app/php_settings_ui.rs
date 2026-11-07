@@ -783,7 +783,11 @@ impl IdeApp {
                             (Kind::Xdebug3, "Xdebug 3"),
                             (Kind::ZendDebugger, "Zend Debugger"),
                         ] {
-                            ui.selectable_value(&mut interpreter.debugger_kind, Some(kind), label);
+                            ui.selectable_value(
+                                &mut interpreter.debugger_kind,
+                                Some(kind),
+                                tr_static(label),
+                            );
                         }
                     })
                     .combo_labelled(&debugger_label);

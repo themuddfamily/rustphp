@@ -793,6 +793,10 @@ pub fn run_with(
     } else {
         workspace.scope()
     };
+    // Composer's vendor directory is library code (as in the IDE), whether
+    // or not a .gitignore in a Git repository hides it.
+    let mut scope = scope;
+    crate::php_inspect::exclude_composer_vendor(&project, &mut scope);
     let mut files = match collect_files_in(&project, &scope, args.changes) {
         Ok(f) => f,
         Err(e) => {
@@ -1752,6 +1756,34 @@ mod tests {
         );
         assert!(!a.output.exists());
     }
+    /// Outside Git (no .gitignore applies) Composer's vendor directory is
+    /// still library code: only the project's own PHP files are inspected.
+    #[test]
+    fn composer_vendor_is_not_inspected_without_git() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
+        std::fs::create_dir_all(dir.path().join("vendor/acme/lib")).unwrap();
+        std::fs::write(
+            dir.path().join("vendor/acme/lib/Lib.php"),
+            "<?php\nnew VendorMissing();\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.php"), "<?php\nnew AppMissing();\n").unwrap();
+        let outdir = tempfile::tempdir().unwrap();
+        let mut a = args(
+            dir.path(),
+            &outdir.path().join("reports"),
+            ReportFormat::Plain,
+        );
+        a.verbosity = 2;
+        let (_, output, _) = run_inspect(&a, &quiet_settings());
+        assert!(output.contains("AppMissing"), "{output}");
+        assert!(
+            !output.contains("VendorMissing") && !output.contains("vendor/acme"),
+            "{output}"
+        );
+    }
+
     #[test]
     fn composer_usage_report_emits_once_at_manifest_and_respects_explicit_file_scope() {
         let directory = tempfile::tempdir().unwrap();

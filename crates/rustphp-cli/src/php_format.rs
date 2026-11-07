@@ -12,9 +12,41 @@ use rustphp_settings::Settings;
 
 use crate::style::project_root_of;
 
+/// A PHP code style preset named instead of a `-s` file (`-s PSR-12`,
+/// `-s Laravel`, `-s Symfony`, `-s PER`): Settings › Code Style › PHP › Set from….
+pub fn php_style_preset(name: &str) -> Option<PhpStyle> {
+    let key = |text: &str| {
+        text.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let wanted = key(name);
+    let alias = match wanted.as_str() {
+        "per" | "percs" | "percodingstyle" => Some("PER Coding Style 2.0"),
+        "symfony" => Some("Symfony2"),
+        "psr2" | "psr1" => Some("PSR-1/PSR-2"),
+        "magento" => Some("Magento2"),
+        _ => None,
+    };
+    let preset = alias.or_else(|| {
+        rustphp_settings::php_style::PRESETS
+            .iter()
+            .copied()
+            .find(|preset| key(preset) == wanted)
+    })?;
+    PhpStyle::preset(preset)
+}
+
 /// A `-s` file for PHP: a full rustphp / RustPHP code-style export, an
-/// `.editorconfig`, or RustPHP settings (their `code_style.php`).
+/// `.editorconfig`, or RustPHP settings (their `code_style.php`); a name
+/// that is not a file may be a preset ([`php_style_preset`]).
 pub fn load_php_style_file(path: &Path) -> Result<Option<PhpStyle>, String> {
+    if !path.exists() {
+        if let Some(style) = path.to_str().and_then(php_style_preset) {
+            return Ok(Some(style));
+        }
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path
         .extension()
@@ -137,5 +169,27 @@ mod tests {
             assert!(php_style_for(&loose, &Settings::default(), None, false).is_err());
         }
         assert!(php_style_for(&loose, &Settings::default(), None, true).is_ok());
+    }
+
+    #[test]
+    fn preset_names_select_php_code_styles() {
+        let source = "<?php\n\nrequire __DIR__.'/../vendor/autoload.php';\n";
+        let laravel = load_php_style_file(Path::new("Laravel")).unwrap().unwrap();
+        // Pint's `concat_space: none`.
+        assert_eq!(format_php_text(source, &laravel).unwrap(), None);
+        let psr12 = load_php_style_file(Path::new("psr-12")).unwrap().unwrap();
+        assert_eq!(
+            format_php_text(source, &psr12).unwrap().unwrap(),
+            "<?php\n\nrequire __DIR__ . '/../vendor/autoload.php';\n"
+        );
+        for name in ["PER", "Symfony", "symfony2", "Drupal", "WordPress", "psr2"] {
+            assert!(php_style_preset(name).is_some(), "{name}");
+        }
+        assert!(php_style_preset("NoSuchStyle").is_none());
+        // An existing file of that name is still read as a file.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Laravel");
+        std::fs::write(&file, "not a style").unwrap();
+        assert!(load_php_style_file(&file).unwrap().is_none());
     }
 }

@@ -75,6 +75,14 @@ For example (replace the placeholder hashes/revisions with actual values):
 }
 ```
 
+`scripts/qa/php_golden_bundle.py` builds such a bundle reproducibly from
+pinned checkouts (`--corpus NAME=URL@REVISION:DIR`, repeatable): it copies the
+UTF-8 `*.php` sources, runs the committed dumper with the pinned nikic install,
+omits and counts rejected files, writes the manifest and a deterministic
+archive, and prints its SHA-256. The hook can be exercised end to end without
+uploading anything by serving the archive from a loopback HTTPS server whose
+self-signed certificate is trusted for that run only (`SSL_CERT_FILE`).
+
 Use a gzip tar archive with ordinary files/directories only, relative paths and
 no symlinks/hardlinks/devices. Limits: 128 MiB compressed, 256 MiB expanded and
 50,000 declared sources. The archive is treated as data: CI never runs its PHP,
@@ -87,6 +95,19 @@ return failure for them. `scripts/qa/php_golden_ci.py` makes its summary a stric
 gate: every declared file must match, with zero lossy CSTs, lowering failures,
 parser rejections, mismatches or skipped files. A missing/ambiguous summary also
 fails. The fixed Rust test is assertion-based and is gated directly.
+
+## Local end-to-end run (2026-11-07)
+
+`scripts/qa/php-golden.sh --corpus-url https://localhost:18443/… --corpus-sha256 9bf2e7a4…8e9f`
+ran as CI would (Rust 1.95.0, two CPUs, nice 10) against a bundle built with
+`php_golden_bundle.py` from laravel/framework v13.40.0
+(`1449bf241017087fbd38c118ecaabef3f6797fdc`) and the php-src php-8.5.12 PHPT
+`--FILE--` sections (`136e049ac10b032c83018e65b63b6df858943750`), served from a
+loopback HTTPS server trusted through `SSL_CERT_FILE`: the 21 fixed goldens
+passed and 23,558/23,558 corpus files had identical ASTs with zero lossy CSTs,
+lowering failures, rejections or skips (178 nikic-rejected and 108 non-UTF-8
+php-src inputs omitted by the bundle and recorded in its notes). No workflow was
+dispatched and nothing was uploaded.
 
 ## Remaining corpus work
 

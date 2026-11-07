@@ -120,7 +120,15 @@ impl PhpState {
 
     fn inspection_options(&self) -> rustphp_analysis::php::Options {
         let root = self.action_root.read().clone();
+        // The project's PHP language level, as the IDE and `rustphp inspect`
+        // use it (version-dependent stub signatures such as explode()).
+        let level = root.as_deref().map(|root| {
+            let settings = rustphp_project::php::project_settings::PhpProjectSettings::load(root);
+            let (major, minor) = settings.effective_level(root).version();
+            (major as u8, minor as u8)
+        });
         rustphp_analysis::php::Options {
+            level,
             composer: root
                 .as_deref()
                 .and_then(rustphp_analysis::php::composer::ComposerFacts::load)
@@ -458,7 +466,10 @@ fn handle_inner(
                     value
                 })
                 .collect();
-            Ok(json!({"isIncomplete": completion.more_on_second_press, "items": items}))
+            // While the project index (vendor, stubs) is still being built the
+            // list lacks inherited and library members: clients ask again.
+            let indexing = state.project.read().is_none();
+            Ok(json!({"isIncomplete": completion.more_on_second_press || indexing, "items": items}))
         }
         "textDocument/signatureHelp" => {
             let Some(help) = rustphp_semantic::php::signature::signature_help(&db, &path, at()?)

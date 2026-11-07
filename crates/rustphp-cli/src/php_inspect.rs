@@ -19,16 +19,45 @@ use serde::{Deserialize, Serialize};
 
 // Bump when native inspection behavior changes without a package-version bump.
 // Legacy caches must not hide newly implemented native rules on unchanged files.
-const INSPECTION_CACHE_SCHEMA: &str = "php-native-inspections-2026-10-30";
+const INSPECTION_CACHE_SCHEMA: &str = "php-native-inspections-2026-11-07";
 
 /// The PHP side of an inspection run.
 pub struct PhpInspector {
     pub project: ProjectIndex,
     pub db: PhpDb,
     pub policy: Option<Policy>,
+    /// The effective PHP language level of the project.
+    level: (u8, u8),
     unchecked_exceptions: Option<Vec<String>>,
     throws_depth: Option<u32>,
     cache: Option<ResultCache>,
+}
+
+/// PSR-4 roots of Project Structure (Sources roots with a package prefix),
+/// as the IDE passes them; a project without Composer or prefixes is one
+/// root without a prefix.
+fn root_prefixes(root: &Path, has_composer: bool) -> Vec<(String, PathBuf)> {
+    let model = rustphp_project::project::ProjectModel::load(root);
+    let prefixes: Vec<(String, PathBuf)> = model
+        .package_prefixes
+        .iter()
+        .map(|(dir, prefix)| (prefix.clone(), dir.clone()))
+        .collect();
+    if prefixes.is_empty() && !has_composer {
+        return vec![(String::new(), root.to_path_buf())];
+    }
+    prefixes
+}
+
+/// Composer's vendor directory is library code (as in the IDE), whether or
+/// not a `.gitignore` in a Git repository hides it from the walk.
+pub fn exclude_composer_vendor(project: &Path, scope: &mut rustphp_project::ProjectScope) {
+    if let Some(facts) = rustphp_analysis::php::composer::ComposerFacts::load(project) {
+        if !scope.excluded.contains(&facts.vendor_dir) {
+            scope.excluded.push(facts.vendor_dir.clone());
+            scope.excluded.sort();
+        }
+    }
 }
 
 /// Cached diagnostics of one file.
@@ -138,7 +167,10 @@ impl PhpInspector {
                 db.model_helper_policy()
             ),
         });
+        let settings = rustphp_project::php::project_settings::PhpProjectSettings::load(project);
+        let (major, minor) = settings.effective_level(project).version();
         PhpInspector {
+            level: (major as u8, minor as u8),
             project: index,
             db,
             policy,
@@ -188,17 +220,19 @@ impl PhpInspector {
             })
             .collect();
         if out.is_empty() {
+            let composer = rustphp_analysis::php::composer::ComposerFacts::load(&self.project.root)
+                .map(std::sync::Arc::new);
             let mut problems = rustphp_analysis::php::inspect_with(
                 &self.db,
                 path,
                 &rustphp_analysis::php::Options {
                     unchecked_exceptions: self.unchecked_exceptions.clone(),
                     throws_depth: self.throws_depth,
-                    composer: rustphp_analysis::php::composer::ComposerFacts::load(
-                        &self.project.root,
-                    )
-                    .map(std::sync::Arc::new),
-                    root_prefixes: vec![(String::new(), self.project.root.clone())],
+                    // The project's language level, as in the IDE (explode()
+                    // returns `array` from PHP 8.0, not `array|false`).
+                    level: Some(self.level),
+                    root_prefixes: root_prefixes(&self.project.root, composer.is_some()),
+                    composer,
                     ..Default::default()
                 },
             );
@@ -370,6 +404,36 @@ mod tests {
             describe("PhpUndefinedClassInspection").unwrap().1,
             "PHP|Undefined symbols"
         );
+    }
+
+    /// A namespaced helper at the root of a Composer project (Laravel's
+    /// `_ide_helper_models.php`) is outside every PSR-4 root, as in the IDE.
+    #[test]
+    fn psr4_roots_follow_composer_and_project_structure() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("composer.json"),
+            r#"{"require":{"php":"^8.2"},"autoload":{"psr-4":{"App\\":"app/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.path().join("app/Models")).unwrap();
+        let helper = project.path().join("_ide_helper_models.php");
+        let text = "<?php\nnamespace App\\Models;\n\nclass User\n{\n}\n";
+        std::fs::write(&helper, text).unwrap();
+        let inspector = PhpInspector::new(project.path(), None, None, "default");
+        assert!(inspector
+            .diagnostics(&helper, text)
+            .iter()
+            .all(|d| d.code.as_str() != "PhpPsr4MismatchInspection"));
+        // Inside the PSR-4 root the check still applies.
+        let wrong = project.path().join("app/Models/Wrong.php");
+        let text = "<?php\nnamespace App\\Other;\n\nclass Wrong\n{\n}\n";
+        std::fs::write(&wrong, text).unwrap();
+        assert!(inspector
+            .diagnostics(&wrong, text)
+            .iter()
+            .any(|d| d.code.as_str() == "PhpPsr4MismatchInspection"));
+        assert_eq!(inspector.level, (8, 2));
     }
 
     #[test]
