@@ -63,6 +63,15 @@ fn pure_at(node: &PhpSyntaxNode, depth: usize) -> bool {
                 T::LNumber | T::DNumber | T::ConstantEncapsedString
             )
         }),
+        // A plain variable read has no effect of its own: it can be rendered
+        // in place without evaluation-order staging.
+        Some(N::Variable) => {
+            let mut tokens = sig_tokens(node);
+            tokens
+                .next()
+                .is_some_and(|token| tkind(&token) == T::Variable)
+                && tokens.next().is_none()
+        }
         Some(N::ConstFetch) => matches!(
             node.text().to_string().trim().to_ascii_lowercase().as_str(),
             "true" | "false" | "null"

@@ -835,6 +835,15 @@ fn text_occurrences(path: &Path, root: &PhpSyntaxNode, symbol: &Symbol, out: &mu
         if tkind(&token) != T::Comment {
             continue;
         }
+        // A variable's comments are the ones of its own scope.
+        if let Symbol::Variable { scopes, .. } = symbol {
+            if !scopes
+                .iter()
+                .any(|scope| scope.contains_range(token.text_range()))
+            {
+                continue;
+            }
+        }
         let comment = token.text();
         let base = usize::from(token.text_range().start());
         let bytes = comment.as_bytes();
