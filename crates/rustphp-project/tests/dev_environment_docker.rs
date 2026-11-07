@@ -119,7 +119,10 @@ fn ddev_lando_and_dev_container_interpreters_run_php_in_running_containers() {
     .unwrap();
     std::fs::write(root.join("marker.txt"), "rustphp-marker\n").unwrap();
     // World-readable for the Lando web user.
-    let _ = Command::new("chmod").args(["-R", "a+rX"]).arg(&root).status();
+    let _ = Command::new("chmod")
+        .args(["-R", "a+rX"])
+        .arg(&root)
+        .status();
     let root = root.canonicalize().unwrap();
     let root_text = root.to_string_lossy().into_owned();
     let mut containers = Containers(Vec::new());
@@ -160,10 +163,33 @@ fn ddev_lando_and_dev_container_interpreters_run_php_in_running_containers() {
     containers.0.push(lando.clone());
     let devcontainer = match std::env::var_os("RUSTPHP_DEVCONTAINER_CLI") {
         Some(cli) => {
-            let mut command = Command::new(cli);
-            command.args(["up", "--workspace-folder"]).arg(&root);
-            let (code, out, err) = run(command, Duration::from_secs(300));
-            assert_eq!(code, Some(0), "devcontainer up: {out}\n{err}");
+            // Output goes to a file: the CLI leaves helpers (`docker events`)
+            // holding inherited pipes after it exits.
+            let log = base.join(format!("{name}-devcontainer-up.log"));
+            let file = std::fs::File::create(&log).unwrap();
+            let mut child = Command::new(cli)
+                .args(["up", "--workspace-folder"])
+                .arg(&root)
+                .stdin(Stdio::null())
+                .stdout(file.try_clone().unwrap())
+                .stderr(file)
+                .spawn()
+                .unwrap();
+            let started = Instant::now();
+            let code = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status.code();
+                }
+                if started.elapsed() > Duration::from_secs(300) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            };
+            let output = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_file(&log);
+            assert_eq!(code, Some(0), "devcontainer up: {output}");
             let id = docker(&[
                 "ps",
                 "-q",
@@ -191,8 +217,18 @@ fn ddev_lando_and_dev_container_interpreters_run_php_in_running_containers() {
     };
     containers.0.push(devcontainer.clone());
     let ids = [
-        (DevEnvironmentKind::Ddev, full_id(&ddev), "/var/www/html", "root"),
-        (DevEnvironmentKind::Lando, full_id(&lando), "/app", "www-data"),
+        (
+            DevEnvironmentKind::Ddev,
+            full_id(&ddev),
+            "/var/www/html",
+            "root",
+        ),
+        (
+            DevEnvironmentKind::Lando,
+            full_id(&lando),
+            "/app",
+            "www-data",
+        ),
         (
             DevEnvironmentKind::DevContainer,
             full_id(&devcontainer),
