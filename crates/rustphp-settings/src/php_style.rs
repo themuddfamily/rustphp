@@ -95,7 +95,10 @@ impl PhpOption {
     /// rustphp key differs from their option name are mapped in
     /// [`EDITORCONFIG_KEYS`]; generic IDE options use `ij_*`).
     pub fn editorconfig_key(&self) -> String {
-        if let Some((_, key)) = EDITORCONFIG_KEYS.iter().find(|(name, _)| *name == self.name) {
+        if let Some((_, key)) = EDITORCONFIG_KEYS
+            .iter()
+            .find(|(name, _)| *name == self.name)
+        {
             return key.to_string();
         }
         format!("ij_php_{}", self.name.to_ascii_lowercase())
@@ -166,40 +169,127 @@ pub const EDITORCONFIG_KEYS: &[(&str, &str)] = &[
     ("SMART_TABS", "ij_smart_tabs"),
     ("WRAP_ON_TYPING", "ij_wrap_on_typing"),
     ("FORMATTER_TAGS_ENABLED", "ij_formatter_tags_enabled"),
-    ("SPACE_AROUND_ASSIGNMENT_OPERATORS", "ij_php_spaces_around_assignment_operators"),
-    ("SPACE_AROUND_LOGICAL_OPERATORS", "ij_php_spaces_around_logical_operators"),
-    ("SPACE_AROUND_EQUALITY_OPERATORS", "ij_php_spaces_around_equality_operators"),
-    ("SPACE_AROUND_RELATIONAL_OPERATORS", "ij_php_spaces_around_relational_operators"),
-    ("SPACE_AROUND_BITWISE_OPERATORS", "ij_php_spaces_around_bitwise_operators"),
-    ("SPACE_AROUND_ADDITIVE_OPERATORS", "ij_php_spaces_around_additive_operators"),
-    ("SPACE_AROUND_MULTIPLICATIVE_OPERATORS", "ij_php_spaces_around_multiplicative_operators"),
-    ("SPACE_AROUND_SHIFT_OPERATORS", "ij_php_spaces_around_shift_operators"),
-    ("SPACE_AROUND_UNARY_OPERATOR", "ij_php_spaces_around_unary_operator"),
-    ("SPACE_AROUND_NULL_COALESCE_OPERATOR", "ij_php_spaces_around_null_coalesce_operator"),
+    (
+        "SPACE_AROUND_ASSIGNMENT_OPERATORS",
+        "ij_php_spaces_around_assignment_operators",
+    ),
+    (
+        "SPACE_AROUND_LOGICAL_OPERATORS",
+        "ij_php_spaces_around_logical_operators",
+    ),
+    (
+        "SPACE_AROUND_EQUALITY_OPERATORS",
+        "ij_php_spaces_around_equality_operators",
+    ),
+    (
+        "SPACE_AROUND_RELATIONAL_OPERATORS",
+        "ij_php_spaces_around_relational_operators",
+    ),
+    (
+        "SPACE_AROUND_BITWISE_OPERATORS",
+        "ij_php_spaces_around_bitwise_operators",
+    ),
+    (
+        "SPACE_AROUND_ADDITIVE_OPERATORS",
+        "ij_php_spaces_around_additive_operators",
+    ),
+    (
+        "SPACE_AROUND_MULTIPLICATIVE_OPERATORS",
+        "ij_php_spaces_around_multiplicative_operators",
+    ),
+    (
+        "SPACE_AROUND_SHIFT_OPERATORS",
+        "ij_php_spaces_around_shift_operators",
+    ),
+    (
+        "SPACE_AROUND_UNARY_OPERATOR",
+        "ij_php_spaces_around_unary_operator",
+    ),
+    (
+        "SPACE_AROUND_NULL_COALESCE_OPERATOR",
+        "ij_php_spaces_around_null_coalesce_operator",
+    ),
     ("SPACE_AROUND_ARROW", "ij_php_spaces_around_arrow"),
-    ("SPACE_AROUND_PIPE_IN_UNION_TYPE", "ij_php_spaces_around_pipe_in_union_type"),
-    ("SPACE_BEFORE_CLASS_LBRACE", "ij_php_space_before_class_left_brace"),
-    ("SPACE_BEFORE_METHOD_LBRACE", "ij_php_space_before_method_left_brace"),
-    ("SPACE_BEFORE_IF_LBRACE", "ij_php_space_before_if_left_brace"),
-    ("SPACE_BEFORE_ELSE_LBRACE", "ij_php_space_before_else_left_brace"),
-    ("SPACE_BEFORE_FOR_LBRACE", "ij_php_space_before_for_left_brace"),
-    ("SPACE_BEFORE_SWITCH_LBRACE", "ij_php_space_before_switch_left_brace"),
-    ("SPACE_BEFORE_TRY_LBRACE", "ij_php_space_before_try_left_brace"),
-    ("SPACE_WITHIN_PARENTHESES", "ij_php_spaces_within_parentheses"),
+    (
+        "SPACE_AROUND_PIPE_IN_UNION_TYPE",
+        "ij_php_spaces_around_pipe_in_union_type",
+    ),
+    (
+        "SPACE_BEFORE_CLASS_LBRACE",
+        "ij_php_space_before_class_left_brace",
+    ),
+    (
+        "SPACE_BEFORE_METHOD_LBRACE",
+        "ij_php_space_before_method_left_brace",
+    ),
+    (
+        "SPACE_BEFORE_IF_LBRACE",
+        "ij_php_space_before_if_left_brace",
+    ),
+    (
+        "SPACE_BEFORE_ELSE_LBRACE",
+        "ij_php_space_before_else_left_brace",
+    ),
+    (
+        "SPACE_BEFORE_FOR_LBRACE",
+        "ij_php_space_before_for_left_brace",
+    ),
+    (
+        "SPACE_BEFORE_SWITCH_LBRACE",
+        "ij_php_space_before_switch_left_brace",
+    ),
+    (
+        "SPACE_BEFORE_TRY_LBRACE",
+        "ij_php_space_before_try_left_brace",
+    ),
+    (
+        "SPACE_WITHIN_PARENTHESES",
+        "ij_php_spaces_within_parentheses",
+    ),
     ("SPACE_WITHIN_BRACKETS", "ij_php_spaces_within_brackets"),
-    ("SPACE_WITHIN_ARRAY_INITIALIZER_BRACES", "ij_php_spaces_within_array_initializer_braces"),
+    (
+        "SPACE_WITHIN_ARRAY_INITIALIZER_BRACES",
+        "ij_php_spaces_within_array_initializer_braces",
+    ),
     ("BRACE_STYLE", "ij_php_block_brace_style"),
-    ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "ij_php_call_parameters_new_line_after_left_paren"),
-    ("CALL_PARAMETERS_RPAREN_ON_NEXT_LINE", "ij_php_call_parameters_right_paren_on_new_line"),
-    ("METHOD_PARAMETERS_LPAREN_ON_NEXT_LINE", "ij_php_method_parameters_new_line_after_left_paren"),
-    ("METHOD_PARAMETERS_RPAREN_ON_NEXT_LINE", "ij_php_method_parameters_right_paren_on_new_line"),
-    ("PLACE_SEMICOLON_ON_NEW_LINE_FOR_CHAIN", "ij_php_multiline_chained_calls_semicolon_on_new_line"),
-    ("ARRAY_INITIALIZER_LBRACE_ON_NEXT_LINE", "ij_php_array_initializer_new_line_after_left_brace"),
-    ("ARRAY_INITIALIZER_RBRACE_ON_NEXT_LINE", "ij_php_array_initializer_right_brace_on_new_line"),
+    (
+        "CALL_PARAMETERS_LPAREN_ON_NEXT_LINE",
+        "ij_php_call_parameters_new_line_after_left_paren",
+    ),
+    (
+        "CALL_PARAMETERS_RPAREN_ON_NEXT_LINE",
+        "ij_php_call_parameters_right_paren_on_new_line",
+    ),
+    (
+        "METHOD_PARAMETERS_LPAREN_ON_NEXT_LINE",
+        "ij_php_method_parameters_new_line_after_left_paren",
+    ),
+    (
+        "METHOD_PARAMETERS_RPAREN_ON_NEXT_LINE",
+        "ij_php_method_parameters_right_paren_on_new_line",
+    ),
+    (
+        "PLACE_SEMICOLON_ON_NEW_LINE_FOR_CHAIN",
+        "ij_php_multiline_chained_calls_semicolon_on_new_line",
+    ),
+    (
+        "ARRAY_INITIALIZER_LBRACE_ON_NEXT_LINE",
+        "ij_php_array_initializer_new_line_after_left_brace",
+    ),
+    (
+        "ARRAY_INITIALIZER_RBRACE_ON_NEXT_LINE",
+        "ij_php_array_initializer_right_brace_on_new_line",
+    ),
     ("DOWHILE_BRACE_FORCE", "ij_php_do_while_brace_force"),
     ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "ij_php_align_assignments"),
-    ("KEEP_BLANK_LINES_BEFORE_RBRACE", "ij_php_keep_blank_lines_before_right_brace"),
-    ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "ij_php_blank_lines_before_return_statement"),
+    (
+        "KEEP_BLANK_LINES_BEFORE_RBRACE",
+        "ij_php_keep_blank_lines_before_right_brace",
+    ),
+    (
+        "BLANK_LINE_BEFORE_RETURN_STATEMENT",
+        "ij_php_blank_lines_before_return_statement",
+    ),
     ("IMPORTS_SORT_ALGORITHM", "ij_php_import_sorting"),
 ];
 
@@ -1153,9 +1243,15 @@ mod tests {
             "root = true\n\n[*.py]\nindent_size = 7\n\n{}",
             style.editorconfig()
         );
-        assert!(text.contains("ij_php_spaces_within_parentheses = true"), "{text}");
+        assert!(
+            text.contains("ij_php_spaces_within_parentheses = true"),
+            "{text}"
+        );
         assert!(text.contains("indent_style = tab"));
-        assert!(!text.contains("ij_php_use_tab_character"), "standard key only");
+        assert!(
+            !text.contains("ij_php_use_tab_character"),
+            "standard key only"
+        );
         assert!(text.contains("ij_php_block_brace_style = end_of_line"));
         let mut back = PhpStyle::default();
         assert_eq!(back.import_editorconfig(&text), OPTIONS.len());
@@ -1203,7 +1299,10 @@ mod tests {
         assert_eq!(style.number("BLANK_LINES_BETWEEN_IMPORTS"), 2);
         assert_eq!(style.number("CONTINUATION_INDENT_SIZE"), 8);
         let text = style.editorconfig();
-        assert!(text.contains("ij_php_blank_lines_before_return_statement = 1"), "{text}");
+        assert!(
+            text.contains("ij_php_blank_lines_before_return_statement = 1"),
+            "{text}"
+        );
         assert!(text.contains("ij_php_import_sorting = alphabetic"));
         assert!(text.contains("ij_continuation_indent_size = 8"));
         // The pre-rustphp-named key and the old sort value still import.
@@ -1220,25 +1319,51 @@ mod tests {
     fn presets_follow_their_standards() {
         let laravel = PhpStyle::preset("Laravel").unwrap();
         assert!(!laravel.flag("CONCAT_SPACES") && laravel.flag("SPACE_AFTER_UNARY_NOT"));
-        assert_eq!(laravel.number("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME"), 2);
+        assert_eq!(
+            laravel.number("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME"),
+            2
+        );
         assert!(laravel.flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE"));
         let symfony = PhpStyle::preset("Symfony2").unwrap();
-        assert!(!symfony.flag("CONCAT_SPACES") && symfony.flag("BLANK_LINE_BEFORE_RETURN_STATEMENT"));
+        assert!(
+            !symfony.flag("CONCAT_SPACES") && symfony.flag("BLANK_LINE_BEFORE_RETURN_STATEMENT")
+        );
         let per = PhpStyle::preset("PER Coding Style 2.0").unwrap();
-        assert!(per.flag("COMMA_AFTER_LAST_CLOSURE_USE_VAR") && !per.flag("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS"));
+        assert!(
+            per.flag("COMMA_AFTER_LAST_CLOSURE_USE_VAR")
+                && !per.flag("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS")
+        );
         let psr2 = PhpStyle::preset("PSR-1/PSR-2").unwrap();
         assert_eq!(psr2.number("BLANK_LINES_AFTER_OPENING_TAG"), 0);
-        assert!(!PhpStyle::preset("Magento2").unwrap().flag("SPACE_AFTER_TYPE_CAST"));
-        assert_eq!(PhpStyle::preset("Joomla").unwrap().number("RIGHT_MARGIN"), 150);
-        assert!(PhpStyle::preset("Joomla").unwrap().flag("WHILE_ON_NEW_LINE"));
-        assert!(PhpStyle::preset("PEAR").unwrap().flag("ALIGN_CONSECUTIVE_ASSIGNMENTS"));
-        assert!(PhpStyle::preset("Zend").unwrap().flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE"));
-        assert!(!PhpStyle::preset("CakePHP").unwrap().flag("SPACE_AFTER_TYPE_CAST"));
-        assert!(PhpStyle::preset("WordPress").unwrap().flag("ALIGN_KEY_VALUE_PAIRS"));
+        assert!(!PhpStyle::preset("Magento2")
+            .unwrap()
+            .flag("SPACE_AFTER_TYPE_CAST"));
+        assert_eq!(
+            PhpStyle::preset("Joomla").unwrap().number("RIGHT_MARGIN"),
+            150
+        );
+        assert!(PhpStyle::preset("Joomla")
+            .unwrap()
+            .flag("WHILE_ON_NEW_LINE"));
+        assert!(PhpStyle::preset("PEAR")
+            .unwrap()
+            .flag("ALIGN_CONSECUTIVE_ASSIGNMENTS"));
+        assert!(PhpStyle::preset("Zend")
+            .unwrap()
+            .flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE"));
+        assert!(!PhpStyle::preset("CakePHP")
+            .unwrap()
+            .flag("SPACE_AFTER_TYPE_CAST"));
+        assert!(PhpStyle::preset("WordPress")
+            .unwrap()
+            .flag("ALIGN_KEY_VALUE_PAIRS"));
         assert!(PhpStyle::preset("Drupal").unwrap().flag("ELSE_ON_NEW_LINE"));
         // Presets never touch the arrangement rules.
         for name in PRESETS {
-            assert_eq!(PhpStyle::preset(name).unwrap().arrangement, Arrangement::default());
+            assert_eq!(
+                PhpStyle::preset(name).unwrap().arrangement,
+                Arrangement::default()
+            );
         }
     }
 

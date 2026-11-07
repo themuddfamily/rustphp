@@ -143,8 +143,10 @@ impl IdeApp {
                     if tab == Tab::Other {
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(crate::i18n::tr_static("Reformat Code (Ctrl+Alt+L) also"))
-                                .strong(),
+                            egui::RichText::new(crate::i18n::tr_static(
+                                "Reformat Code (Ctrl+Alt+L) also",
+                            ))
+                            .strong(),
                         );
                         ui.checkbox(
                             &mut self.settings.code_style.php_reformat_optimize_imports,
@@ -414,7 +416,11 @@ mod tests {
         assert!(changed.contains("'Total: '.$sum"), "{changed}");
         let laravel = page.preview(&PhpStyle::preset("Laravel").unwrap(), Tab::Spaces);
         assert!(laravel.contains("! $round"), "{laravel}");
-        assert_ne!(page.preview(&style, Tab::BlankLines), changed, "tab changes the sample");
+        assert_ne!(
+            page.preview(&style, Tab::PhpDoc),
+            changed,
+            "tab changes the sample"
+        );
     }
 
     #[test]

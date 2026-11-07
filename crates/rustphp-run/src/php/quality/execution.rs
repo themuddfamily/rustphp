@@ -280,7 +280,8 @@ mod tests {
             .map(std::path::PathBuf::from)
             .or_else(|| {
                 std::env::var_os("HOME").map(|home| {
-                    Path::new(&home).join(".local/share/rustphp-tools/php-cs-fixer/php-cs-fixer.phar")
+                    Path::new(&home)
+                        .join(".local/share/rustphp-tools/php-cs-fixer/php-cs-fixer.phar")
                 })
             })
             .filter(|path| path.is_file());
@@ -288,7 +289,19 @@ mod tests {
             eprintln!("php-cs-fixer phar not vendored; skipping");
             return;
         };
-        let dir = tempfile::tempdir().unwrap();
+        // The project must be on a path the Docker daemon can bind-mount
+        // (a snap daemon cannot see this process's /tmp): under the
+        // persistent tools directory, removed with `dir`.
+        let contexts = phar
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("docker-ctx");
+        std::fs::create_dir_all(&contexts).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("rustphp-format-test-")
+            .tempdir_in(&contexts)
+            .unwrap();
         let root = dir.path().join("app");
         std::fs::create_dir_all(root.join("tools")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -310,7 +323,10 @@ mod tests {
         };
         registry.interpreters.interpreters.push(interpreter);
         let config = ToolConfig {
-            path: root.join("tools/php-cs-fixer.phar").to_string_lossy().into(),
+            path: root
+                .join("tools/php-cs-fixer.phar")
+                .to_string_lossy()
+                .into(),
             timeout_secs: 120,
             ..ToolConfig::for_tool(QualityTool::PhpCsFixer)
         };
@@ -329,7 +345,10 @@ mod tests {
         .unwrap()
         .expect("a Docker interpreter formats remotely");
         let line = command.command_line();
-        assert!(line.contains("/opt/project/tools/php-cs-fixer.phar"), "{line}");
+        assert!(
+            line.contains("/opt/project/tools/php-cs-fixer.phar"),
+            "{line}"
+        );
         assert!(!line.contains(source), "source travels over stdin: {line}");
         let formatted = quality::format_text(
             QualityTool::PhpCsFixer,
@@ -351,9 +370,11 @@ mod tests {
             "the file on disk is untouched"
         );
         assert!(
-            !root.join("src").read_dir().unwrap().any(|e| {
-                e.unwrap().file_name() != "Sample.php"
-            }),
+            !root
+                .join("src")
+                .read_dir()
+                .unwrap()
+                .any(|e| { e.unwrap().file_name() != "Sample.php" }),
             "no staging copy in the project"
         );
     }

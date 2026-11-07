@@ -764,8 +764,14 @@ mod tests {
         .unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(root);
         app.settings.code_style.optimize_imports_on_save = true;
-        app.settings.code_style.php.set("IMPORTS_SORT_ALGORITHM", "length");
-        app.settings.code_style.php.set("IMPORTS_BLANK_LINE_BETWEEN_GROUPS", "false");
+        app.settings
+            .code_style
+            .php
+            .set("IMPORTS_SORT_ALGORITHM", "length");
+        app.settings
+            .code_style
+            .php
+            .set("IMPORTS_BLANK_LINE_BETWEEN_GROUPS", "false");
         app.open_file(&file);
         let i = app.active.unwrap();
         let end = app.tabs[i].state.doc.len();

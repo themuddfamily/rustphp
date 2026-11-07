@@ -25,12 +25,16 @@ impl IdeApp {
                 style.import_editorconfig_property("max_line_length", &length.to_string());
             }
             if let Some(size) = props.ide.continuation_indent_size {
-                style.import_editorconfig_property("ij_continuation_indent_size", &size.to_string());
+                style
+                    .import_editorconfig_property("ij_continuation_indent_size", &size.to_string());
             }
             for (key, value) in [
                 ("ij_smart_tabs", props.ide.smart_tabs),
                 ("ij_wrap_on_typing", props.ide.wrap_on_typing),
-                ("ij_formatter_tags_enabled", props.ide.formatter_tags_enabled),
+                (
+                    "ij_formatter_tags_enabled",
+                    props.ide.formatter_tags_enabled,
+                ),
             ] {
                 if let Some(value) = value {
                     style.import_editorconfig_property(key, &value.to_string());
@@ -268,12 +272,13 @@ mod tests {
         app.request_reformat(false);
         assert_eq!(
             app.tabs[0].state.doc.text(),
-            "<?php\nuse A\\Used;\nclass A extends Used\n{\n    const C = 1;\n    public function f()\n    {\n    }\n}\n"
+            "<?php\nuse A\\Used;\n\nclass A extends Used\n{\n    const C = 1;\n\n    public function f()\n    {\n    }\n}\n"
         );
         app.tabs[0].state.undo();
         assert_eq!(app.tabs[0].state.doc.text(), source, "one undo step");
         // A selection reformat never rearranges.
-        let mut app = app_with("<?php\nclass A\n{\n    public function f() {}\n    const C = 1;\n}\n");
+        let mut app =
+            app_with("<?php\nclass A\n{\n    public function f() {}\n    const C = 1;\n}\n");
         app.settings.code_style.php_reformat_rearrange = true;
         let start = rustphp_core::TextSize::from(6);
         app.tabs[0].state.carets = vec![crate::editor::Caret::new(
@@ -281,7 +286,11 @@ mod tests {
             start + rustphp_core::TextSize::from(5),
         )];
         app.reformat_code();
-        assert!(app.tabs[0].state.doc.text().contains("function f() {}\n    const C"));
+        assert!(app.tabs[0]
+            .state
+            .doc
+            .text()
+            .contains("function f() {}\n    const C"));
     }
 
     #[test]

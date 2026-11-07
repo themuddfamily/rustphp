@@ -610,11 +610,21 @@ mod tests {
             }
         }
         let psr12 = php_style_preview_formatted(&PhpStyle::preset("PSR-12").unwrap(), Tab::Spaces);
-        let laravel = php_style_preview_formatted(&PhpStyle::preset("Laravel").unwrap(), Tab::Spaces);
+        let laravel =
+            php_style_preview_formatted(&PhpStyle::preset("Laravel").unwrap(), Tab::Spaces);
         assert_ne!(psr12, laravel);
-        assert!(laravel.contains("! $round") && laravel.contains("'Total: '.$sum"), "{laravel}");
-        assert!(psr12.contains("!$round") && psr12.contains("'Total: ' . $sum"), "{psr12}");
-        let wp = php_style_preview_formatted(&PhpStyle::preset("WordPress").unwrap(), Tab::TabsAndIndents);
+        assert!(
+            laravel.contains("! $round") && laravel.contains("'Total: '.$sum"),
+            "{laravel}"
+        );
+        assert!(
+            psr12.contains("!$round") && psr12.contains("'Total: ' . $sum"),
+            "{psr12}"
+        );
+        let wp = php_style_preview_formatted(
+            &PhpStyle::preset("WordPress").unwrap(),
+            Tab::TabsAndIndents,
+        );
         assert!(wp.contains("\n\tpublic function"), "{wp}");
         // Changing one option changes the preview.
         let mut style = PhpStyle::preset("PSR-12").unwrap();
@@ -627,7 +637,12 @@ mod tests {
         let other = php_style_preview_formatted(&PhpStyle::preset("PSR-12").unwrap(), Tab::Other);
         assert!(!other.contains("Models\\Order"), "{other}");
         assert!(!other.contains("money"), "unused function import: {other}");
-        assert!(other.contains("use App\\Contracts\\Payable;\nuse App\\Models\\Document;\n\nfinal class"), "{other}");
+        assert!(
+            other.contains(
+                "use App\\Contracts\\Payable;\nuse App\\Models\\Document;\n\nfinal class"
+            ),
+            "{other}"
+        );
         assert!(other.starts_with("<?php\n\nnamespace"), "{other}");
     }
 
