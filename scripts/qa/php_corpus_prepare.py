@@ -147,7 +147,10 @@ def stable(version: str) -> bool:
     return re.fullmatch(r"v?\d+(\.\d+)*", version) is not None
 
 
-def resolve_top(count: int) -> list[dict]:
+def resolve_top(count: int, skipped: list[dict] | None = None) -> list[dict]:
+    """The `count` most popular packages with a stable zip dist. Packages
+    without one (metapackages, dev-only, unreadable metadata) are left out and,
+    when `skipped` is given, recorded there instead of aborting the run."""
     pins = []
     page = 1
     while len(pins) < count:
@@ -158,11 +161,19 @@ def resolve_top(count: int) -> list[dict]:
             if len(pins) >= count:
                 break
             name = entry["name"]
-            meta = json.loads(fetch(f"https://repo.packagist.org/p2/{name}.json", 64 << 20))
+            try:
+                meta = json.loads(fetch(f"https://repo.packagist.org/p2/{name}.json", 64 << 20))
+            except (ValueError, OSError, json.JSONDecodeError) as error:
+                if skipped is None:
+                    raise
+                skipped.append({"package": name, "reason": f"metadata: {error}"})
+                continue
             versions = meta.get("packages", {}).get(name, [])
             release = next((v for v in versions if stable(v.get("version", ""))
                             and (v.get("dist") or {}).get("type") == "zip"), None)
             if release is None:
+                if skipped is not None:
+                    skipped.append({"package": name, "reason": "no stable zip dist"})
                 continue
             dist = release["dist"]
             pins.append({"rank": len(pins) + 1, "package": name, "version": release["version"],
@@ -171,15 +182,24 @@ def resolve_top(count: int) -> list[dict]:
     return pins
 
 
-def prepare_packagist(pins: list[dict], out: Path) -> dict:
+def prepare_packagist(pins: list[dict], out: Path, skip_failed: bool = False,
+                      skipped: list[dict] | None = None) -> dict:
     out.mkdir(parents=True, exist_ok=False)
     totals = {"packages": 0, "php": 0, "license": 0}
     archives = {}
+    failed = []
     with (out / "retained.jsonl").open("x", encoding="utf-8") as retained:
         for pin in pins:
             name = pin["package"]
             require(re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", name) is not None, f"bad package name {name}")
-            archive = fetch(pin["url"])
+            try:
+                archive = fetch(pin["url"])
+                zipfile.ZipFile(io.BytesIO(archive)).close()
+            except (ValueError, OSError, zipfile.BadZipFile) as error:
+                if not skip_failed:
+                    raise
+                failed.append({"package": name, "version": pin["version"], "reason": str(error)})
+                continue
             archives[name] = sha256(archive)
             with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
                 names = [info for info in bundle.infolist() if not info.is_dir()]
@@ -211,6 +231,9 @@ def prepare_packagist(pins: list[dict], out: Path) -> dict:
             totals["packages"] += 1
     provenance = {"corpus": "top Packagist packages (dist zips)", "pins": pins,
                   "archive_sha256": archives, "counts": totals}
+    if skip_failed or skipped:
+        provenance["download_failed"] = failed
+        provenance["resolution_skipped"] = skipped or []
     (out / "PROVENANCE.json").write_text(json.dumps(provenance, indent=2) + "\n")
     return provenance
 
@@ -226,22 +249,25 @@ def main() -> None:
     packagist.add_argument("--top", type=int)
     packagist.add_argument("--write-pins", type=Path)
     packagist.add_argument("--out", type=Path, required=True)
+    packagist.add_argument("--skip-failed", action="store_true",
+                           help="record unresolvable or undownloadable packages instead of aborting")
     args = parser.parse_args()
     if args.command == "php-src":
         result = prepare_php_src(args.ref, args.out.absolute())
     else:
+        skipped = [] if args.skip_failed else None
         if args.pins:
             pins = json.loads(args.pins.read_text())["packages"]
         else:
             require(args.top and args.top > 0, "--pins or --top N required")
-            pins = resolve_top(args.top)
+            pins = resolve_top(args.top, skipped)
             if args.write_pins:
                 args.write_pins.write_text(json.dumps({
                     "format": "rustphp-packagist-sample-v1",
                     "source": "https://packagist.org/explore/popular.json",
                     "packages": pins}, indent=2) + "\n")
-        result = prepare_packagist(pins, args.out.absolute())
-    print(json.dumps({k: v for k, v in result.items() if k != "pins"}, indent=2))
+        result = prepare_packagist(pins, args.out.absolute(), args.skip_failed, skipped)
+    print(json.dumps({k: v for k, v in result.items() if k not in ("pins", "archive_sha256")}, indent=2))
 
 
 if __name__ == "__main__":
