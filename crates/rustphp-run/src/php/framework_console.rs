@@ -317,6 +317,21 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // Binding the launch keeps the Sail script as the program instead of
+        // substituting the PHP interpreter (`php artisan …` on the host).
+        let bound = crate::php::interpreter::bind_launch(
+            sail.clone(),
+            &crate::php::interpreter::PathInterpreter,
+            root,
+        )
+        .unwrap();
+        match &bound.config.kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, &root.join("vendor/bin/sail"));
+                assert_eq!(args[0], "artisan");
+            }
+            other => panic!("{other:?}"),
+        }
         // A saved configuration without the Sail flag keeps running php artisan.
         let mut spec = ConfigurationSpec::new(ConfigurationType::Artisan);
         spec.target = "tinker".into();
