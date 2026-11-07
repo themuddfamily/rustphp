@@ -1333,6 +1333,8 @@ impl PathRequest {
 #[cfg(test)]
 mod context_action_tests {
     use super::*;
+    // pytest configurations load inert in the PHP-only build.
+    #[cfg(feature = "python")]
     #[test]
     fn modify_reuses_selected_settings_and_create_persists_distinct_permanent_target() {
         let directory = tempfile::tempdir().unwrap();

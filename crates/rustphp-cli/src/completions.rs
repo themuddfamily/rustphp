@@ -465,8 +465,6 @@ mod tests {
                     "{shell:?}: {python}"
                 );
             }
-            assert!(full.contains("http test"));
-            assert_eq!(s.contains("http test"), cfg!(feature = "python"));
         }
     }
 

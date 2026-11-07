@@ -349,7 +349,8 @@ pub fn usage_hiding(command: Option<&str>, hidden: &[&str]) -> String {
     let hidden = hidden.as_slice();
     let command = command.filter(|c| !hidden.contains(c));
     let text = full_usage(command);
-    if command.is_some() {
+    // Topics without a page of their own (`help help`, …) show the main help.
+    if command.is_some() && text != full_usage(None) {
         return text;
     }
     text.lines()

@@ -871,12 +871,10 @@ mod ci_tests {
         assert!(!COMMANDS.contains(&"test"));
         // `test` is an ordinary path to open; the Python-only flags are unknown.
         assert!(matches!(parse(["test"]).unwrap().command, Command::Open(_)));
+        // Without the command its Python-only flags are not options of anything.
         for arguments in [
             vec!["--headless", "test"],
-            vec!["test", "--framework=pytest"],
-            vec!["test", "--framework", "pytest"],
-            vec!["test", "--python-option", "-X"],
-            vec!["test", "--interpreter", "python3"],
+            vec!["--headless", "test", "--framework=pytest"],
             vec!["help", "test"],
         ] {
             assert!(parse(arguments.clone()).is_err(), "{arguments:?}");

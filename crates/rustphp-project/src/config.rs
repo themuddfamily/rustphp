@@ -1133,6 +1133,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// `cfg` as a store load sees it (inert Python entries in the PHP-only build).
+    fn as_loaded(cfg: RunConfig) -> RunConfig {
+        RunConfig::from_stored(serde_json::to_value(&cfg).unwrap())
+    }
+
     #[test]
     fn unknown_configuration_types_load_inert_and_save_back_unchanged() {
         let unknown = serde_json::json!({
@@ -1303,7 +1308,7 @@ mod tests {
             "{committed}"
         );
         let loaded = RunConfigStore::load(&project);
-        assert_eq!(loaded.configs, vec![config]);
+        assert_eq!(loaded.configs, vec![as_loaded(config)]);
     }
 
     #[test]
@@ -1322,7 +1327,8 @@ mod tests {
         )
         .unwrap();
         let loaded = RunConfigStore::load(directory.path());
-        assert_eq!(loaded, store);
+        assert_eq!(loaded.configs, vec![as_loaded(store.configs[0].clone())]);
+        assert_eq!(loaded.selected, store.selected);
         loaded.save(directory.path()).unwrap();
         assert!(RunConfigStore::path_for(directory.path()).is_file());
     }
@@ -1342,7 +1348,14 @@ mod tests {
         let loaded = RunConfigStore::load(dir.path());
         assert_eq!(loaded.configs.len(), 1);
         assert_eq!(loaded.selected.as_deref(), Some("main"));
-        assert_eq!(loaded.selected_config().unwrap().kind_label(), "Python");
+        assert_eq!(
+            loaded.selected_config().unwrap().kind_label(),
+            if cfg!(feature = "python") {
+                "Python"
+            } else {
+                "Python — unavailable"
+            }
+        );
     }
 
     #[test]
@@ -1920,7 +1933,10 @@ mod tests {
         // Persisting keeps the permanent configuration (temporary ones are not saved).
         let dir = tempfile::tempdir().unwrap();
         store.save(dir.path()).unwrap();
-        assert_eq!(RunConfigStore::load(dir.path()).configs, vec![other]);
+        assert_eq!(
+            RunConfigStore::load(dir.path()).configs,
+            vec![as_loaded(other)]
+        );
     }
 
     #[test]
