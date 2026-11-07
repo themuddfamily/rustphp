@@ -241,12 +241,7 @@ impl Cx<'_> {
                         .is_some_and(|tag| native_duplicate(&declaration, &tag, &names))
                 })
                 .collect();
-            // rustphp reports a declaration's PHPDoc only when the whole
-            // comment adds nothing to the signature: a described block with
-            // some type-only tags is left alone.
-            if redundant.len() == lines.len() {
-                self.redundant_doc_fixes(REDUNDANT_DOC, &doc, &lines, &redundant);
-            }
+            self.redundant_doc_fixes(REDUNDANT_DOC, &doc, &lines, &redundant);
         }
         // Strip every inline @var, rather than only the candidate: neighboring
         // annotations must not manufacture each other's inferred proof.

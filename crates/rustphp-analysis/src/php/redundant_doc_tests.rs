@@ -39,14 +39,18 @@ fn plain_native_duplicate_block_is_removed_and_types_resolve_import_aliases() {
 #[test]
 fn descriptions_refinements_and_metadata_survive_tag_fixes() {
     let code = "<?php\n/**\n * User-facing documentation.\n * @param int $id\n * @param string $name user-visible name\n * @return positive-int\n * @deprecated use lookup()\n */\nfunction target(int $id, string $name): int { return $id; }\n";
-    // A described block with one type-only tag is not redundant as a whole
-    // (rustphp reports the comment, never a single tag of a described block).
-    assert!(run(code).is_empty());
-    let code = "<?php\n/**\n * @param int $id\n * @param string $name\n * @return int\n */\nfunction target(int $id, string $name): int { return $id; }\n";
     let hits = run(code);
     assert_eq!(hits.len(), 1);
     let text = fixed(code, &hits[0]);
-    assert!(!text.contains("/**"), "{text}");
+    assert!(!text.contains("@param int $id"));
+    for keep in [
+        "User-facing documentation.",
+        "user-visible name",
+        "@return positive-int",
+        "@deprecated",
+    ] {
+        assert!(text.contains(keep), "{text}");
+    }
     assert!(rustphp_syntax::php::parse(&text).errors().is_empty());
     assert!(run("<?php /** @param list<int> $ids */ function target(array $ids) {}").is_empty());
     assert!(
