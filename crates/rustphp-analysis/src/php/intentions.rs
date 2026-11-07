@@ -1,15 +1,23 @@
 //! PHP intentions and quick-fixes offered at the caret (Alt+Enter):
 //!
-//! - Imports: import a class (one entry per candidate), import and
-//!   simplify a qualified name, expand an imported name to its fully
-//!   qualified form, optimize imports, split a group `use`.
+//! - Imports: import a class (one entry per candidate; the UI folds several
+//!   candidates of one short name into a chooser), import and simplify a
+//!   qualified name, expand an imported name to its fully qualified form,
+//!   optimize imports, split a group `use` and group single statements (both
+//!   keep the comments of every clause).
 //! - Create from usage: method, static method, property, constant, enum
-//!   case, function, class (in its PSR-4 file), local variable, closure
-//!   `use` of an outer variable.
-//! - Types & declarations: `void` return type, declared types from PHPDoc,
-//!   make nullable, `#[\Override]`, `final`, `readonly`, implement missing
-//!   methods, change visibility, make static, `declare(strict_types=1)`,
-//!   constructor promotion.
+//!   case, function, class / interface / enum (in the PSR-4 file, from
+//!   `new`, type positions, `extends`/`implements`, static calls, constant
+//!   fetches, `instanceof`, `catch` and attributes), local variable,
+//!   parameter, closure `use` of an outer variable, `@property` / `@method`
+//!   for magic access.
+//! - Types & declarations: `void` / `never` return type, declared types
+//!   from PHPDoc (with the language level's native spelling, optionally
+//!   removing the tag) and from inference (parameters, return, property),
+//!   make nullable (parameters, return, properties), `#[\Override]` (8.3),
+//!   `final`, `readonly`, implement missing methods, missing enum `match`
+//!   arms, change visibility (methods, properties, constants), make static
+//!   / non-static, `declare(strict_types=1)`, constructor promotion.
 //! - Code conversions: `array()` ↔ `[]`, `switch` → `match`, closure ↔
 //!   arrow function, closure → first-class callable, `isset($a) ? $a : $b`
 //!   → `??`, `$a = $a ?? $b` → `??=`, `get_class($x)` → `$x::class`,
