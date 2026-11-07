@@ -3601,7 +3601,10 @@ impl IdeApp {
 
     /// Endpoints › Generate HTTP Request: appends the endpoint's request to
     /// the `generated-requests.http` scratch and shows it at the new entry.
-    pub(crate) fn generate_endpoint_request(&mut self, e: &rustphp_semantic::endpoint_model::Endpoint) {
+    pub(crate) fn generate_endpoint_request(
+        &mut self,
+        e: &rustphp_semantic::endpoint_model::Endpoint,
+    ) {
         let req = match rustphp_semantic::endpoint_model::checked_http_request(
             e,
             crate::endpoints_panel::base_url(e.framework),

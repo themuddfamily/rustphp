@@ -846,15 +846,7 @@ impl DebugBackend for DbgpBackend {
         for id in std::mem::take(&mut self.exception_ids) {
             let _ = self.call(Command::new("breakpoint_remove").arg('d', id));
         }
-        let mut names: Vec<&str> = filters
-            .iter()
-            .map(|filter| match filter.as_str() {
-                // The DAP client's generic filters mean "any exception".
-                "Exception" | "raised" | "uncaught" => "*",
-                other => other,
-            })
-            .collect();
-        names.dedup();
+        let names = xdebug_exception_names(filters);
         for name in names {
             let response = self.call(
                 Command::new("breakpoint_set")
@@ -1469,5 +1461,48 @@ mod tests {
     fn log_messages_interpolate_expressions() {
         let text = format_log_message("x={$x} y={$y}! {open", |e| format!("<{e}>"));
         assert_eq!(text, "x=<$x> y=<$y>! {open");
+    }
+}
+
+/// Xdebug exception breakpoint names (`breakpoint_set -t exception -x`) for
+/// the DAP exception filters.
+pub(crate) fn xdebug_exception_names(filters: &[String]) -> Vec<&str> {
+    let mut names: Vec<&str> = filters
+        .iter()
+        .map(|filter| match filter.as_str() {
+            // The DAP client's generic filters: "raised" means any
+            // exception. Xdebug's `*` breaks where an exception is thrown,
+            // caught or not, so the default "uncaught" filter maps to the
+            // fatal error an uncaught exception ends in; otherwise every
+            // framework exception handled internally (Symfony's env var
+            // lookups, Laravel's container) would stop the request.
+            "Exception" | "raised" => "*",
+            "uncaught" | "unhandled" | "userUnhandled" => "Fatal error",
+            other => other,
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[cfg(test)]
+mod exception_filter_tests {
+    #[test]
+    fn uncaught_filter_breaks_on_fatal_errors_not_on_every_thrown_exception() {
+        let names = |filters: &[&str]| {
+            let filters: Vec<String> = filters.iter().map(|f| f.to_string()).collect();
+            super::xdebug_exception_names(&filters)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&["uncaught"]), ["Fatal error"]);
+        assert_eq!(names(&["raised"]), ["*"]);
+        assert_eq!(
+            names(&["uncaught", "Notice", "Fatal error"]),
+            ["Fatal error", "Notice"]
+        );
+        assert_eq!(names(&["Exception", "raised"]), ["*"]);
     }
 }

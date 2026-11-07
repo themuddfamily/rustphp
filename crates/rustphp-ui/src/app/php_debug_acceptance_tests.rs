@@ -180,14 +180,16 @@ fn wait_for_stop(app: &mut IdeApp, secs: u64, what: &str) {
             start.elapsed().as_secs() < secs,
             "{what}: no stop; status {:?}, debug {:?}, incoming {}, run output {:?}, tests {:?}",
             app.status,
-            app.debug.as_ref().map(|d| (d.name.clone(), d.state.clone())),
+            app.debug
+                .as_ref()
+                .map(|d| (d.name.clone(), d.state.clone())),
             app.php_debug.incoming.len(),
             app.run_panel
                 .sessions
                 .iter()
                 .map(|s| (s.command_line.clone(), s.console.text()))
                 .collect::<Vec<_>>(),
-            app.test_panel.output
+            app.test_panel.is_running()
         );
         app.poll_php_debug(&ctx);
         app.poll_http_workspace(&ctx);
@@ -229,6 +231,28 @@ fn variable(app: &mut IdeApp, name: &str) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Resumes the stopped session and keeps polling (resuming any later stop)
+/// until the aside request returns its response.
+fn resume_until_response(app: &mut IdeApp, response: std::thread::JoinHandle<String>) -> String {
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    if let Some(session) = app.debug.as_mut() {
+        session.continue_();
+    }
+    while !response.is_finished() {
+        assert!(Instant::now() < deadline, "no response after Resume");
+        app.poll_php_debug(&ctx);
+        if let Some(session) = app.debug.as_mut() {
+            session.poll();
+            if session.is_stopped() {
+                session.continue_();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    response.join().unwrap()
 }
 
 fn debug_app(root: &Path) -> IdeApp {
@@ -323,9 +347,8 @@ fn docker_web_page_debug_reaches_the_ide_from_the_container() {
     let web_port = free_port();
     docker_web_settings(&mut app, web_port);
     app.breakpoints.toggle(&index, 3);
-    let mut spec = rustphp_project::configuration_types::ConfigurationSpec::new(
-        ConfigurationType::PhpWebPage,
-    );
+    let mut spec =
+        rustphp_project::configuration_types::ConfigurationSpec::new(ConfigurationType::PhpWebPage);
     spec.php.server_name = "docker-web".into();
     spec.target = "index.php".into();
     let cfg = RunConfig {
@@ -355,9 +378,11 @@ fn docker_web_page_debug_reaches_the_ide_from_the_container() {
     assert_eq!(session.frames[0].path.as_deref(), Some(index.as_path()));
     assert_eq!(session.frames[0].line, 3);
     assert!(session.name.contains("docker-web"), "{}", session.name);
-    assert!(app.php_debug.incoming.is_empty(), "no unknown-server dialog");
-    app.debug.as_mut().unwrap().continue_();
-    let body = response.join().unwrap();
+    assert!(
+        app.php_debug.incoming.is_empty(),
+        "no unknown-server dialog"
+    );
+    let body = resume_until_response(&mut app, response);
     assert!(body.contains("answer=42"), "{body}");
     app.toggle_php_listening();
 }
@@ -398,7 +423,10 @@ fn docker_http_request_debug_reaches_the_ide_from_the_container() {
     assert_eq!(session.frames[0].path.as_deref(), Some(index.as_path()));
     assert_eq!(session.frames[0].line, 3);
     assert!(session.name.contains("docker-web"), "{}", session.name);
-    assert!(app.http_panel.is_running(), "the response waits while paused");
+    assert!(
+        app.http_panel.is_running(),
+        "the response waits while paused"
+    );
     app.debug.as_mut().unwrap().continue_();
     let ctx = egui::Context::default();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -431,7 +459,8 @@ fn remote_debug_config(name: &str, key: &str, proxy_port: u16, server: &str) -> 
     }
 }
 
-const PROXY_SCRIPT: &str = "<?php\n$who = basename(__DIR__);\n$n = strlen($who);\necho \"$who:$n\\n\";\n";
+const PROXY_SCRIPT: &str =
+    "<?php\n$who = basename(__DIR__);\n$n = strlen($who);\necho \"$who:$n\\n\";\n";
 
 /// PHP Remote Debug through the real DBGp proxy: two IDEs register
 /// different IDE keys; an engine with key `team-bob` (local Xdebug) and one
@@ -490,8 +519,10 @@ fn remote_debug_through_a_real_dbgp_proxy_routes_each_ide_key_to_its_listener() 
     let mut bob = debug_app(&bob_root);
     ada.breakpoints.toggle(&ada_script, 3);
     bob.breakpoints.toggle(&bob_script, 3);
+    // Without Docker, Ada's engine runs locally and needs no server mapping.
+    let ada_server = if image.is_some() { "remote-ada" } else { "" };
     assert!(ada.launch_php_configuration(
-        &remote_debug_config("Ada remote", "team-ada", ide_side, "remote-ada"),
+        &remote_debug_config("Ada remote", "team-ada", ide_side, ada_server),
         crate::run_context::RunMode::Debug
     ));
     assert!(bob.launch_php_configuration(
@@ -544,11 +575,27 @@ fn remote_debug_through_a_real_dbgp_proxy_routes_each_ide_key_to_its_listener() 
     }
     assert!(ada.debug.is_none(), "team-bob reached only Bob's IDE");
     let session = bob.debug.as_ref().unwrap();
-    assert_eq!(session.frames[0].path.as_deref(), Some(bob_script.as_path()));
+    assert_eq!(
+        session.frames[0].path.as_deref(),
+        Some(bob_script.as_path())
+    );
     assert_eq!(session.frames[0].line, 3);
     assert_eq!(session.name, "Bob remote");
     bob.debug.as_mut().unwrap().continue_();
     let mut bob_engine = bob_engine;
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while bob_engine.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "Bob's engine did not finish");
+        bob.poll_php_debug(&ctx);
+        if let Some(session) = bob.debug.as_mut() {
+            session.poll();
+            if session.is_stopped() {
+                session.continue_();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let mut out = String::new();
     bob_engine
         .0
@@ -590,7 +637,6 @@ fn remote_debug_through_a_real_dbgp_proxy_routes_each_ide_key_to_its_listener() 
         )))
     } else {
         eprintln!("Docker tests disabled: team-ada runs locally");
-        ada.settings_ui.php.project.servers.clear();
         let mut command = std::process::Command::new(&php);
         if let Some(extension) = &extension {
             command.arg(format!("-dzend_extension={extension}"));
@@ -613,7 +659,10 @@ fn remote_debug_through_a_real_dbgp_proxy_routes_each_ide_key_to_its_listener() 
     };
     wait_for_stop(&mut ada, 120, "team-ada through the proxy");
     let session = ada.debug.as_ref().unwrap();
-    assert_eq!(session.frames[0].path.as_deref(), Some(ada_script.as_path()));
+    assert_eq!(
+        session.frames[0].path.as_deref(),
+        Some(ada_script.as_path())
+    );
     assert_eq!(session.frames[0].line, 3);
     assert_eq!(session.name, "Ada remote");
     assert!(variable(&mut ada, "$who").contains("ada"));
@@ -748,8 +797,8 @@ fn debug_phpunit_through(app: &mut IdeApp, root: &Path, interpreter: &str) {
     while app.test_panel.is_running() {
         assert!(
             Instant::now() < deadline,
-            "PHPUnit did not finish: {:?}",
-            app.test_panel.output
+            "PHPUnit did not finish: running {:?}",
+            app.test_panel.is_running()
         );
         app.poll_php_debug(&ctx);
         app.test_panel.poll();
@@ -763,7 +812,7 @@ fn debug_phpunit_through(app: &mut IdeApp, root: &Path, interpreter: &str) {
         app.test_panel.commit_check_result(),
         Some(Ok(())),
         "{:?}",
-        app.test_panel.output
+        app.test_panel.is_running()
     );
     app.breakpoints.toggle(&calc, 9);
 }
@@ -803,7 +852,8 @@ fn ssh_interpreter_debugs_a_script_and_a_phpunit_test_through_a_reverse_forward(
         app.run_panel
             .sessions
             .iter()
-            .any(|s| s.command_line.contains("-R") && s.command_line.contains("ExitOnForwardFailure")),
+            .any(|s| s.command_line.contains("-R")
+                && s.command_line.contains("ExitOnForwardFailure")),
         "the SSH process owns the reverse forward: {:?}",
         app.run_panel
             .sessions
@@ -955,8 +1005,7 @@ fn live_template_breakpoint(root: &Path, template: &Path) {
         compiled
     );
     assert_eq!(session.frames[0].line, 4);
-    app.debug.as_mut().unwrap().continue_();
-    let body = response.join().unwrap();
+    let body = resume_until_response(&mut app, response);
     assert!(body.contains("Total: 42"), "{body}");
     app.toggle_php_listening();
 }
@@ -965,8 +1014,12 @@ fn live_template_breakpoint(root: &Path, template: &Path) {
 /// line maps to the compiled view and the stop is shown on the template.
 #[test]
 fn live_blade_breakpoint_stops_on_the_template_line() {
-    let Some(dir) = skeleton_copy("RUSTPHP_LARAVEL_PROJECT", "laravel-app", "artisan", "p3-blade")
-    else {
+    let Some(dir) = skeleton_copy(
+        "RUSTPHP_LARAVEL_PROJECT",
+        "laravel-app",
+        "artisan",
+        "p3-blade",
+    ) else {
         return;
     };
     let root = dir.0.join("app");
@@ -1035,7 +1088,11 @@ fn endpoints_window_lists_skeleton_routes_and_generates_http_requests() {
         .join("scratches")
         .join("generated-requests.http");
     for (root, path, request) in [
-        (&laravel, "/users/{user}", "GET http://127.0.0.1:8000/users/"),
+        (
+            &laravel,
+            "/users/{user}",
+            "GET http://127.0.0.1:8000/users/",
+        ),
         (&symfony, "/post/{id}", "GET http://127.0.0.1:8000/post/"),
     ] {
         if !root.join("composer.json").is_file() {
@@ -1072,7 +1129,10 @@ fn endpoints_window_lists_skeleton_routes_and_generates_http_requests() {
         assert!(endpoint.file.is_file());
         app.generate_endpoint_request(&endpoint);
         let tab = app.active.expect("the generated requests are opened");
-        assert_eq!(app.tabs[tab].state.path.as_deref(), Some(generated.as_path()));
+        assert_eq!(
+            app.tabs[tab].state.path.as_deref(),
+            Some(generated.as_path())
+        );
         let text = std::fs::read_to_string(&generated).unwrap();
         let entry = text
             .rsplit("###")
@@ -1083,9 +1143,9 @@ fn endpoints_window_lists_skeleton_routes_and_generates_http_requests() {
         assert!(entry.contains(path), "{text}");
         let parsed = rustphp_http::parse(&text);
         assert!(
-            parsed
-                .last()
-                .is_some_and(|r| r.method == "GET" && r.url.contains(request.trim_start_matches("GET "))),
+            parsed.last().is_some_and(
+                |r| r.method == "GET" && r.url.contains(request.trim_start_matches("GET "))
+            ),
             "{parsed:?}"
         );
     }
