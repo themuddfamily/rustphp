@@ -37,7 +37,11 @@ pub const DEFAULT_ATTRIBUTE_KEYS: &[(&str, Option<T>, &[T])] = &[
         None,
         &[T::BladeComment, T::TwigComment],
     ),
-    ("DEFAULT_DOC_COMMENT", Some(T::Docstring), &[T::PhpDocComment]),
+    (
+        "DEFAULT_DOC_COMMENT",
+        Some(T::Docstring),
+        &[T::PhpDocComment],
+    ),
     (
         "DEFAULT_DOC_COMMENT_TAG",
         Some(T::DocCommentTag),
@@ -56,9 +60,17 @@ pub const DEFAULT_ATTRIBUTE_KEYS: &[(&str, Option<T>, &[T])] = &[
         Some(T::Bracket),
         &[T::PhpBrackets, T::TwigBrackets],
     ),
-    ("DEFAULT_PARENTHESES", Some(T::Parenthesis), &[T::PhpParentheses]),
+    (
+        "DEFAULT_PARENTHESES",
+        Some(T::Parenthesis),
+        &[T::PhpParentheses],
+    ),
     ("DEFAULT_COMMA", Some(T::Comma), &[T::PhpComma]),
-    ("DEFAULT_SEMICOLON", Some(T::Punctuation), &[T::PhpSemicolon]),
+    (
+        "DEFAULT_SEMICOLON",
+        Some(T::Punctuation),
+        &[T::PhpSemicolon],
+    ),
     ("DEFAULT_DOT", Some(T::Dot), &[]),
     (
         "DEFAULT_VALID_STRING_ESCAPE",
@@ -92,7 +104,11 @@ pub const DEFAULT_ATTRIBUTE_KEYS: &[(&str, Option<T>, &[T])] = &[
     ("DEFAULT_INSTANCE_FIELD", None, &[T::PhpField]),
     ("DEFAULT_STATIC_FIELD", None, &[T::PhpStaticField]),
     ("DEFAULT_PARAMETER", Some(T::Parameter), &[T::PhpParameter]),
-    ("DEFAULT_CLASS_NAME", Some(T::ClassDefinition), &[T::PhpClass]),
+    (
+        "DEFAULT_CLASS_NAME",
+        Some(T::ClassDefinition),
+        &[T::PhpClass],
+    ),
     ("DEFAULT_INTERFACE_NAME", None, &[T::PhpInterface]),
     ("DEFAULT_LABEL", None, &[T::PhpGotoLabel]),
     ("DEFAULT_METADATA", Some(T::Decorator), &[T::PhpAttribute]),

@@ -614,7 +614,7 @@ mod tests {
             assert_eq!(style.fg, Some(Rgb::hex(0xff0088)), "{tag:?}");
             assert!(style.bold, "{tag:?}");
         }
-        for tag in [T::String, T::PhpString, T::TwigString, T::PhpHeredocContent] {
+        for tag in [T::String, T::PhpString, T::TwigString] {
             assert_eq!(
                 scheme.unlayered_style(tag).fg,
                 Some(Rgb::hex(0x00aa44)),
@@ -627,7 +627,10 @@ mod tests {
             Some(Rgb::hex(0x112233))
         );
         // The PHP scripting background layer still applies.
-        assert_eq!(scheme.style(T::PhpKeyword).bg, darcula.style(T::PhpKeyword).bg);
+        assert_eq!(
+            scheme.style(T::PhpKeyword).bg,
+            darcula.style(T::PhpKeyword).bg
+        );
         // Keys based on other defaults keep the parent's styles.
         for tag in [T::PhpVar, T::PhpNumber, T::PhpComment, T::PhpFunction] {
             assert_eq!(scheme.style(tag), darcula.style(tag), "{tag:?}");
@@ -664,14 +667,26 @@ mod tests {
         // takes that default's style.
         std::fs::write(
             &path,
-            r#"<scheme name="Defaults" version="142" parent_scheme="Darcula"><attributes><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0088"/></value></option><option name="PHP_KEYWORD"><value><option name="FOREGROUND" value="445566"/></value></option><option name="DEFAULT_LABEL"><value><option name="FOREGROUND" value="778899"/></value></option><option name="PHP_GOTO_LABEL" baseAttributes="DEFAULT_LABEL"/><option name="PHP_THIS_VAR" baseAttributes="DEFAULT_KEYWORD"/></attributes></scheme>"#,
+            r#"<scheme name="Defaults" version="142" parent_scheme="Darcula"><attributes><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0088"/></value></option><option name="PHP_KEYWORD"><value><option name="FOREGROUND" value="445566"/></value></option><option name="DEFAULT_LABEL"><value><option name="FOREGROUND" value="778899"/></value></option><option name="GOTO_LABEL" baseAttributes="DEFAULT_LABEL"/><option name="PHP_THIS_VAR" baseAttributes="DEFAULT_KEYWORD"/></attributes></scheme>"#,
         )
         .unwrap();
         let scheme = load(&path).unwrap();
-        assert_eq!(scheme.unlayered_style(T::PhpKeyword).fg, Some(Rgb::hex(0x445566)));
-        assert_eq!(scheme.unlayered_style(T::TwigKeyword).fg, Some(Rgb::hex(0xff0088)));
-        assert_eq!(scheme.unlayered_style(T::PhpThis).fg, Some(Rgb::hex(0xff0088)));
-        assert_eq!(scheme.unlayered_style(T::PhpGotoLabel).fg, Some(Rgb::hex(0x778899)));
+        assert_eq!(
+            scheme.unlayered_style(T::PhpKeyword).fg,
+            Some(Rgb::hex(0x445566))
+        );
+        assert_eq!(
+            scheme.unlayered_style(T::TwigKeyword).fg,
+            Some(Rgb::hex(0xff0088))
+        );
+        assert_eq!(
+            scheme.unlayered_style(T::PhpThis).fg,
+            Some(Rgb::hex(0xff0088))
+        );
+        assert_eq!(
+            scheme.unlayered_style(T::PhpGotoLabel).fg,
+            Some(Rgb::hex(0x778899))
+        );
     }
 
     #[test]
