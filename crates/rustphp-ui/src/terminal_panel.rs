@@ -1677,10 +1677,15 @@ impl TerminalPanel {
 
 /// Environment for new terminal tabs: the interpreter's virtualenv is
 /// activated only while Settings → Tools → Terminal → "Activate virtualenv" is on.
+/// Python virtualenv activation exists only with the `python` feature; the
+/// PHP-only build never exports `VIRTUAL_ENV` into terminals.
 pub fn terminal_env(
     activate_virtualenv: bool,
     interpreter: Option<&rustphp_project::Interpreter>,
 ) -> Vec<(String, String)> {
+    if !cfg!(feature = "python") {
+        return Vec::new();
+    }
     rustphp_project::env::terminal_env(
         activate_virtualenv,
         interpreter,
@@ -1690,6 +1695,9 @@ pub fn terminal_env(
 
 /// Environment that activates the selected interpreter's virtualenv in new shells.
 pub fn venv_env(interpreter: Option<&rustphp_project::Interpreter>) -> Vec<(String, String)> {
+    if !cfg!(feature = "python") {
+        return Vec::new();
+    }
     rustphp_project::env::venv_env(interpreter, &std::env::var("PATH").unwrap_or_default())
 }
 
@@ -1775,6 +1783,22 @@ mod tests {
         assert!(sel.still_valid(false, (80, 24), SCROLLBACK_LINES, 7));
         assert!(!sel.still_valid(true, (80, 24), 0, 7), "alternate screen");
         assert!(!sel.still_valid(false, (100, 24), 100, 7), "resize");
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_terminals_never_activate_python_virtualenvs() {
+        let venv = rustphp_project::Interpreter {
+            path: PathBuf::from("/p/.venv/bin/python"),
+            version: "3.12.1".into(),
+            prefix: PathBuf::from("/p/.venv"),
+            sys_path: Vec::new(),
+            is_venv: true,
+            platform: "linux".into(),
+            kind: "venv".into(),
+        };
+        assert!(terminal_env(true, Some(&venv)).is_empty());
+        assert!(venv_env(Some(&venv)).is_empty());
     }
 
     #[cfg(feature = "python")]
