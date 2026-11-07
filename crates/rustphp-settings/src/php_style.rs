@@ -362,6 +362,7 @@ options! {
     "NAMESPACE_INDENT", Php, TabsAndIndents, "", "Indent namespace contents (braced namespaces)", flag(true);
     // ----- Spaces ----------------------------------------------------------
     "SPACE_BEFORE_METHOD_CALL_PARENTHESES", Common, Spaces, "Before Parentheses", "Function/method call parentheses", flag(false);
+    "SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES", Php, Spaces, "Before Parentheses", "Anonymous class constructor arguments", flag(true);
     "SPACE_BEFORE_METHOD_PARENTHESES", Common, Spaces, "Before Parentheses", "Function/method declaration parentheses", flag(false);
     "SPACE_BEFORE_IF_PARENTHESES", Common, Spaces, "Before Parentheses", "'if' parentheses", flag(true);
     "SPACE_BEFORE_WHILE_PARENTHESES", Common, Spaces, "Before Parentheses", "'while' parentheses", flag(true);
@@ -416,6 +417,7 @@ options! {
     "LAMBDA_BRACE_STYLE", Common, WrappingAndBraces, "Braces placement", "In closure declaration", braces("end_of_line");
     "BRACE_STYLE", Common, WrappingAndBraces, "Braces placement", "Other", braces("end_of_line");
     "NAMESPACE_BRACE_STYLE", Php, WrappingAndBraces, "Braces placement", "In namespace declaration", braces("next_line");
+    "ANONYMOUS_CLASS_BRACE_STYLE", Php, WrappingAndBraces, "Braces placement", "In anonymous class", braces("end_of_line");
     "CALL_PARAMETERS_WRAP", Common, WrappingAndBraces, "Function call arguments", "Wrap", wrap("off");
     "ALIGN_MULTILINE_PARAMETERS_IN_CALLS", Common, WrappingAndBraces, "Function call arguments", "Align when multiline", flag(false);
     "CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", Common, WrappingAndBraces, "Function call arguments", "New line after '('", flag(false);
@@ -485,9 +487,14 @@ options! {
     "COMMA_AFTER_LAST_PARAMETER", Php, CodeConversion, "Trailing comma", "Multiline parameter lists", flag(false);
     "COMMA_AFTER_LAST_ARGUMENT", Php, CodeConversion, "Trailing comma", "Multiline argument lists", flag(false);
     "COMMA_AFTER_LAST_CLOSURE_USE_VAR", Php, CodeConversion, "Trailing comma", "Multiline closure 'use' lists", flag(false);
+    "COMMA_AFTER_LAST_MATCH_ARM", Php, CodeConversion, "Trailing comma", "Multiline 'match' arms", flag(false);
     "ELSE_IF_STYLE", Php, CodeConversion, "Control statements", "'else if' / 'elseif'", Kind::Choice { default: "combine", choices: &[("as_is", 0), ("combine", 1), ("separate", 2)] };
     "VARIABLE_NAMING_STYLE", Php, CodeConversion, "Naming", "Variable names", Kind::Choice { default: "mixed", choices: &[("mixed", 0), ("camel_case", 1), ("snake_case", 2)] };
     "STATIC_BEFORE_VISIBILITY", Php, CodeConversion, "Modifiers", "'static' before visibility", flag(false);
+    "CLASS_CONSTANT_VISIBILITY", Php, CodeConversion, "Modifiers", "Add 'public' to class constants without visibility", flag(false);
+    "TRAIT_USE_ONE_PER_STATEMENT", Php, CodeConversion, "Traits", "One 'use' statement per trait", flag(false);
+    "NEW_WITH_PARENTHESES", Php, CodeConversion, "Instantiation", "Add '()' to 'new' without arguments", flag(false);
+    "INDENT_HEREDOC_BODY", Php, CodeConversion, "Heredoc / nowdoc", "Indent body and closing marker (PHP 7.3+)", flag(false);
     // ----- Other -----------------------------------------------------------
     "NEW_LINE_AFTER_PHP_OPENING_TAG", Php, Other, "", "New line after PHP opening tag", flag(false);
     "KEEP_RPAREN_AND_LBRACE_ON_ONE_LINE", Php, Other, "", "Keep ') {' on one line in multiline declarations", flag(true);
@@ -773,6 +780,12 @@ impl PhpStyle {
             ("LOWER_CASE_KEYWORDS", "true"),
             ("ELSE_IF_STYLE", "combine"),
             ("STATIC_BEFORE_VISIBILITY", "false"),
+            // PSR-12 s4: "parentheses MUST always be present" on `new`.
+            ("NEW_WITH_PARENTHESES", "true"),
+            // PSR-12 s4.2: each trait on its own `use` statement.
+            ("TRAIT_USE_ONE_PER_STATEMENT", "true"),
+            // PSR-12 s4.3: visibility on all constants (PHP 7.1+).
+            ("CLASS_CONSTANT_VISIBILITY", "true"),
             ("IMPORTS_SORT_ALGORITHM", "alphabetic"),
             ("IMPORTS_REMOVE_LEADING_SLASH", "true"),
             ("RIGHT_MARGIN", "120"),
@@ -792,8 +805,17 @@ impl PhpStyle {
                         ("COMMA_AFTER_LAST_PARAMETER", "true"),
                         ("COMMA_AFTER_LAST_ARGUMENT", "true"),
                         ("COMMA_AFTER_LAST_CLOSURE_USE_VAR", "true"),
+                        ("COMMA_AFTER_LAST_MATCH_ARM", "true"),
                         ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "false"),
                         ("CONCAT_SPACES", "true"),
+                        // s10: heredoc/nowdoc body and closing marker one
+                        // level deeper than the opening line.
+                        ("INDENT_HEREDOC_BODY", "true"),
+                        // s4.4/s8 allow an empty body as `{}` on the
+                        // declaration line (php-cs-fixer @PER-CS2.0
+                        // `single_line_empty_body`).
+                        ("FORCE_EMPTY_METHODS_IN_ONE_LINE", "true"),
+                        ("FORCE_EMPTY_CLASSES_IN_ONE_LINE", "true"),
                     ],
                 );
             }
@@ -809,6 +831,9 @@ impl PhpStyle {
                         ("CALL_PARAMETERS_WRAP", "normal"),
                         ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "false"),
                         ("CALL_PARAMETERS_RPAREN_ON_NEXT_LINE", "false"),
+                        ("NEW_WITH_PARENTHESES", "false"),
+                        ("TRAIT_USE_ONE_PER_STATEMENT", "false"),
+                        ("CLASS_CONSTANT_VISIBILITY", "false"),
                     ],
                 );
             }
@@ -854,6 +879,19 @@ impl PhpStyle {
                         ("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME", "2"),
                         ("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION", "2"),
                         ("ALIGN_PHPDOC_PARAM_NAMES", "false"),
+                        // Pint `braces_position`: anonymous class braces on
+                        // the next line (`new class extends Migration` / `{`).
+                        ("ANONYMOUS_CLASS_BRACE_STYLE", "next_line"),
+                        // Pint keeps `new Foo` / `new static` as written
+                        // (`new_with_parentheses` named_class: false) and has
+                        // no line-length limit: long lists are not chopped,
+                        // multiline lists keep their line breaks.
+                        ("NEW_WITH_PARENTHESES", "false"),
+                        ("SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES", "false"),
+                        ("TRAIT_USE_ONE_PER_STATEMENT", "false"),
+                        ("CLASS_CONSTANT_VISIBILITY", "false"),
+                        ("CALL_PARAMETERS_WRAP", "off"),
+                        ("METHOD_PARAMETERS_WRAP", "off"),
                     ],
                 );
             }
@@ -928,6 +966,7 @@ impl PhpStyle {
                     ("METHOD_BRACE_STYLE", "next_line"),
                     ("BRACE_STYLE", "next_line"),
                     ("LAMBDA_BRACE_STYLE", "next_line"),
+                    ("ANONYMOUS_CLASS_BRACE_STYLE", "next_line"),
                     ("ELSE_ON_NEW_LINE", "true"),
                     ("CATCH_ON_NEW_LINE", "true"),
                     ("FINALLY_ON_NEW_LINE", "true"),

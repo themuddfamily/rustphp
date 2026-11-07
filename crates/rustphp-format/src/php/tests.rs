@@ -92,7 +92,13 @@ fn aligned_parameters() {
     ]);
     assert_eq!(
         format_php("<?php\nfunction f($a,\n$b) {\n}\n", &style).unwrap(),
-        "<?php\n\nfunction f($a,\n           $b) {\n}\n"
+        "<?php\n\nfunction f($a,\n           $b)\n{\n}\n"
+    );
+    // `) {` joins only when `)` is on its own line (php-cs-fixer
+    // `next_line_unless_newline_at_signature_end`).
+    assert_eq!(
+        format_php("<?php\nfunction f(\n$a,\n$b\n)\n{\n}\n", &style).unwrap(),
+        "<?php\n\nfunction f(\n    $a,\n    $b\n) {\n}\n"
     );
 }
 
@@ -1128,7 +1134,8 @@ fn phpdoc_name_text_alignment_spacing_and_blank_line_controls() {
     let first = out.lines().find(|line| line.contains("First")).unwrap();
     let second = out.lines().find(|line| line.contains("Second")).unwrap();
     assert_eq!(first.find("First"), second.find("Second"));
-    assert!(out.contains("Second\n *\n * @return  int"), "{out}");
+    // The Spaces options apply to @param tags only.
+    assert!(out.contains("Second\n *\n * @return int "), "{out}");
     assert!(!out.contains("*\n *\n * @param"), "{out}");
     let inline = stable_with(
         "<?php\n/** @param int $x Text */\nfunction f($x) {}\n",

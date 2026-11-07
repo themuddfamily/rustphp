@@ -21,7 +21,7 @@ use rustphp_syntax::php::{PhpNodeKind as N, PhpSyntaxNode, PhpTokenKind as T};
 
 use super::names::NameContext;
 use super::phpdoc::{self, DocBlock};
-use super::types::{keyword_type, PhpType};
+use super::types::{self, keyword_type, PhpType};
 
 /// Where a declaration is: its file and the range of its name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -169,6 +169,108 @@ pub struct FunctionInfo {
     pub description: String,
     /// `@throws` classes (fully qualified).
     pub throws: Vec<String>,
+    /// rustphp-stubs `#[LanguageLevelTypeAware(["8.0" => "T"], default: "U")]`
+    /// on the declaration: the return type by PHP version (ascending), and
+    /// the type below the first version. [`FunctionInfo::return_type`] holds
+    /// the newest variant; [`FunctionInfo::return_type_at`] selects one.
+    pub level_returns: Option<LevelTypes>,
+}
+
+/// A language-level dependent stub type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelTypes {
+    pub versions: Vec<((u8, u8), PhpType)>,
+    pub default: PhpType,
+}
+
+impl LevelTypes {
+    /// The variant for `level`; the newest one when the level is unknown.
+    pub fn at(&self, level: Option<(u8, u8)>) -> &PhpType {
+        match level {
+            None => self.versions.last().map_or(&self.default, |(_, ty)| ty),
+            Some(level) => self
+                .versions
+                .iter()
+                .rev()
+                .find(|(from, _)| *from <= level)
+                .map_or(&self.default, |(_, ty)| ty),
+        }
+    }
+}
+
+impl FunctionInfo {
+    /// The return type at the project's PHP language level.
+    pub fn return_type_at(&self, level: Option<(u8, u8)>) -> &PhpType {
+        self.level_returns
+            .as_ref()
+            .map_or(&self.return_type, |levels| levels.at(level))
+    }
+}
+
+/// Parses rustphp-stubs `#[LanguageLevelTypeAware(["8.0" => "array"],
+/// default: "array|false")]` on `node` (a function-like declaration).
+pub(crate) fn level_type_aware(node: &PhpSyntaxNode, names: &NameContext) -> Option<LevelTypes> {
+    let attribute = node
+        .children()
+        .filter(|child| child.kind().node() == Some(N::AttributeGroup))
+        .flat_map(|group| group.children().collect::<Vec<_>>())
+        .find(|attribute| {
+            attribute
+                .children()
+                .find(|c| c.kind().node() == Some(N::Name))
+                .is_some_and(|name| {
+                    let text = name.text().to_string();
+                    text.rsplit('\\').next() == Some("LanguageLevelTypeAware")
+                })
+        })?;
+    let text = attribute.text().to_string();
+    let quoted = |at: usize| -> Option<(String, usize)> {
+        let rest = &text[at..];
+        let start = rest.find(['"', '\''])?;
+        let quote = rest[start..].chars().next()?;
+        let end = rest[start + 1..].find(quote)?;
+        Some((
+            rest[start + 1..start + 1 + end].to_string(),
+            at + start + end + 2,
+        ))
+    };
+    // The version list ends at the `]` outside quotes ("string[]" types).
+    let list_start = text.find('[')?;
+    let mut quote = None;
+    let mut list_end = None;
+    for (offset, ch) in text[list_start..].char_indices() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, ']') => {
+                list_end = Some(list_start + offset);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let list_end = list_end?;
+    let mut versions = Vec::new();
+    let mut at = list_start;
+    while let Some((version, next)) = quoted(at).filter(|(_, next)| *next <= list_end) {
+        let arrow = text[next..].find("=>")? + next;
+        let (ty, after) = quoted(arrow)?;
+        let mut parts = version.split('.');
+        let major = parts.next()?.trim().parse().ok()?;
+        let minor = parts.next().unwrap_or("0").trim().parse().ok()?;
+        versions.push(((major, minor), types::parse_doc_type_str(&ty, names)?));
+        at = after;
+    }
+    let default_at = text[list_end..].find("default")? + list_end;
+    let (default, _) = quoted(default_at)?;
+    let default = if default.is_empty() {
+        PhpType::Mixed
+    } else {
+        types::parse_doc_type_str(&default, names)?
+    };
+    versions.sort_by_key(|(version, _)| *version);
+    (!versions.is_empty()).then_some(LevelTypes { versions, default })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -494,6 +596,7 @@ fn function_info(path: &Path, node: &PhpSyntaxNode, names: &NameContext) -> Opti
     let func = FunctionLike::FunctionDecl(decl.clone());
     let declared = decl.return_type().map(|t| declared_type(&t, &names));
     let doc_ret = doc.as_ref().and_then(|d| d.return_type.clone());
+    let level_returns = level_type_aware(node, &names);
     let fqn = if names.namespace.is_empty() {
         ident.name()
     } else {
@@ -504,13 +607,17 @@ fn function_info(path: &Path, node: &PhpSyntaxNode, names: &NameContext) -> Opti
         name: ident.name(),
         location: location(path, Some(ident.syntax()), node),
         params: params(&func, &names, doc.as_ref()),
-        return_type: effective(declared.clone(), doc_ret),
+        return_type: match &level_returns {
+            Some(levels) => levels.at(None).clone(),
+            None => effective(declared.clone(), doc_ret),
+        },
         declared_return: declared,
         templates: names.templates.clone(),
         by_ref: func.by_ref(),
         deprecated: doc.as_ref().is_some_and(|d| d.deprecated),
         throws: doc.as_ref().map(throws_of).unwrap_or_default(),
         description: doc.map(|d| d.description).unwrap_or_default(),
+        level_returns,
     })
 }
 

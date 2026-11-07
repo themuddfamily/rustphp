@@ -498,6 +498,12 @@ impl<'a> Layout<'a> {
                 None => self.column_after(self.end_column(i - 1), &gap),
             };
             self.gaps[i] = gap;
+            if self.items[i].kind == T::StartHeredoc && !self.items[i].in_string {
+                self.reindent_heredoc(i);
+            }
+            if self.items[i].kind == T::Comma {
+                self.split_trait_use(i);
+            }
             let item = &self.items[i];
             if item.in_string {
                 continue;
@@ -516,7 +522,178 @@ impl<'a> Layout<'a> {
         self.phpdoc_separators();
     }
 
+    /// INDENT_HEREDOC_BODY (PER-CS s10): a flexible heredoc/nowdoc (PHP 7.3+,
+    /// closing marker already indented) gets its body and closing marker one
+    /// indent level deeper than the line holding `<<<`. The closing marker's
+    /// indentation is not part of the string value, so replacing that prefix
+    /// on every body line keeps the value; anything irregular stays verbatim.
+    fn reindent_heredoc(&mut self, start: usize) {
+        if !self.style.flag("INDENT_HEREDOC_BODY") || self.conservative || self.disabled[start] {
+            return;
+        }
+        let Some(node) = self.items[start]
+            .token
+            .parent()
+            .filter(|node| node_kind(node) == Some(N::Heredoc))
+        else {
+            return;
+        };
+        if self
+            .range
+            .is_some_and(|range| !range.contains_range(node.text_range()))
+            || node
+                .descendants()
+                .skip(1)
+                .any(|inner| node_kind(&inner) == Some(N::Heredoc))
+        {
+            return;
+        }
+        let old = heredoc_closing_indent(&node);
+        let Some(end) = node
+            .last_token()
+            .filter(|t| t.kind().token() == Some(T::EndHeredoc))
+        else {
+            return;
+        };
+        let old_prefix = &end.text()[..old];
+        let tabs = old_prefix.starts_with('\t');
+        if old == 0
+            || old_prefix
+                .chars()
+                .any(|c| c != if tabs { '\t' } else { ' ' })
+        {
+            return;
+        }
+        let columns = self.line_indent[start] + self.indent_unit;
+        let new_prefix = self.php_indentation(start, columns);
+        // CRLF bodies stay verbatim: replacements are re-terminated later.
+        if new_prefix == old_prefix
+            || (new_prefix.contains('\t') && new_prefix.contains(' '))
+            || node.text().contains_char('\r')
+        {
+            return;
+        }
+        let mut updates = Vec::new();
+        let mut previous_ends_line = true;
+        for element in node.children_with_tokens().skip(1) {
+            let (text, token) = match &element {
+                rustphp_syntax::rowan::NodeOrToken::Token(token) => {
+                    (token.text().to_string(), Some(token.clone()))
+                }
+                rustphp_syntax::rowan::NodeOrToken::Node(inner) => (inner.text().to_string(), None),
+            };
+            let kind = token.as_ref().and_then(|t| t.kind().token());
+            let rewritable = matches!(kind, Some(T::EncapsedAndWhitespace | T::EndHeredoc));
+            if !rewritable {
+                // Interpolations neither start a line nor span lines.
+                if previous_ends_line || text.contains('\n') {
+                    return;
+                }
+                previous_ends_line = false;
+                continue;
+            }
+            let token = token.expect("token");
+            let Some(&item) = self.index.get(&token.text_range().start()) else {
+                return;
+            };
+            if self.disabled[item] {
+                return;
+            }
+            let Some(rewritten) =
+                replace_line_prefixes(&text, old_prefix, &new_prefix, previous_ends_line)
+            else {
+                return;
+            };
+            previous_ends_line = text.ends_with('\n');
+            updates.push((item, rewritten));
+        }
+        for (item, rewritten) in updates {
+            if rewritten != self.items[item].token.text() {
+                self.replace[item] = Some(rewritten);
+            }
+        }
+    }
+
+    /// TRAIT_USE_ONE_PER_STATEMENT (PSR-12/PER s4.2): `use A, B;` becomes
+    /// one `use` statement per trait, each on its own line.
+    fn split_trait_use(&mut self, comma: usize) {
+        if !self.style.flag("TRAIT_USE_ONE_PER_STATEMENT")
+            || self.disabled[comma]
+            || comma + 1 >= self.items.len()
+        {
+            return;
+        }
+        let Some(statement) = self.items[comma]
+            .token
+            .parent()
+            .filter(|list| node_kind(list) == Some(N::NameList))
+            .and_then(|list| list.parent())
+        else {
+            return;
+        };
+        if plain_trait_use(&statement).is_none()
+            || self
+                .range
+                .is_some_and(|range| !range.contains_range(statement.text_range()))
+        {
+            return;
+        }
+        let Some(keyword) = self.first_item(&statement) else {
+            return;
+        };
+        if self.disabled[keyword..=comma + 1].contains(&true) {
+            return;
+        }
+        let keyword_text = self.replace[keyword]
+            .clone()
+            .unwrap_or_else(|| self.items[keyword].token.text().to_string());
+        let next = comma + 1;
+        let name = self.replace[next]
+            .clone()
+            .unwrap_or_else(|| self.items[next].token.text().to_string());
+        self.replace[comma] = Some(";".into());
+        self.replace[next] = Some(format!("{keyword_text} {name}"));
+        self.special_wrap.insert(next, self.line_indent[keyword]);
+    }
+
     // ----- conversions ------------------------------------------------------
+
+    /// `new Foo` → `new Foo()` (PSR-12/PER s4). Only a plain class name or
+    /// variable gets parentheses; anonymous classes and dynamic references
+    /// (`new $a->b`, `new (expr)`) stay as written.
+    fn new_with_parentheses(&mut self) {
+        for i in 0..self.items.len() {
+            if self.items[i].kind != T::New || self.items[i].in_string || self.disabled[i] {
+                continue;
+            }
+            let Some(new) = self.items[i]
+                .token
+                .parent()
+                .filter(|node| node_kind(node) == Some(N::NewExpr))
+            else {
+                continue;
+            };
+            let mut children = new.children();
+            let (Some(class), None) = (children.next(), children.next()) else {
+                continue;
+            };
+            if !matches!(node_kind(&class), Some(N::Name | N::Variable)) {
+                continue;
+            }
+            let Some(last) = last_sig(&class)
+                .and_then(|token| self.index.get(&token.text_range().start()).copied())
+            else {
+                continue;
+            };
+            if self.disabled[last] || self.items[last].token.text().contains('\n') {
+                continue;
+            }
+            let text = self.replace[last]
+                .clone()
+                .unwrap_or_else(|| self.items[last].token.text().to_string());
+            self.replace[last] = Some(format!("{text}()"));
+        }
+    }
 
     fn conversions(&mut self) {
         let lower_bool = self.style.flag("LOWER_CASE_BOOLEAN_CONST");
@@ -583,6 +760,23 @@ impl<'a> Layout<'a> {
                         self.replace[open] = Some("[".into());
                         self.replace[close] = Some("]".into());
                     }
+                }
+            }
+        }
+        if self.style.flag("NEW_WITH_PARENTHESES") {
+            self.new_with_parentheses();
+        }
+        if self.style.flag("CLASS_CONSTANT_VISIBILITY") {
+            for i in 0..self.items.len() {
+                if self.items[i].kind == T::Const
+                    && !self.disabled[i]
+                    && !self.items[i].in_string
+                    && const_without_visibility(&self.items[i].token)
+                {
+                    let text = self.replace[i]
+                        .clone()
+                        .unwrap_or_else(|| self.items[i].token.text().to_string());
+                    self.replace[i] = Some(format!("public {text}"));
                 }
             }
         }
@@ -689,7 +883,9 @@ impl<'a> Layout<'a> {
                     String::new()
                 };
             }
-            // `array` converted to `[`: nothing between it and `(`.
+            // `array` converted to `[`: nothing between it and `(`, which
+            // stays on the line of the removed keyword (its list's indent).
+            self.line_indent[b] = self.line_indent[a];
             return String::new();
         }
         if self.items[b].in_string {
@@ -766,7 +962,7 @@ impl<'a> Layout<'a> {
             return space;
         }
         // A trailing comma for multiline arrays.
-        if matches!(self.kind(b), T::RBracket | T::RParen) {
+        if matches!(self.kind(b), T::RBracket | T::RParen | T::RBrace) {
             self.maybe_trailing_comma(b);
         }
         if let Some(top) = self.stack.last_mut() {
@@ -846,14 +1042,36 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// Whether the trailing-comma option of the list closed by `close` is on.
+    fn gains_trailing_comma(&self, close: usize) -> bool {
+        if !matches!(self.kind(close), T::RBracket | T::RParen | T::RBrace) {
+            return false;
+        }
+        let option = match parent_kind(&self.items[close].token) {
+            Some(N::ArrayExpr) => "COMMA_AFTER_LAST_ARRAY_ELEMENT",
+            Some(N::ArgList) => "COMMA_AFTER_LAST_ARGUMENT",
+            Some(N::ParamList) => "COMMA_AFTER_LAST_PARAMETER",
+            Some(N::ClosureUseList) => "COMMA_AFTER_LAST_CLOSURE_USE_VAR",
+            Some(N::MatchArmList) if self.kind(close) == T::RBrace => "COMMA_AFTER_LAST_MATCH_ARM",
+            _ => return false,
+        };
+        self.style.flag(option)
+    }
+
     fn maybe_trailing_comma(&mut self, close: usize) {
         let option = match parent_kind(&self.items[close].token) {
             Some(N::ArrayExpr) => "COMMA_AFTER_LAST_ARRAY_ELEMENT",
             Some(N::ArgList) => "COMMA_AFTER_LAST_ARGUMENT",
             Some(N::ParamList) => "COMMA_AFTER_LAST_PARAMETER",
             Some(N::ClosureUseList) => "COMMA_AFTER_LAST_CLOSURE_USE_VAR",
+            Some(N::MatchArmList) if self.kind(close) == T::RBrace => "COMMA_AFTER_LAST_MATCH_ARM",
             _ => return,
         };
+        if self.kind(close) == T::RBrace
+            && parent_kind(&self.items[close].token) != Some(N::MatchArmList)
+        {
+            return;
+        }
         if !self.style.flag(option) {
             return;
         }
@@ -863,7 +1081,10 @@ impl<'a> Layout<'a> {
         if self.disabled[close] || self.disabled[prev] {
             return;
         }
-        if matches!(self.kind(prev), T::Comma | T::LBracket | T::LParen) {
+        if matches!(
+            self.kind(prev),
+            T::Comma | T::LBracket | T::LParen | T::LBrace
+        ) {
             return;
         }
         self.append_comma[prev] = true;
@@ -871,6 +1092,49 @@ impl<'a> Layout<'a> {
 
     fn realign_comment(&mut self, i: usize, indent: usize) {
         let text = self.items[i].token.text();
+        // A block comment whose body lines are not `*`-prefixed (Laravel's
+        // `/*` … `|` … `*/` config banners) is shifted as a whole: its lines,
+        // including the closing `*/`, keep their columns relative to `/*`.
+        let starred = text.split('\n').skip(1).all(|line| {
+            let line = line.trim();
+            line.is_empty() || line.starts_with('*')
+        });
+        if !starred {
+            let offset = usize::from(self.items[i].token.text_range().start());
+            let line_start = self.text[..offset].rfind('\n').map_or(0, |at| at + 1);
+            let prefix = &self.text[line_start..offset];
+            if !prefix.chars().all(|c| matches!(c, ' ' | '\t')) {
+                return;
+            }
+            let width = |ws: &str| {
+                ws.chars().fold(0, |column, c| {
+                    if c == '\t' {
+                        column + self.tab_size - column % self.tab_size
+                    } else {
+                        column + 1
+                    }
+                })
+            };
+            let old = width(prefix);
+            let mut lines = text.split('\n');
+            let mut out = lines.next().unwrap_or("").trim_end().to_string();
+            for line in lines {
+                out.push('\n');
+                let line = line.trim_end();
+                let trimmed = line.trim_start();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let columns =
+                    (width(&line[..line.len() - trimmed.len()]) + indent).saturating_sub(old);
+                out.push_str(&self.php_indentation(i, columns));
+                out.push_str(trimmed);
+            }
+            if out != text {
+                self.replace[i] = Some(out);
+            }
+            return;
+        }
         let mut lines = text.split('\n');
         let first = lines.next().unwrap_or("").trim_end();
         let mut out = first.to_string();
@@ -978,7 +1242,7 @@ impl<'a> Layout<'a> {
         let owner = token.parent()?.parent();
         let owner_kind = owner.as_ref().and_then(node_kind);
         Some(match (container, owner_kind) {
-            (N::MemberList, Some(N::AnonymousClass)) => "LAMBDA_BRACE_STYLE",
+            (N::MemberList, Some(N::AnonymousClass)) => "ANONYMOUS_CLASS_BRACE_STYLE",
             (N::MemberList, _) => "CLASS_BRACE_STYLE",
             (N::Block, Some(N::FunctionDecl | N::MethodDecl)) => "METHOD_BRACE_STYLE",
             (N::Block, Some(N::Closure)) => "LAMBDA_BRACE_STYLE",
@@ -1021,7 +1285,9 @@ impl<'a> Layout<'a> {
             let key = self.brace_style_key(b);
             let force = match key {
                 Some("METHOD_BRACE_STYLE") => self.style.flag("FORCE_EMPTY_METHODS_IN_ONE_LINE"),
-                Some("CLASS_BRACE_STYLE") => self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE"),
+                Some("CLASS_BRACE_STYLE" | "ANONYMOUS_CLASS_BRACE_STYLE") => {
+                    self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE")
+                }
                 _ => false,
             };
             if empty && force {
@@ -1041,11 +1307,25 @@ impl<'a> Layout<'a> {
                 .is_some_and(|(open, close)| {
                     (open + 1..=close).any(|k| self.gaps[k].contains('\n'))
                 });
+            // `) {` joins only a `)` on its own line: a list whose last
+            // parameter carries the `)` keeps the brace on the next line.
+            let rparen_alone = tb
+                .parent()
+                .and_then(|c| c.parent())
+                .and_then(|owner| {
+                    owner
+                        .children()
+                        .find(|c| node_kind(c) == Some(N::ParamList))
+                })
+                .and_then(|params| self.first_item(&params))
+                .and_then(|open| self.partner[open])
+                .is_some_and(|close| close < b && self.gaps[close].contains('\n'));
             return match style.as_deref() {
                 Some("end_of_line") => 0,
                 Some("next_line_if_wrapped") => usize::from(header_wrapped),
                 Some(_)
                     if header_wrapped
+                        && rparen_alone
                         && self.style.flag("KEEP_RPAREN_AND_LBRACE_ON_ONE_LINE")
                         && self.brace_style_key(b) == Some("METHOD_BRACE_STYLE") =>
                 {
@@ -1406,7 +1686,7 @@ impl<'a> Layout<'a> {
                 self.style.flag("FORCE_EMPTY_METHODS_IN_ONE_LINE")
                     || newlines == 0 && self.style.flag("KEEP_SIMPLE_METHODS_IN_ONE_LINE")
             }
-            Some("CLASS_BRACE_STYLE") => {
+            Some("CLASS_BRACE_STYLE" | "ANONYMOUS_CLASS_BRACE_STYLE") => {
                 self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE")
                     || newlines == 0 && self.style.flag("KEEP_SIMPLE_CLASSES_IN_ONE_LINE")
             }
@@ -1699,13 +1979,43 @@ impl<'a> Layout<'a> {
             || (kp == T::RBracket && parent_kind(&self.items[p].token) == Some(N::AttributeGroup))
             || kp == T::DocComment
             || kb == T::Semicolon;
+        // A comment after the last item of a list that gains a trailing
+        // comma sits after that comma on the next pass: indent it as such.
+        if self.is_comment(b)
+            && self
+                .next_sig(b)
+                .is_some_and(|close| self.gains_trailing_comma(close))
+        {
+            return base;
+        }
+        // `use A,` / `global $a,` / `public $a,` … continue their statement:
+        // the following names get a continuation indent (rustphp; Laravel's
+        // multi-line trait `use` lists).
+        if kp == T::Comma
+            && bracket.is_none()
+            && matches!(
+                parent_kind(&self.items[p].token),
+                Some(
+                    N::TraitUse
+                        | N::NameList
+                        | N::UseDecl
+                        | N::GlobalStmt
+                        | N::StaticVarStmt
+                        | N::PropertyDecl
+                        | N::ClassConstDecl
+                        | N::ConstDecl
+                )
+            )
+            && !self.is_comment(b)
+        {
+            return base + self.continuation;
+        }
         if terminator || self.starts(self.next_sig(b).unwrap_or(b)).is_some() {
             return base;
         }
-        let operator_led = matches!(
-            parent_kind(tb),
-            Some(N::BinaryExpr | N::TernaryExpr | N::InstanceofExpr)
-        );
+        // `? :` branches of a ternary are indented under their condition
+        // (rustphp, Laravel, Symfony); binary operands align.
+        let operator_led = matches!(parent_kind(tb), Some(N::BinaryExpr | N::InstanceofExpr));
         match bracket {
             // The content of `foo($a,` continuation lines is already indented.
             Some(false) => base,
@@ -1721,6 +2031,31 @@ impl<'a> Layout<'a> {
     }
 
     fn space(&self, a: usize, b: usize, original: &str) -> String {
+        let space = self.space_inner(a, b, original);
+        // `1 . $x` / `$x . 0` joined would lex as the floats `1.` / `.0`:
+        // such a concatenation keeps both spaces.
+        if space.is_empty() {
+            let text = |i: usize| {
+                self.replace[i]
+                    .as_deref()
+                    .unwrap_or(self.items[i].token.text())
+            };
+            let hazard = |dot: usize| {
+                self.kind(dot) == T::Dot
+                    && dot > 0
+                    && dot + 1 < self.items.len()
+                    && ((matches!(self.kind(dot - 1), T::LNumber | T::DNumber)
+                        && text(dot - 1).ends_with(|c: char| c.is_ascii_digit()))
+                        || matches!(self.kind(dot + 1), T::LNumber | T::DNumber))
+            };
+            if hazard(a) || hazard(b) {
+                return " ".into();
+            }
+        }
+        space
+    }
+
+    fn space_inner(&self, a: usize, b: usize, original: &str) -> String {
         if self.is_comment(b) && !original.is_empty() && self.kind(a) != T::OpenTag {
             // Trailing comments keep their alignment.
             return original.to_string();
@@ -1876,7 +2211,8 @@ impl<'a> Layout<'a> {
                 T::Catch => Some(self.flag("SPACE_BEFORE_CATCH_PARENTHESES")),
                 T::Function => Some(self.flag("SPACE_BEFORE_CLOSURE_LEFT_PARENTHESIS")),
                 T::Fn => Some(self.flag("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS")),
-                T::Use | T::Class => Some(true),
+                T::Class => Some(self.flag("SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES")),
+                T::Use => Some(true),
                 T::Array
                 | T::List
                 | T::Isset
@@ -1905,9 +2241,9 @@ impl<'a> Layout<'a> {
             if block_container(tb).is_some() {
                 let key = match self.brace_style_key(b) {
                     Some("CLASS_BRACE_STYLE") => "SPACE_BEFORE_CLASS_LBRACE",
-                    Some("METHOD_BRACE_STYLE") | Some("LAMBDA_BRACE_STYLE") => {
-                        "SPACE_BEFORE_METHOD_LBRACE"
-                    }
+                    Some("METHOD_BRACE_STYLE")
+                    | Some("LAMBDA_BRACE_STYLE")
+                    | Some("ANONYMOUS_CLASS_BRACE_STYLE") => "SPACE_BEFORE_METHOD_LBRACE",
                     _ => match ka {
                         T::Else => "SPACE_BEFORE_ELSE_LBRACE",
                         T::Try | T::Finally => "SPACE_BEFORE_TRY_LBRACE",
@@ -2065,3 +2401,96 @@ fn import_kind(node: &PhpSyntaxNode) -> Option<T> {
 
 /// Keyed items of each array: first token index -> (first, `=>` index).
 type KeyedArrays = HashMap<TextRange, (PhpSyntaxNode, HashMap<usize, (usize, usize)>)>;
+
+/// The indentation (characters) of a heredoc's closing marker; 0 when the
+/// marker is at the start of its line (pre-7.3 heredoc).
+pub(crate) fn heredoc_closing_indent(node: &PhpSyntaxNode) -> usize {
+    node.last_token()
+        .filter(|t| t.kind().token() == Some(T::EndHeredoc))
+        .map_or(0, |end| {
+            let text = end.text();
+            text.len() - text.trim_start_matches([' ', '\t']).len()
+        })
+}
+
+/// Removes up to `strip` leading blanks from every line of a heredoc token.
+pub(crate) fn strip_heredoc_indent(text: &str, strip: usize, at_line_start: bool) -> String {
+    if strip == 0 {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (number, line) in text.split_inclusive('\n').enumerate() {
+        if number > 0 || at_line_start {
+            let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+            out.push_str(&line[blanks.min(strip)..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Replaces `old` with `new` at the start of each line of a heredoc token;
+/// `None` when a non-empty line does not start with `old`.
+fn replace_line_prefixes(text: &str, old: &str, new: &str, at_line_start: bool) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + 16);
+    for (number, line) in text.split_inclusive('\n').enumerate() {
+        if (number == 0 && !at_line_start) || line == "\n" {
+            out.push_str(line);
+        } else {
+            out.push_str(new);
+            out.push_str(line.strip_prefix(old)?);
+        }
+    }
+    Some(out)
+}
+
+/// The trait names of a plain `use A, B;` inside a class (no adaptation
+/// block, no comments), or `None`.
+pub(crate) fn plain_trait_use(node: &PhpSyntaxNode) -> Option<Vec<PhpSyntaxNode>> {
+    if node_kind(node) != Some(N::TraitUse) {
+        return None;
+    }
+    let mut list = None;
+    for element in node.children_with_tokens() {
+        match element {
+            rustphp_syntax::rowan::NodeOrToken::Node(child) => {
+                if node_kind(&child) != Some(N::NameList) || list.is_some() {
+                    return None;
+                }
+                list = Some(child);
+            }
+            rustphp_syntax::rowan::NodeOrToken::Token(token) => match token.kind().token() {
+                Some(T::Use | T::Semicolon | T::Whitespace) => {}
+                _ => return None,
+            },
+        }
+    }
+    let list = list?;
+    let mut names = Vec::new();
+    for element in list.children_with_tokens() {
+        match element {
+            rustphp_syntax::rowan::NodeOrToken::Node(child) => {
+                if node_kind(&child) != Some(N::Name) {
+                    return None;
+                }
+                names.push(child);
+            }
+            rustphp_syntax::rowan::NodeOrToken::Token(token) => match token.kind().token() {
+                Some(T::Comma | T::Whitespace) => {}
+                _ => return None,
+            },
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// The `const` keyword of a class constant declared without any modifier.
+pub(crate) fn const_without_visibility(token: &PhpSyntaxToken) -> bool {
+    token.parent().is_some_and(|decl| {
+        node_kind(&decl) == Some(N::ClassConstDecl)
+            && !decl
+                .children()
+                .any(|child| node_kind(&child) == Some(N::ModifierList))
+    })
+}

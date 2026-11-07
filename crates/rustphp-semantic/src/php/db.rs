@@ -44,6 +44,12 @@ pub trait PhpSource: Send + Sync {
         None
     }
 
+    /// The project's PHP language level `(major, minor)`, which selects the
+    /// version-dependent rustphp-stubs signatures; `None`: the newest.
+    fn language_level(&self) -> Option<(u8, u8)> {
+        None
+    }
+
     /// Files declaring the class-like `fqn` (best first).
     fn class_files(&self, fqn: &str) -> Vec<PathBuf>;
     fn function_files(&self, fqn: &str) -> Vec<PathBuf>;
@@ -187,11 +193,18 @@ pub struct MemorySource {
     constants: RwLock<FxHashMap<String, Vec<PathBuf>>>,
     /// Bumped by every insertion (databases drop their memoised lookups).
     revision: std::sync::atomic::AtomicU64,
+    /// The PHP language level reported by [`PhpSource::language_level`].
+    language_level: RwLock<Option<(u8, u8)>>,
 }
 
 impl MemorySource {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the PHP language level `(major, minor)` (stub signature variants).
+    pub fn set_language_level(&self, level: Option<(u8, u8)>) {
+        *self.language_level.write() = level;
     }
 
     /// Adds (or replaces) a file and indexes its declarations.
@@ -261,6 +274,10 @@ impl MemorySource {
 }
 
 impl PhpSource for MemorySource {
+    fn language_level(&self) -> Option<(u8, u8)> {
+        *self.language_level.read()
+    }
+
     fn namespace_files(&self, namespace: &str) -> Option<NamespaceFiles> {
         Some(self.namespaces.read().files(namespace))
     }
@@ -1369,6 +1386,30 @@ impl PhpDb {
     }
 
     pub fn function(&self, fqn: &str) -> Option<Arc<FunctionInfo>> {
+        let function = self.function_any_level(fqn)?;
+        // Version-dependent stub return types follow the language level
+        // (`explode()` is `array` from PHP 8.0, `array|false` before).
+        match &function.level_returns {
+            Some(levels) => {
+                let at_level = levels.at(self.source.language_level());
+                if *at_level == function.return_type {
+                    Some(function)
+                } else {
+                    let mut adjusted = (*function).clone();
+                    adjusted.return_type = at_level.clone();
+                    Some(Arc::new(adjusted))
+                }
+            }
+            None => Some(function),
+        }
+    }
+
+    /// The PHP project's language level (from the source).
+    pub fn language_level(&self) -> Option<(u8, u8)> {
+        self.source.language_level()
+    }
+
+    fn function_any_level(&self, fqn: &str) -> Option<Arc<FunctionInfo>> {
         let fqn = fqn.trim_start_matches('\\');
         for path in self.source.function_files(fqn) {
             if let Some(model) = self.file_model(&path) {
@@ -1993,6 +2034,10 @@ pub struct IndexSource {
 }
 
 impl PhpSource for IndexSource {
+    fn language_level(&self) -> Option<(u8, u8)> {
+        self.filter.language_level
+    }
+
     fn namespace_files(&self, namespace: &str) -> Option<NamespaceFiles> {
         Some(NamespaceFiles {
             files: self

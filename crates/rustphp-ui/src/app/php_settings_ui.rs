@@ -1219,8 +1219,9 @@ impl IdeApp {
                 if let Some(autoload) = ComposerAutoload::load(&root) {
                     detected.extend(autoload.required_extensions);
                 }
-                ui.label(egui::RichText::new(tr_static("Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.")).color(dim));
-                let effective = page.project.effective_extensions(&detected);
+                ui.label(egui::RichText::new(tr_static("Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.")).color(dim));
+                let bundled = crate::php_index::stub_extensions();
+                let effective = page.project.effective_extensions(bundled, &detected);
                 // Every extension with bundled rustphp-stubs, plus detected ones.
                 let mut names: Vec<String> =
                     KNOWN_EXTENSIONS.iter().map(|e| e.to_string()).collect();
@@ -1239,7 +1240,8 @@ impl IdeApp {
                                 let resp =
                                     ui.add_enabled(!core, egui::Checkbox::new(&mut on, &name));
                                 if resp.changed() {
-                                    let default = detected.iter().any(|d| d == &name);
+                                    let default = bundled.iter().any(|d| d == &name)
+                                        || detected.iter().any(|d| d == &name);
                                     if on == default {
                                         page.project.extensions.remove(&name);
                                     } else {

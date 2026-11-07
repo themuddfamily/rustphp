@@ -1962,7 +1962,7 @@
   "Editor › Color Scheme › PHPDoc": "Editor › Color Scheme › PHPDoc",
   "Editor › Color Scheme › Twig": "Editor › Color Scheme › Twig",
   "Editor › General › Smart Keys › PHP": "Editor › General › Smart Keys › PHP",
-  "Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.": "Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.",
+  "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.",
   "External documentation URL:": "External documentation URL:",
   "Extra server arguments (one per line)": "Extra server arguments (one per line)",
   "File associations (one per line)": "File associations (one per line)",
@@ -3320,5 +3320,15 @@
   "Add leading '\\' to imported names (overrides removal)": "Add leading '\\' to imported names (overrides removal)",
   "Between 'use' groups (classes, functions, constants)": "Between 'use' groups (classes, functions, constants)",
   "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "Blank lines between import groups (count: Blank Lines › Between 'use' groups)",
-  "Remove unused 'use' statements": "Remove unused 'use' statements"
+  "Remove unused 'use' statements": "Remove unused 'use' statements",
+  "In anonymous class": "In anonymous class",
+  "Anonymous class constructor arguments": "Anonymous class constructor arguments",
+  "Multiline 'match' arms": "Multiline 'match' arms",
+  "Add 'public' to class constants without visibility": "Add 'public' to class constants without visibility",
+  "One 'use' statement per trait": "One 'use' statement per trait",
+  "Add '()' to 'new' without arguments": "Add '()' to 'new' without arguments",
+  "Indent body and closing marker (PHP 7.3+)": "Indent body and closing marker (PHP 7.3+)",
+  "Instantiation": "Instantiation",
+  "Traits": "Traits",
+  "Heredoc / nowdoc": "Heredoc / nowdoc"
 }

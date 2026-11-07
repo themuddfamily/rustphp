@@ -135,7 +135,7 @@ pub fn plan(
     let filter = PhpIndexFilter {
         extensions: Some(
             settings
-                .effective_extensions(&detected)
+                .effective_extensions(bundled_extensions(), &detected)
                 .into_iter()
                 .collect(),
         ),
@@ -153,6 +153,12 @@ pub fn plan(
         filter,
         rules,
     }
+}
+
+/// Extensions with bundled rustphp-stubs (read from the bundle once).
+fn bundled_extensions() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(stubs::extensions)
 }
 
 /// A built project index.

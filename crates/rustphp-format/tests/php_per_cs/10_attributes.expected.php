@@ -6,7 +6,5 @@ class Entity
     #[Column(type: "int")]
     public int $id;
 
-    public function __construct(#[SensitiveParameter] string $secret)
-    {
-    }
+    public function __construct(#[SensitiveParameter] string $secret) {}
 }

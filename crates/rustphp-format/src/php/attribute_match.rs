@@ -54,13 +54,20 @@ impl Layout<'_> {
             return;
         }
         let margin = self.style.number("RIGHT_MARGIN").max(20);
-        let multiline = (open + 1..=close).any(|i| self.gaps[i].contains('\n'));
+        // Only breaks between the sibling nodes (and before the closer) make
+        // the list multiline: `#[Attr(` … `)]` with wrapped arguments keeps
+        // `)]` together.
+        let multiline = self.gaps[close].contains('\n')
+            || nodes.iter().any(|child| {
+                self.first_item(child)
+                    .is_some_and(|first| self.gaps[first].contains('\n'))
+            });
         let long = (open..=close).any(|i| self.end_column(i) > margin);
         let chop = mode == "split_into_lines" || mode == "on_every_item" && (multiline || long);
         let mut column = self.end_column(open);
         let mut any_wrapped = false;
-        for child in nodes {
-            let Some(first) = self.first_item(&child) else {
+        for child in &nodes {
+            let Some(first) = self.first_item(child) else {
                 continue;
             };
             let last = self

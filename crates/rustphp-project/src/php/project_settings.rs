@@ -641,10 +641,18 @@ impl PhpProjectSettings {
             .count()
     }
 
-    /// Extensions code insight uses: the core ones, those detected (interpreter
-    /// `php -m`, composer `ext-*`), adjusted by the PHP Runtime overrides.
-    pub fn effective_extensions(&self, detected: &[String]) -> BTreeSet<String> {
+    /// Extensions code insight uses. As in rustphp every bundled stub
+    /// extension (`bundled`) is enabled by default, so `PDO`, `Redis` or
+    /// `Memcached` resolve without a composer `ext-*` requirement; detected ones
+    /// (interpreter `php -m`, composer `ext-*`) are added, and the PHP Runtime
+    /// overrides switch extensions off (or on). Core extensions stay on.
+    pub fn effective_extensions(
+        &self,
+        bundled: &[String],
+        detected: &[String],
+    ) -> BTreeSet<String> {
         let mut out: BTreeSet<String> = CORE_EXTENSIONS.iter().map(|e| e.to_string()).collect();
+        out.extend(bundled.iter().cloned());
         out.extend(detected.iter().cloned());
         for (name, enabled) in &self.extensions {
             if *enabled {
@@ -1008,10 +1016,19 @@ mod tests {
         assert_eq!(loaded.include_path, settings.include_path);
         assert_eq!(loaded.extensions, settings.extensions);
         let detected = vec!["intl".to_string(), "xdebug".to_string()];
-        let effective = loaded.effective_extensions(&detected);
+        let bundled = vec![
+            "PDO".to_string(),
+            "xdebug".to_string(),
+            "memcached".to_string(),
+        ];
+        let effective = loaded.effective_extensions(&bundled, &detected);
         assert!(effective.contains("intl") && effective.contains("redis"));
-        assert!(!effective.contains("xdebug"));
+        assert!(!effective.contains("xdebug"), "switched off in PHP Runtime");
         assert!(effective.contains("json"), "core extensions stay on");
+        assert!(
+            effective.contains("PDO") && effective.contains("memcached"),
+            "bundled stub extensions are enabled by default"
+        );
         // Clearing removes the components.
         let mut cleared = loaded;
         cleared.include_path.clear();

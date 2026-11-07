@@ -8,3 +8,10 @@ layout the cited section's MUST/SHOULD statements require. No example text is
 copied from the specification. Cases are formatted with the
 "PER Coding Style 2.0" preset by `per_cs_conformance` in src/php/tests.rs;
 divergences are listed in KNOWN_DIFFERENCES with the reason.
+
+Empty class, anonymous-class and function bodies use the `{}` short form the
+specification allows (s4.4, s8), as php-cs-fixer's @PER-CS2.0 does.
+
+Comparison with php-cs-fixer 3.95 `--rules=@PER-CS2.0` (run to its fixpoint)
+on these inputs: see KNOWN_DIFFERENCES for the categories where php-cs-fixer
+keeps the input as written or performs non-whitespace fixes.
