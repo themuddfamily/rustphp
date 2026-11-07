@@ -255,9 +255,16 @@ fn behat_scenarios_outline_rows_reruns_and_profiles() {
     let a = format!("{FEATURE}::A wrong sum");
     let b = format!("{FEATURE}::Many sums #2");
     let (two, _, _, command) = run(Framework::Behat, &root, &[&a, &b], None);
+    // `--name` selects scenarios by name, so the whole outline reruns.
+    assert!(command.contains("--name=/^(A wrong sum|Many sums)$/"), "{command}");
     assert_eq!(
         two,
-        [(a, Outcome::Failed), (format!("{FEATURE}::Many sums #1"), Outcome::Failed)],
+        [
+            (a, Outcome::Failed),
+            (format!("{FEATURE}::Many sums #1"), Outcome::Passed),
+            (b, Outcome::Failed),
+            (format!("{FEATURE}::Many sums #3"), Outcome::Passed),
+        ],
         "{command}"
     );
     // Profile selection from the run configuration: `--profile ci` adds the
