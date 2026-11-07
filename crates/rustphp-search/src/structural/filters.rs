@@ -1,5 +1,6 @@
 //! Persisted templates and a deliberately non-executable, bounded filter language.
 use super::{compile, PatternOptions};
+use rustphp_core::Severity;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Read, path::Path};
 
@@ -13,6 +14,23 @@ pub struct Template {
     pub replace: bool,
     pub options: PatternOptions,
     pub inspection: bool,
+    /// Severity reported when the template runs as an inspection (weak warning by default).
+    pub severity: Option<Severity>,
+    /// Problem message reported by the inspection; empty uses "Structural search: <name>".
+    pub message: String,
+}
+
+impl Template {
+    pub fn inspection_severity(&self) -> Severity {
+        self.severity.unwrap_or(Severity::WeakWarning)
+    }
+    pub fn inspection_message(&self) -> String {
+        if self.message.trim().is_empty() {
+            format!("Structural search: {}", self.name)
+        } else {
+            self.message.trim().to_owned()
+        }
+    }
 }
 
 const LIBRARY_LIMIT: usize = 1_048_576;
@@ -63,6 +81,9 @@ fn validate_library(templates: &[Template]) -> Result<(), String> {
         if template.replacement.len() > 65_536 {
             return Err("Replacement exceeds 64 KiB".into());
         }
+        if template.message.len() > 1024 {
+            return Err("Inspection message exceeds 1024 bytes".into());
+        }
     }
     Ok(())
 }
@@ -82,6 +103,8 @@ pub fn library_key(templates: &[Template]) -> Vec<u8> {
                 template.replace,
                 constraints,
                 &template.options.language,
+                template.severity,
+                &template.message,
             )
         })
         .collect();
@@ -167,6 +190,7 @@ mod tests {
             replace: true,
             options,
             inspection: true,
+            ..Default::default()
         };
         save_library(&path, &[template]).unwrap();
         let templates = load_library(&path).unwrap();

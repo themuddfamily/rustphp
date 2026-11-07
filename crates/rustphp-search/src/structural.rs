@@ -51,8 +51,11 @@ pub struct Constraint {
     /// Maximum number of elements for `$name...$` placeholders.
     pub max: usize,
     pub kind: Option<NodeKindFilter>,
-    /// Regex matched against the inferred Python expression type, never source spelling.
+    /// Regex matched against the inferred expression type, never source spelling.
     pub type_regex: Option<String>,
+    /// PHP: the type regex also matches when any ancestor class, interface or
+    /// trait of the inferred class type satisfies it (`App\User` admits `App\Admin`).
+    pub subtype: bool,
     /// Bounded predicate: text comparisons/methods and count comparisons joined by && / ||.
     pub script: Option<String>,
 }
@@ -65,6 +68,7 @@ impl Default for Constraint {
             max: usize::MAX,
             kind: None,
             type_regex: None,
+            subtype: false,
             script: None,
         }
     }

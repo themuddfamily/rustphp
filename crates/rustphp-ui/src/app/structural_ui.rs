@@ -17,6 +17,10 @@ pub(super) struct StructuralState {
     pub filter_name: String,
     pub library_name: String,
     pub inspection: bool,
+    /// Inspection severity for the saved template (`None`: weak warning).
+    pub severity: Option<rustphp_core::Severity>,
+    /// Inspection message for the saved template (empty: "Structural search: <name>").
+    pub message: String,
 }
 
 impl Default for StructuralState {
@@ -33,6 +37,8 @@ impl Default for StructuralState {
             filter_name: String::new(),
             library_name: String::new(),
             inspection: false,
+            severity: None,
+            message: String::new(),
         }
     }
 }
@@ -393,6 +399,8 @@ impl IdeApp {
                             st.options = PatternOptions::default();
                             st.library_name = name.into();
                             st.inspection = false;
+                            st.severity = None;
+                            st.message.clear();
                         }
                     }
                 }).combo_labelled(&template_label);
@@ -405,6 +413,8 @@ impl IdeApp {
                             st.options = template.options.clone();
                             st.library_name = template.name.clone();
                             st.inspection = template.inspection;
+                            st.severity = template.severity;
+                            st.message = template.message.clone();
                         }
                     }
                 }).combo_named(crate::i18n::tr_static("Saved templates"));
@@ -440,6 +450,9 @@ impl IdeApp {
                         }
                     }).combo_named(crate::i18n::tr_static("Node kind"));
                     optional_filter(ui, "Inferred type regex", &mut constraint.type_regex);
+                    if php_mode {
+                        ui.checkbox(&mut constraint.subtype, "Match subtypes (ancestors of the inferred class also satisfy the type regex)");
+                    }
                     optional_filter(ui, "Script", &mut constraint.script);
                     ui.small("Script: text.contains(\"name\") && count >= 1; ==, !=, starts_with, ends_with, &&, ||. No Python execution.");
                     ui.small("Type filters use inferred expression types; unknown types do not match.");
@@ -451,6 +464,25 @@ impl IdeApp {
                 save_template = ui.add_enabled(library_ok, egui::Button::new("Save template")).clicked();
                 delete_template = ui.add_enabled(library.iter().any(|t| t.name == st.library_name), egui::Button::new("Delete template")).clicked();
             });
+            if st.inspection {
+                ui.horizontal(|ui| {
+                    let severity_name = |severity: Option<rustphp_core::Severity>| match severity {
+                        None => "Weak warning (default)",
+                        Some(rustphp_core::Severity::Info) => "Info",
+                        Some(rustphp_core::Severity::Typo) => "Typo",
+                        Some(rustphp_core::Severity::WeakWarning) => "Weak warning",
+                        Some(rustphp_core::Severity::Warning) => "Warning",
+                        Some(rustphp_core::Severity::Error) => "Error",
+                    };
+                    egui::ComboBox::from_id_salt("ssr_severity").selected_text(severity_name(st.severity)).show_ui(ui, |ui| {
+                        for severity in [None, Some(rustphp_core::Severity::Info), Some(rustphp_core::Severity::WeakWarning), Some(rustphp_core::Severity::Warning), Some(rustphp_core::Severity::Error)] {
+                            ui.selectable_value(&mut st.severity, severity, severity_name(severity));
+                        }
+                    }).combo_named(crate::i18n::tr_static("Inspection severity"));
+                    ui.label("Inspection message:");
+                    ui.add(egui::TextEdit::singleline(&mut st.message).hint_text("Structural search: <template name>").desired_width(320.0));
+                });
+            }
             ui.horizontal(|ui| {
                 if ui.button("Find").clicked() {
                     do_search = true;
@@ -458,7 +490,7 @@ impl IdeApp {
                 if st.replace_mode && ui.add_enabled(!st.results.is_empty(), egui::Button::new("Replace All")).clicked() {
                     do_replace = true;
                 }
-                do_inspect = ui.add_enabled(!php_mode && library.iter().any(|rule| rule.inspection), egui::Button::new("Run saved inspections in project")).clicked();
+                do_inspect = ui.add_enabled(library.iter().any(|rule| rule.inspection && (rule.options.language.as_deref() == Some("php")) == php_mode), egui::Button::new("Run saved inspections in project")).clicked();
                 if let Some(e) = &st.error {
                     ui.colored_label(theme.error, e);
                 } else if st.files_searched > 0 {
@@ -497,6 +529,8 @@ impl IdeApp {
                     replace: st.replace_mode,
                     options: st.options.clone(),
                     inspection: st.inspection,
+                    severity: st.severity,
+                    message: st.message.clone(),
                 });
             }
             if let Err(error) = structural::save_library(&library_path, &library) {
@@ -991,6 +1025,95 @@ mod connected_tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         assert!(editor.undo());
         assert_eq!(editor.doc.text(), original);
+    }
+
+    #[test]
+    fn php_dialog_saves_subtype_filter_severity_and_message_and_enables_project_inspection() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.php");
+        let original = "<?php\nnamespace App;\nclass User {}\nclass Admin extends User {}\nclass Order {}\n$a = new Admin; $a->save();\n$o = new Order; $o->save();\n";
+        std::fs::write(&path, original).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root.path());
+        let mut app = IdeApp::new(settings, Some(root.path().to_path_buf()));
+        app.open_file(&path);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        app.handle_action(Action::ReplaceStructurally, &ctx);
+        let Dialog::Structural(state) = &mut app.dialog else {
+            panic!("actual action did not open structural dialog")
+        };
+        state.pattern = "$obj$->save()".into();
+        state.replacement = "$obj$->persist()".into();
+        state.filter_name = "obj".into();
+        state.options.constraints.insert(
+            "obj".into(),
+            structural::Constraint {
+                type_regex: Some(r"^App\\User$".into()),
+                subtype: true,
+                ..Default::default()
+            },
+        );
+        state.library_name = "User saves".into();
+        state.inspection = true;
+        state.severity = Some(rustphp_core::Severity::Warning);
+        state.message = "Call persist()".into();
+        frame(&mut app, &ctx, 0.0, vec![]);
+        let labels = frame(&mut app, &ctx, 0.02, vec![]);
+        // Inspection-only fields render while the template is an inspection.
+        assert!(labels
+            .iter()
+            .any(|(label, _)| label == "Inspection message:"));
+        assert!(labels
+            .iter()
+            .any(|(label, _)| label.starts_with("Match subtypes")));
+        let find = labels
+            .iter()
+            .find(|(label, _)| label == "Find")
+            .expect("rendered Find control")
+            .1;
+        click(&mut app, &ctx, 0.1, find);
+        let Dialog::Structural(state) = &app.dialog else {
+            panic!("structural dialog closed unexpectedly")
+        };
+        assert_eq!(state.results.len(), 1, "{:?}", state.error);
+        assert_eq!(state.results[0].1, 5);
+        let save = frame(&mut app, &ctx, 0.2, vec![])
+            .into_iter()
+            .find(|(label, _)| label == "Save template")
+            .expect("rendered Save template control")
+            .1;
+        click(&mut app, &ctx, 0.3, save);
+        let library = structural::load_library(&structural_library_path()).unwrap();
+        let saved = library
+            .iter()
+            .find(|template| template.name == "User saves")
+            .expect("saved template");
+        assert_eq!(saved.options.language.as_deref(), Some("php"));
+        assert!(saved.options.constraints["obj"].subtype);
+        assert_eq!(saved.severity, Some(rustphp_core::Severity::Warning));
+        assert_eq!(saved.message, "Call persist()");
+        assert!(saved.inspection && saved.replace);
+        // The saved PHP inspection runs through the native inspection pipeline
+        // with the template's severity, message and replacement quick-fix.
+        let source = std::sync::Arc::new(rustphp_semantic::php::db::MemorySource::new());
+        source.insert(&path, original);
+        let db = rustphp_semantic::php::db::PhpDb::new(source);
+        let problems = rustphp_analysis::php_structural::inspect(&db, &path, &library, None);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems[0].diagnostic.severity,
+            rustphp_core::Severity::Warning
+        );
+        assert_eq!(problems[0].diagnostic.message, "Call persist()");
+        assert_eq!(problems[0].fixes[0].edits[0].1, "$a->persist()");
+        let labels = frame(&mut app, &ctx, 0.4, vec![]);
+        assert!(labels
+            .iter()
+            .any(|(label, _)| label == "Run saved inspections in project"));
+        let mut library = library;
+        library.retain(|template| template.name != "User saves");
+        structural::save_library(&structural_library_path(), &library).unwrap();
     }
 
     #[test]

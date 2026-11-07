@@ -1,6 +1,6 @@
 //! Saved structural templates participate in the ordinary suppression/fix pipeline.
 use super::{Analysis, FileInfo, Problem, QuickFix};
-use rustphp_core::{CancellationToken, Cancelled, Diagnostic, Severity};
+use rustphp_core::{CancellationToken, Cancelled, Diagnostic};
 use rustphp_search::structural::{self, Template};
 use std::sync::Arc;
 
@@ -40,9 +40,9 @@ pub(super) fn run(
             let problem = Problem {
                 diagnostic: Diagnostic::new(
                     matched.range,
-                    Severity::WeakWarning,
+                    rule.inspection_severity(),
                     "StructuralSearchInspection",
-                    format!("Structural search: {}", rule.name),
+                    rule.inspection_message(),
                 ),
                 fixes,
             };
@@ -86,6 +86,7 @@ mod tests {
                 replace: true,
                 options,
                 inspection: true,
+                ..Default::default()
             }]),
             ..Default::default()
         };
