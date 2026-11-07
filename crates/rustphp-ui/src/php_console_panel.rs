@@ -601,34 +601,39 @@ impl PhpConsolePanel {
             } else {
                 ui.available_width()
             };
-            ui.allocate_ui(Vec2::new(transcript_width, available.max(40.0)), |ui| {
-                let scroll = egui::ScrollArea::vertical()
-                    .id_salt("php_console_transcript")
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .max_height(available.max(40.0));
-                scroll.show(ui, |ui| {
-                    for (kind, line) in &self.lines {
-                        let text = line.as_str();
-                        let color = match kind {
-                            LineKind::Input => theme.accent,
-                            LineKind::Output => theme.text,
-                            LineKind::Stderr => theme.error,
-                            LineKind::Info => theme.text_dim,
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(text).font(mono.clone()).color(color),
-                            )
-                            .wrap(),
-                        );
-                    }
-                    if self.scroll_to_end {
-                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-                        self.scroll_to_end = false;
-                    }
-                });
-            });
+            // Top-down inside the horizontal row: one transcript line per row.
+            ui.allocate_ui_with_layout(
+                Vec2::new(transcript_width, available.max(40.0)),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let scroll = egui::ScrollArea::vertical()
+                        .id_salt("php_console_transcript")
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .max_height(available.max(40.0));
+                    scroll.show(ui, |ui| {
+                        for (kind, line) in &self.lines {
+                            let text = line.as_str();
+                            let color = match kind {
+                                LineKind::Input => theme.accent,
+                                LineKind::Output => theme.text,
+                                LineKind::Stderr => theme.error,
+                                LineKind::Info => theme.text_dim,
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(text).font(mono.clone()).color(color),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        if self.scroll_to_end {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                            self.scroll_to_end = false;
+                        }
+                    });
+                },
+            );
             if self.show_vars {
                 ui.separator();
                 ui.vertical(|ui| {
