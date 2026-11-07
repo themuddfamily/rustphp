@@ -2363,6 +2363,7 @@ pub fn show(
             // Translates the submenu titles (action texts translate themselves).
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
             let is_php_file = state.path.as_deref().is_some_and(rustphp_run::php::is_php_script);
+            let is_php_language = state.language == super::Language::Php;
             let php_test_file = is_php_file && state.path.as_deref().is_some_and(rustphp_test::php::is_php_test_file);
             let source_configuration = state.path.as_ref().filter(|path| is_php_file || (is_python && !path.starts_with("<typeshed>") && path.extension().is_some_and(|extension| extension == "py" || extension == "pyw")))
                 .map(|path| crate::run_context::context_config(&run_owner.root, path, &state.doc.text(), state.doc.line_of(state.primary().head())));
@@ -2436,7 +2437,7 @@ pub fn show(
                 run(ui, Action::ExecuteInConsole);
                 run(ui, Action::RunFileInConsole);
             }
-            if is_php_file || state.language == super::Language::Php {
+            if is_php_file || is_php_language {
                 run(ui, Action::ExecuteInPhpConsole);
             }
             if has_cells {

@@ -11,7 +11,6 @@
 
 use super::*;
 use crate::php_console_panel::PhpConsoleRequest;
-use rustphp_console::php::PhpConsoleBackend;
 
 fn wordpress_data_source(
     config: rustphp_project::php::wordpress_config::DatabaseConfig,
@@ -353,6 +352,7 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_console::php::PhpConsoleBackend;
 
     #[test]
     fn wordpress_import_preserves_declared_transport_and_separates_credentials() {
