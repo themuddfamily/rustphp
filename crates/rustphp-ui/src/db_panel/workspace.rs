@@ -202,9 +202,19 @@ impl DatabaseWorkspace {
                         console.manual = !auto_commit;
                         console.read_only = read_only;
                     }
-                    Reply::Connected => console
-                        .messages
-                        .push("Connected. Refresh to introspect selected schemas.".into()),
+                    Reply::Connected => {
+                        // Introspect right away so injected SQL completes and
+                        // resolves against the schema without a manual Refresh.
+                        if self.admitted && console.owner.send(Request::Catalog).is_ok() {
+                            console
+                                .messages
+                                .push("Connected. Introspecting selected schemas…".into());
+                        } else {
+                            console
+                                .messages
+                                .push("Connected. Refresh to introspect selected schemas.".into());
+                        }
+                    }
                     Reply::Results(results) => {
                         let success = true;
                         self.model.history.push(History {
@@ -942,16 +952,22 @@ impl DbPanel {
 }
 
 impl DbPanel {
-    pub(crate) fn sql_schema_hints(
+    /// Context-aware SQL completion (`caret` is a byte offset into `sql`)
+    /// from the file's resolution scope or the selected data source.
+    pub(crate) fn sql_completion_items(
         &self,
         path: Option<&Path>,
-        text: &str,
-    ) -> (Vec<String>, Vec<String>) {
+        sql: &str,
+        caret: usize,
+    ) -> Vec<rustphp_db::injection::SqlCompletion> {
+        rustphp_db::injection::completion_items(sql, caret, self.scope_objects(path))
+    }
+    fn scope_objects(&self, path: Option<&Path>) -> &[Object] {
         let source = path
             .and_then(|p| self.workspace.model.scope(p))
             .map(|s| s.source)
             .or(self.workspace.selected);
-        let objects = source
+        source
             .and_then(|s| {
                 self.workspace
                     .owners
@@ -961,7 +977,14 @@ impl DbPanel {
                     .and_then(|c| self.workspace.objects.get(&c.owner.id))
             })
             .map(Vec::as_slice)
-            .unwrap_or(&[]);
+            .unwrap_or(&[])
+    }
+    pub(crate) fn sql_schema_hints(
+        &self,
+        path: Option<&Path>,
+        text: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let objects = self.scope_objects(path);
         (
             rustphp_db::injection::completions(text, objects),
             rustphp_db::injection::inspect_sql(text, objects),
@@ -1097,6 +1120,40 @@ impl DbPanel {
         } else {
             Err(self.workspace.last_error.clone())
         }
+    }
+}
+
+#[cfg(test)]
+impl DbPanel {
+    /// Test driver for the "Save properties" + "Connect / New console" route
+    /// (the buttons themselves are covered by the panel fixture tests).
+    pub(crate) fn test_save_draft_and_connect(&mut self) -> Result<(), String> {
+        let w = &mut self.workspace;
+        let source = w.draft.clone();
+        w.model.sources.retain(|s| s.id != source.id);
+        w.model.sources.push(source.clone());
+        w.properties = false;
+        w.selected = Some(source.id);
+        w.connect(source)
+    }
+    /// Cells of the active console's current result set, one row per line.
+    pub(crate) fn test_result_text(&self) -> Option<String> {
+        self.workspace.current_result().map(|result| {
+            result
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|value| value.display())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+    pub(crate) fn test_pending_parameters(&self) -> bool {
+        self.workspace.pending_query.is_some()
     }
 }
 

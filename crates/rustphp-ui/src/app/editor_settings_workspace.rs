@@ -469,8 +469,16 @@ impl IdeApp {
                     ui.push_id(index, |ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut rule.enabled, "Enabled");
-                            ui.text_edit_singleline(&mut rule.language);
-                            ui.text_edit_singleline(&mut rule.file_masks);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.language)
+                                    .hint_text("language")
+                                    .desired_width(90.0),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.file_masks)
+                                    .hint_text("file masks")
+                                    .desired_width(90.0),
+                            );
                             ui.add(
                                 egui::TextEdit::singleline(&mut rule.prefix).hint_text("prefix"),
                             );
@@ -492,13 +500,20 @@ impl IdeApp {
                 if let Some(index) = remove {
                     e.injection_rules.remove(index);
                 }
-                if e.injection_rules.len() < 128 && ui.button("Add injection rule").clicked() {
-                    e.injection_rules.push(InjectionRule {
-                        language: "sql".into(),
-                        file_masks: "*.py".into(),
-                        prefix: "SELECT ".into(),
-                        enabled: true,
-                        ..Default::default()
+                if e.injection_rules.len() < 128 {
+                    ui.horizontal(|ui| {
+                        if ui.button("Add PHP function rule").clicked() {
+                            e.injection_rules.push(php_function_injection_rule());
+                        }
+                        if ui.button("Add prefix rule").clicked() {
+                            e.injection_rules.push(InjectionRule {
+                                language: "sql".into(),
+                                file_masks: "*.php".into(),
+                                prefix: "SELECT ".into(),
+                                enabled: true,
+                                ..Default::default()
+                            });
+                        }
                     });
                 }
             }
@@ -841,6 +856,17 @@ impl IdeApp {
 /// The language a Settings › File Types association names. The PHP-only build
 /// cannot map a pattern to Python: "python" (like "py") falls through to the
 /// extension lookup, which gives no Python support there.
+/// A new PHP injection rule: SQL in the first argument of a named function
+/// or `Class::method` (the user fills in the name).
+pub(super) fn php_function_injection_rule() -> InjectionRule {
+    InjectionRule {
+        language: "sql".into(),
+        file_masks: "*.php".into(),
+        enabled: true,
+        parameter: 0,
+        ..Default::default()
+    }
+}
 fn configured_language(name: &str) -> Language {
     match name.to_ascii_lowercase().as_str() {
         "python" if crate::PYTHON => Language::Python,
