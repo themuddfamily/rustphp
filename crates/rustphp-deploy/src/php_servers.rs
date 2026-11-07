@@ -91,7 +91,8 @@ pub fn php_server(server: &Server, project_root: &Path) -> Option<PhpServer> {
 fn server_path(server: &Server, mapping: &crate::config::Mapping) -> String {
     let remote = mapping_remote_root(server, mapping);
     match &server.kind {
-        crate::config::ServerKind::Local { root } if !remote.starts_with('/') => {
+        // A local server's paths are relative to its folder, `/` included.
+        crate::config::ServerKind::Local { root } => {
             let mut path = root.clone();
             for segment in remote.split('/').filter(|s| !s.is_empty() && *s != ".") {
                 path.push(segment);
