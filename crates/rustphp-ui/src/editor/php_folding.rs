@@ -208,6 +208,54 @@ fn doc_sections(
     }
 }
 
+/// The first sentence of a PHPDoc block (its summary), for the collapsed
+/// placeholder: prose before the first tag, cut at the first sentence end and
+/// shortened to a line.
+fn doc_summary(comment: &str) -> Option<String> {
+    const MAX: usize = 72;
+    let mut words: Vec<&str> = Vec::new();
+    'lines: for line in comment.lines() {
+        let content = line
+            .trim()
+            .trim_start_matches("/**")
+            .trim_start_matches('*')
+            .trim()
+            .trim_end_matches("*/")
+            .trim();
+        if content.starts_with('@') || content.starts_with("```") {
+            break;
+        }
+        if content.is_empty() || content == "/" {
+            if words.is_empty() {
+                continue;
+            }
+            break;
+        }
+        for word in content.split_whitespace() {
+            words.push(word);
+            if word.ends_with(['.', '!', '?']) && !word.ends_with("e.g.") && !word.ends_with("i.e.")
+            {
+                break 'lines;
+            }
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    let mut summary = String::new();
+    for word in words {
+        if summary.len() + word.len() + 1 > MAX {
+            summary.push('…');
+            break;
+        }
+        if !summary.is_empty() {
+            summary.push(' ');
+        }
+        summary.push_str(word);
+    }
+    Some(summary)
+}
+
 fn comments_and_strings(
     text: &str,
     tokens: &[PhpToken],
@@ -232,7 +280,12 @@ fn comments_and_strings(
                         ),
                         first_line: first,
                         last_line: last,
-                        placeholder: "...*/".to_string(),
+                        // A folded PHPDoc block keeps its first sentence visible:
+                        // `/** Returns the user. ...*/`.
+                        placeholder: match doc_summary(t.text(text)) {
+                            Some(summary) if doc => format!(" {summary} ...*/"),
+                            _ => "...*/".to_string(),
+                        },
                         kind: if doc {
                             FoldKind::Docstring
                         } else {
@@ -451,6 +504,40 @@ mod tests {
                 "{got:?}"
             );
         }
+    }
+
+    #[test]
+    fn folded_phpdoc_keeps_its_first_sentence_visible() {
+        let src = "<?php\n/**\n * Loads the user. Second sentence\n * continues here.\n *\n * @param int $id\n */\nfunction load($id) {}\n/**\n * @return int\n */\nfunction n() {}\n/*\n * Plain comment.\n */";
+        let got = folds(src);
+        let doc = got
+            .iter()
+            .find(|region| region.0 == 1 && region.1 == 6)
+            .unwrap();
+        assert_eq!(doc.2, " Loads the user. ...*/");
+        assert_eq!(doc.3, FoldKind::Docstring);
+        let tags_only = got
+            .iter()
+            .find(|region| region.0 == 8 && region.1 == 10)
+            .unwrap();
+        assert_eq!(tags_only.2, "...*/");
+        let plain = got.iter().find(|region| region.0 == 12).unwrap();
+        assert_eq!((plain.2.as_str(), plain.3), ("...*/", FoldKind::Block));
+        assert_eq!(
+            doc_summary("/**\n * Alpha beta\n * gamma delta! Omitted\n */").as_deref(),
+            Some("Alpha beta gamma delta!")
+        );
+        assert_eq!(
+            doc_summary("/** One-liner summary */").as_deref(),
+            Some("One-liner summary")
+        );
+        assert_eq!(doc_summary("/**\n * ```\n * code\n * ```\n */"), None);
+        let long = format!("/**\n * {}\n */", "word ".repeat(40));
+        let summary = doc_summary(&long).unwrap();
+        assert!(
+            summary.ends_with('…') && summary.chars().count() <= 73,
+            "{summary}"
+        );
     }
 
     #[test]

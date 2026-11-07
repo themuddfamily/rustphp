@@ -258,7 +258,8 @@ fn payload(out: &mut Vec<Scope>, text: &[u8], start: usize, tag: &str) {
 }
 
 /// Dedicated tag/type/variable/reference scopes, sorted and non-overlapping.
-/// Only line-leading tags and inline `{@link ...}`/`{@see ...}` are recognized;
+/// Only line-leading tags and inline `{@link ...}`/`{@see ...}`/`{@inheritDoc}`
+/// are recognized;
 /// prose (including email addresses) and Markdown code fences remain comments.
 pub fn scopes(text: &str) -> Vec<Scope> {
     // Oversized generated documentation retains generic comment presentation.
@@ -315,14 +316,19 @@ pub fn scopes(text: &str) -> Vec<Scope> {
             continue;
         }
         let end = word(&normalized, at + 2);
-        if !matches!(&text[at + 2..end], "link" | "see") {
+        let inline = &text[at + 2..end];
+        let inherits = inline.eq_ignore_ascii_case("inheritdoc");
+        if !inherits && !matches!(inline, "link" | "see") {
             continue;
         }
         let Some(close) = text[end..].find('}').map(|n| end + n) else {
             continue;
         };
         emit(&mut out, at + 1, end, ScopeKind::Tag);
-        payload(&mut out, &normalized[..close], end, &text[at + 2..end]);
+        if inherits {
+            continue;
+        }
+        payload(&mut out, &normalized[..close], end, inline);
     }
     // Multiline type scopes must not recolor the comment's leading stars.
     let mut split = Vec::new();
@@ -424,5 +430,16 @@ mod tests {
         assert_eq!(pieces(doc, ScopeKind::Type), ["Real"]);
         assert_eq!(pieces(doc, ScopeKind::Reference), ["Vendor\\Type::run()"]);
         assert_eq!(pieces(doc, ScopeKind::Tag), ["@link", "@return"]);
+    }
+
+    #[test]
+    fn inline_inheritdoc_is_a_tag_without_a_payload() {
+        let doc = "/**\n * {@inheritDoc} Adds caching.\n * {@inheritdoc}\n * @return self\n */";
+        assert_eq!(
+            pieces(doc, ScopeKind::Tag),
+            ["@inheritDoc", "@inheritdoc", "@return"]
+        );
+        assert_eq!(pieces(doc, ScopeKind::Type), ["self"]);
+        assert!(pieces(doc, ScopeKind::Reference).is_empty());
     }
 }
