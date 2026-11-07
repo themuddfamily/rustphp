@@ -383,6 +383,12 @@ mod tests {
                 .map(|(end, _)| end)
                 .unwrap();
             caret_at(&mut app, line_end);
+            let db = app.php_db();
+            let arrow = code[..line_end].rfind("->").unwrap();
+            eprintln!(
+                "{project}: receiver {:?}",
+                rustphp_semantic::php::query::type_at(&db, &path, TextSize::new(arrow as u32 - 1))
+            );
             app.open_completion(true);
             let labels: Vec<String> = app
                 .completion
