@@ -12,7 +12,9 @@
 //! ```
 //! Each project is a Composer project (`composer.json` requiring a package,
 //! `index.php` printing `Hello, devenv` through the autoloader) whose PHP
-//! service has Xdebug enabled (`ddev xdebug on`; Lando `xdebug: true`). The
+//! service has Xdebug enabled (`ddev xdebug on`; Lando `xdebug: true`). On
+//! WSL2 with the IDE inside WSL, DDEV must point `host.docker.internal` at
+//! WSL (`ddev config global --xdebug-ide-location=wsl2`), not Windows. The
 //! containers must run on the local Docker daemon; the IDE's listener must
 //! accept external connections from the container network.
 use super::*;
