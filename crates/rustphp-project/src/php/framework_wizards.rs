@@ -618,8 +618,9 @@ pub fn run_setup(
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
-                run_one(command, &executable, child, output)
-                    .map_err(|e| format!("{} failed: {e}", step.describe().trim_start_matches("$ ")))?;
+                run_one(command, &executable, child, output).map_err(|e| {
+                    format!("{} failed: {e}", step.describe().trim_start_matches("$ "))
+                })?;
             }
         }
     }
@@ -636,8 +637,14 @@ fn run_one(
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
     let streams: Vec<Box<dyn Read + Send>> = [
-        spawned.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        spawned.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        spawned
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        spawned
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
     ]
     .into_iter()
     .flatten()

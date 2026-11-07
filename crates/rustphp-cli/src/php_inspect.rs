@@ -209,9 +209,8 @@ impl PhpInspector {
             })
             .collect();
         if out.is_empty() {
-            let composer =
-                rustphp_analysis::php::composer::ComposerFacts::load(&self.project.root)
-                    .map(std::sync::Arc::new);
+            let composer = rustphp_analysis::php::composer::ComposerFacts::load(&self.project.root)
+                .map(std::sync::Arc::new);
             let mut problems = rustphp_analysis::php::inspect_with(
                 &self.db,
                 path,

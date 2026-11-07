@@ -99,7 +99,11 @@ fn scenario(backend: &mut DbgpBackend, script: &Path) -> Vec<String> {
     let locals = backend.scopes(frames[0].id).unwrap();
     seen.push(format!(
         "scopes {}",
-        locals.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(",")
+        locals
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
     ));
     let mut variables: Vec<String> = backend
         .variables(locals[0].reference)
@@ -112,7 +116,10 @@ fn scenario(backend: &mut DbgpBackend, script: &Path) -> Vec<String> {
     let value = backend
         .evaluate("$input * 3", Some(frames[0].id), "watch")
         .unwrap();
-    seen.push(format!("eval $input * 3 = {} ({})", value.value, value.kind));
+    seen.push(format!(
+        "eval $input * 3 = {} ({})",
+        value.value, value.kind
+    ));
 
     backend.resume(Resume::StepOver).unwrap();
     seen.push(format!("stop {}", wait_stop(backend)));
@@ -375,18 +382,29 @@ fn recorded_packets_are_well_formed_dbgp() {
         for packet in packets {
             let body = strip_xml_declaration(packet);
             assert!(
-                body.starts_with("<response") || body.starts_with("<stream") || body.starts_with("<notify"),
+                body.starts_with("<response")
+                    || body.starts_with("<stream")
+                    || body.starts_with("<notify"),
                 "{body}"
             );
-            assert!(body.contains("xmlns=\"urn:debugger_protocol_v1\""), "{body}");
+            assert!(
+                body.contains("xmlns=\"urn:debugger_protocol_v1\""),
+                "{body}"
+            );
             responses += 1;
         }
     }
     assert!(responses >= 20, "a meaningful session: {responses} packets");
     assert!(recording.init.contains("<init") && recording.init.contains("fileuri="));
-    assert!(recording.exchanges.keys().any(|k| k.starts_with("breakpoint_set")));
+    assert!(recording
+        .exchanges
+        .keys()
+        .any(|k| k.starts_with("breakpoint_set")));
     assert!(recording.exchanges.keys().any(|k| k.starts_with("eval")));
-    assert!(recording.exchanges.keys().any(|k| k.starts_with("step_over")));
+    assert!(recording
+        .exchanges
+        .keys()
+        .any(|k| k.starts_with("step_over")));
 }
 
 // --- recording ---------------------------------------------------------------
@@ -404,7 +422,8 @@ impl Drop for OwnedPhp {
 fn record_proxy(engine_side: TcpListener, ide_port: u16, log: Arc<Mutex<Vec<(bool, String)>>>) {
     let (mut engine, _) = engine_side.accept().unwrap();
     let mut ide = TcpStream::connect(("127.0.0.1", ide_port)).unwrap();
-    let (mut engine_reader, mut ide_writer) = (engine.try_clone().unwrap(), ide.try_clone().unwrap());
+    let (mut engine_reader, mut ide_writer) =
+        (engine.try_clone().unwrap(), ide.try_clone().unwrap());
     let engine_log = log.clone();
     let forward = std::thread::spawn(move || {
         let mut buffer = Vec::new();
@@ -431,7 +450,11 @@ fn record() {
         return;
     }
     let php = which::which("php").expect("php on PATH");
-    assert!(xdebug_available(&php), "Xdebug is not installed for {}", php.display());
+    assert!(
+        xdebug_available(&php),
+        "Xdebug is not installed for {}",
+        php.display()
+    );
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let script = root.join("cart.php");

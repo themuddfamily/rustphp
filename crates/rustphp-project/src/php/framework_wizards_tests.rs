@@ -28,7 +28,10 @@ fn laravel_wizard_starter_kit_database_and_pest() {
         npm_build: true,
     };
     let p = plan(PhpProjectType::Laravel, &opts, root).unwrap();
-    assert_eq!(p.create_project.as_ref().unwrap()[3], "laravel/react-starter-kit");
+    assert_eq!(
+        p.create_project.as_ref().unwrap()[3],
+        "laravel/react-starter-kit"
+    );
     let SetupStep::SetEnv { file, values } = &p.steps[0] else {
         panic!("{:?}", p.steps[0]);
     };
@@ -38,8 +41,14 @@ fn laravel_wizard_starter_kit_database_and_pest() {
     assert!(values.contains(&("DB_DATABASE".into(), "my_blog".into())));
     let runs: Vec<_> = p.steps.iter().filter_map(run_args).collect();
     assert_eq!(runs[0].1[..2], ["remove", "phpunit/phpunit"]);
-    assert_eq!(runs[1].1[..3], ["require", "pestphp/pest", "pestphp/pest-plugin-laravel"]);
-    assert_eq!(runs[2], (StepProgram::Php, vec!["vendor/bin/pest", "--init"]));
+    assert_eq!(
+        runs[1].1[..3],
+        ["require", "pestphp/pest", "pestphp/pest-plugin-laravel"]
+    );
+    assert_eq!(
+        runs[2],
+        (StepProgram::Php, vec!["vendor/bin/pest", "--init"])
+    );
     assert_eq!(runs[3], (StepProgram::Npm, vec!["install"]));
     assert_eq!(runs[4], (StepProgram::Npm, vec!["run", "build"]));
     assert_eq!(p.open.as_deref(), Some(Path::new("routes/web.php")));
@@ -70,11 +79,20 @@ fn symfony_wizard_webapp_docker_and_database() {
     assert_eq!(create[3], "symfony/skeleton");
     assert_eq!(create.last().unwrap(), "7.4.*");
     let runs: Vec<_> = p.steps.iter().filter_map(run_args).collect();
-    assert_eq!(runs[0].1, ["config", "--json", "extra.symfony.docker", "false"]);
+    assert_eq!(
+        runs[0].1,
+        ["config", "--json", "extra.symfony.docker", "false"]
+    );
     assert_eq!(runs[1].1, ["require", "webapp", "--no-interaction"]);
     assert!(runs.iter().all(|(_, a)| !a.contains(&"symfony/orm-pack")));
-    assert_eq!(runs.last().unwrap().1[..2], ["bin/console", "doctrine:database:create"]);
-    assert!(p.steps.iter().any(|s| matches!(s, SetupStep::SetEnv { values, .. }
+    assert_eq!(
+        runs.last().unwrap().1[..2],
+        ["bin/console", "doctrine:database:create"]
+    );
+    assert!(p
+        .steps
+        .iter()
+        .any(|s| matches!(s, SetupStep::SetEnv { values, .. }
         if values[0].0 == "DATABASE_URL" && values[0].1.contains("sqlite:///"))));
 
     // A microservice skeleton with MySQL gets the ORM pack and no console step.
@@ -85,7 +103,13 @@ fn symfony_wizard_webapp_docker_and_database() {
     };
     let p = plan(PhpProjectType::Symfony, &opts, root).unwrap();
     let runs: Vec<_> = p.steps.iter().filter_map(run_args).collect();
-    assert_eq!(runs, [(StepProgram::Composer, vec!["require", "symfony/orm-pack", "--no-interaction"])]);
+    assert_eq!(
+        runs,
+        [(
+            StepProgram::Composer,
+            vec!["require", "symfony/orm-pack", "--no-interaction"]
+        )]
+    );
     // No options: plain create-project.
     let p = plan(PhpProjectType::Symfony, &options("api"), root).unwrap();
     assert!(p.steps.is_empty());
@@ -217,7 +241,14 @@ fn steps_run_in_order_and_stop_on_failure() {
     );
     assert!(npm.unwrap_err().contains("npm was not found"));
     // A cancelled run starts nothing.
-    let cancelled = run_setup(&steps, &root, &tools, &child, &AtomicBool::new(true), &|_| {});
+    let cancelled = run_setup(
+        &steps,
+        &root,
+        &tools,
+        &child,
+        &AtomicBool::new(true),
+        &|_| {},
+    );
     assert_eq!(cancelled, Err("cancelled".into()));
 }
 
@@ -243,7 +274,10 @@ mod real {
                     .join(".local/share/rustphp-tools/wizard-tmp")
             });
         std::fs::create_dir_all(&base).unwrap();
-        Some((base, StepTools::from_path().expect("composer and php on PATH")))
+        Some((
+            base,
+            StepTools::from_path().expect("composer and php on PATH"),
+        ))
     }
 
     struct Cleanup(PathBuf);
@@ -292,11 +326,17 @@ mod real {
         let json = composer_json(&root);
         assert_eq!(json["name"], "laravel/livewire-starter-kit");
         assert!(json["require-dev"].get("pestphp/pest").is_some(), "{json}");
-        assert!(json["require-dev"].get("phpunit/phpunit").is_none(), "{json}");
+        assert!(
+            json["require-dev"].get("phpunit/phpunit").is_none(),
+            "{json}"
+        );
         assert!(root.join("tests/Pest.php").is_file());
         let env = std::fs::read_to_string(root.join(".env")).unwrap();
         assert!(env.lines().any(|l| l == "DB_CONNECTION=mysql"), "{env}");
-        assert!(env.lines().any(|l| l == "DB_DATABASE=laravel_wizard"), "{env}");
+        assert!(
+            env.lines().any(|l| l == "DB_DATABASE=laravel_wizard"),
+            "{env}"
+        );
         let version = Command::new(&tools.php)
             .args(["artisan", "--version"])
             .current_dir(&root)
@@ -322,14 +362,23 @@ mod real {
         };
         create(PhpProjectType::Symfony, &opts, &root, &tools);
         let json = composer_json(&root);
-        assert!(json["require"].get("symfony/twig-bundle").is_some(), "{json}");
+        assert!(
+            json["require"].get("symfony/twig-bundle").is_some(),
+            "{json}"
+        );
         assert!(json["require"].get("doctrine/orm").is_some(), "{json}");
         assert!(json["require"]["symfony/framework-bundle"]
             .as_str()
             .unwrap()
             .starts_with("7.4"));
-        assert!(!root.join("compose.yaml").exists(), "docker recipes disabled");
-        assert!(root.join("var/data_dev.db").is_file(), "doctrine:database:create ran");
+        assert!(
+            !root.join("compose.yaml").exists(),
+            "docker recipes disabled"
+        );
+        assert!(
+            root.join("var/data_dev.db").is_file(),
+            "doctrine:database:create ran"
+        );
         let about = Command::new(&tools.php)
             .args(["bin/console", "about"])
             .current_dir(&root)
@@ -360,7 +409,13 @@ mod real {
         assert!(status.status.success());
         assert!(String::from_utf8_lossy(&status.stdout).contains("Successful"));
         let name = Command::new(&tools.php)
-            .args(["vendor/bin/drush", "config:get", "system.site", "name", "--format=string"])
+            .args([
+                "vendor/bin/drush",
+                "config:get",
+                "system.site",
+                "name",
+                "--format=string",
+            ])
             .current_dir(&root)
             .output()
             .unwrap();

@@ -1775,11 +1775,18 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("app.php"), "<?php\nnew AppMissing();\n").unwrap();
         let outdir = tempfile::tempdir().unwrap();
-        let mut a = args(dir.path(), &outdir.path().join("reports"), ReportFormat::Plain);
+        let mut a = args(
+            dir.path(),
+            &outdir.path().join("reports"),
+            ReportFormat::Plain,
+        );
         a.verbosity = 2;
         let (_, output, _) = run_inspect(&a, &quiet_settings());
         assert!(output.contains("AppMissing"), "{output}");
-        assert!(!output.contains("VendorMissing") && !output.contains("vendor/acme"), "{output}");
+        assert!(
+            !output.contains("VendorMissing") && !output.contains("vendor/acme"),
+            "{output}"
+        );
     }
 
     #[test]
