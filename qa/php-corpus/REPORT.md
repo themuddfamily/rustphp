@@ -228,3 +228,12 @@ Inspection problems by inspection:
 | PhpClassNameCaseInspection | 5 |
 | PhpMultipleClassDeclarationsInspection | 5 |
 | PhpUndefinedFieldInspection | 4 |
+
+## packagist-top1000 (parser only)
+
+The 1,000 most-downloaded Packagist packages (popularity ranking of 2026-11-07, newest stable release with a zip dist each; `roave/security-advisories`, which has no dist, is replaced by rank 1,001). Fetched with `scripts/qa/php_corpus_prepare.py packagist --top 1000 --skip-failed` (dist zips, `.php`/`.phtml`/`.inc` and license files only, no Composer, nothing executed): 1,000 packages, 0 download failures, 197,653 source files, 1.5 GB on disk. Parser-only run (`php_syntax_corpus`, release profile, `taskset -c 0-23`) on 2026-11-07: 891.8 MB parsed in 11.0 s CPU (81 MB/s; 19.4 s wall, 143 MB peak RSS), **0 lossy round-trips**. 3 files with errors, all rejected by `php -l` on PHP 8.4.27 and 8.5.12 as well, so **0 false errors**:
+
+- `rustphp/rustphp-stubs/Core/Core.php`, `phpstan/php-8-stubs/stubs/Zend/clone.php`: stub declarations `function clone(…)` (and `function exit(…)`), which only php-src's internal stub files may declare;
+- `facebook/php-business-sdk/examples/AdsPixelCRMEventsPostCustom.php`: a genuine missing `)` in an example.
+
+Root: `/root/.local/share/rustphp-tools/corpora/packagist-top1000` (pins and archive SHA-256 in its `PROVENANCE.json`, per-file hashes in `retained.jsonl`).

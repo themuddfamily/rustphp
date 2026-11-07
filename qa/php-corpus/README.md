@@ -20,7 +20,10 @@
 The corpora are not part of the repository (no third-party code is checked in). The
 report was produced from local checkouts: Laravel/Symfony through Composer, WordPress,
 Drupal and Magento (`git clone --depth 1 --branch 2.4.8 https://github.com/magento/magento2.git`,
-then `composer install --no-scripts --ignore-platform-reqs`). Regenerate it with the shared resource caps (`cg` sets `RAYON_NUM_THREADS`):
+then `composer install --no-scripts --ignore-platform-reqs`). The top-1000 Packagist parser corpus is fetched with
+`python3 -I scripts/qa/php_corpus_prepare.py packagist --top 1000 --skip-failed --out <dir>`
+(dist zips only, PHP and license files kept; failures are recorded in `PROVENANCE.json`) and run with
+`php_syntax_corpus --list <file list>` (rustphp-syntax example), checking every reported file with `php -l`. Regenerate it with the shared resource caps (`cg` sets `RAYON_NUM_THREADS`):
 
 ```sh
 cg run -p rustphp-analysis --example php_corpus -- \
