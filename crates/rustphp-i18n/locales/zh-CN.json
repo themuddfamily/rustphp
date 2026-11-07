@@ -2348,7 +2348,7 @@
   "Composer executable, \"Synchronize IDE settings with composer.json\" and package libraries.": "Composer 可执行文件、“将 IDE 设置与 composer.json 同步”和包库。",
   "Xdebug ports and debugging options.": "Xdebug 端口和调试选项。",
   "Web servers with host, port, debugger and path mappings for web debugging.": "用于 Web 调试的 Web 服务器，包括主机、端口、调试器和路径映射。",
-  "PHPUnit, Pest, Codeception and Behat configurations per interpreter (phase 3).": "每个解释器的 PHPUnit、Pest、Codeception 和 Behat 配置（第 3 阶段）。",
+  "PHPUnit, Pest, Codeception, Behat, PHPSpec and Infection executables and default configuration files, per interpreter.": "每个解释器的 PHPUnit、Pest、Codeception、Behat、PHPSpec 和 Infection 可执行文件及默认配置文件。",
   "PHP_CodeSniffer, PHP CS Fixer, PHPStan, Psalm, PHP Mess Detector and Laravel Pint.": "PHP_CodeSniffer、PHP CS Fixer、PHPStan、Psalm、PHP Mess Detector 和 Laravel Pint。",
   "Blade template directives and delimiters (phase 5).": "Blade 模板指令和分隔符（第 5 阶段）。",
   "Twig template delimiters and namespaces (phase 5).": "Twig 模板分隔符和命名空间（第 5 阶段）。",

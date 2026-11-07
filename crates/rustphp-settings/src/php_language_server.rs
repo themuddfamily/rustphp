@@ -43,6 +43,12 @@ impl PhpLanguageServer {
     /// Whether the native engine answers completion, Parameter Info and
     /// Quick Documentation (the language server, when chosen for them, is
     /// asked instead; the two are never merged).
+    /// Alt+Enter asks the server only while it owns PHP diagnostics or code
+    /// insight; otherwise the native intentions and quick-fixes answer, so
+    /// the two sources are never merged.
+    pub fn server_code_actions(&self) -> bool {
+        self.engine.external() && (!self.native_inspections || !self.native_code_insight())
+    }
     pub fn native_code_insight(&self) -> bool {
         match self.engine {
             Engine::Native => true,
@@ -337,6 +343,20 @@ mod fixtures {
         assert!(!settings.native_code_insight());
         let old: PhpLanguageServer = serde_json::from_str(r#"{"engine":"Phpactor"}"#).unwrap();
         assert!(old.native_code_insight() && !old.lsp_code_insight);
+    }
+    #[test]
+    fn alt_enter_goes_to_the_server_only_while_it_owns_diagnostics_or_insight() {
+        let mut settings = PhpLanguageServer::default();
+        assert!(!settings.server_code_actions(), "native by default");
+        settings.native_inspections = false;
+        assert!(settings.server_code_actions());
+        settings.native_inspections = true;
+        settings.lsp_code_insight = true;
+        assert!(settings.server_code_actions());
+        for engine in [Engine::Native, Engine::Off] {
+            settings.engine = engine;
+            assert!(!settings.server_code_actions());
+        }
     }
     #[test]
     fn intelephense_configuration_carries_language_level_paths_and_memory() {

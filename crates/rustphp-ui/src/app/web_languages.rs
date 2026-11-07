@@ -473,7 +473,7 @@ impl IdeApp {
         if self
             .web_language(&snapshot.path)
             .is_some_and(|(kind, _)| kind == "php")
-            && !self.settings.php_language_server.engine.external()
+            && !self.settings.php_language_server.server_code_actions()
         {
             return false;
         }

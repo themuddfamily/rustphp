@@ -520,13 +520,8 @@ pub(crate) fn start(
     options: &TestRunOptions,
 ) -> anyhow::Result<TestRun> {
     let mut php_options = options.php.clone().unwrap_or_default();
-    let configured = if matches!(framework, Framework::PhpUnit | Framework::Pest) {
-        settings::resolve_options(root, framework == Framework::Pest, &mut php_options)
-    } else {
-        let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
-        settings::effective_interpreter(&registry, &php_options.interpreter)
-    }
-    .map_err(anyhow::Error::msg)?;
+    let configured = settings::resolve_framework_options(root, framework, &mut php_options)
+        .map_err(anyhow::Error::msg)?;
     php_options.debugger_kind = configured
         .as_ref()
         .and_then(|interpreter| interpreter.debugger_kind)
@@ -910,6 +905,12 @@ fn report_command(
                 "--no-interaction".into(),
             ]);
             args.push(format!("--xml={}", xml.display()));
+            if let Some(config) = &options.configuration {
+                args.extend(["-c".into(), config.to_string_lossy().into_owned()]);
+            }
+            for group in &options.groups {
+                args.extend(["-g".into(), group.clone()]);
+            }
             if options.coverage.is_some() {
                 if let Some(file) = &options.coverage_file {
                     args.push(format!("--coverage-xml={}", file.display()));
@@ -941,6 +942,9 @@ fn report_command(
                     args.push(format!("--filter=/({})$/", methods.join("|")));
                 }
                 (_, [path, ..]) => args.push(path.clone()),
+                _ if !options.test_suite.trim().is_empty() => {
+                    args.push(options.test_suite.trim().to_string())
+                }
                 _ => {}
             }
             report.junit.push(xml);
@@ -998,6 +1002,9 @@ fn report_command(
                 "--no-interaction".into(),
                 "--format=junit".into(),
             ]);
+            if let Some(config) = &options.configuration {
+                args.push(format!("--config={}", config.display()));
+            }
             args.extend(extra_args.iter().cloned());
             let files: std::collections::BTreeSet<&String> = paths.iter().collect();
             if ids.len() == 1 {
@@ -1032,6 +1039,9 @@ fn report_command(
                     "--initial-tests-php-options=-dzend_extension=xdebug -dxdebug.mode=coverage"
                         .into(),
                 );
+            }
+            if let Some(config) = &options.configuration {
+                args.push(format!("--configuration={}", config.display()));
             }
             if !paths.is_empty() {
                 args.push(format!("--filter={}", paths.join(",")));

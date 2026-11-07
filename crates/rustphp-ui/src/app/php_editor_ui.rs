@@ -63,6 +63,8 @@ pub(super) struct GenerateDialog {
     pub(super) options: GenerateOptions,
     prefixes: String,
     parent_params: Option<Vec<rustphp_semantic::php::model::ParamInfo>>,
+    /// The project language level is PHP 8.3+, so `#[\Override]` exists.
+    pub(super) override_supported: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -705,9 +707,10 @@ impl IdeApp {
             return;
         };
         let prefs = self.settings.editor.preferences.php_generate.clone();
+        let override_supported = self.php_generate_override_supported();
         let mut options = GenerateOptions {
             fluent: prefs.fluent_setters,
-            override_attribute: prefs.override_attribute,
+            override_attribute: prefs.override_attribute && override_supported,
             prefixes: prefs.field_prefixes.clone(),
             ..Default::default()
         };
@@ -772,9 +775,21 @@ impl IdeApp {
             options,
             prefixes: prefs.field_prefixes.join(", "),
             parent_params,
+            override_supported,
         });
         self.choice = None;
         self.completion.visible = false;
+    }
+
+    /// `#[\Override]` exists from PHP 8.3: gate the option on the project's
+    /// effective language level (no project: allowed).
+    pub(super) fn php_generate_override_supported(&self) -> bool {
+        self.project.as_ref().is_none_or(|project| {
+            rustphp_project::php::project_settings::PhpProjectSettings::load(&project.root)
+                .effective_level(&project.root)
+                .version()
+                >= (8, 3)
+        })
     }
 
     /// Applies the dialog's choices.
@@ -794,6 +809,7 @@ impl IdeApp {
             return;
         }
         let mut options = dialog.options.clone();
+        options.override_attribute &= dialog.override_supported;
         options.prefixes = dialog
             .prefixes
             .split(',')
@@ -804,7 +820,9 @@ impl IdeApp {
         let prefs = &mut self.settings.editor.preferences.php_generate;
         prefs.field_prefixes = options.prefixes.clone();
         prefs.fluent_setters = options.fluent;
-        prefs.override_attribute = options.override_attribute;
+        if dialog.override_supported {
+            prefs.override_attribute = options.override_attribute;
+        }
         let fields: Vec<String> = dialog
             .fields
             .iter()
@@ -960,10 +978,16 @@ impl IdeApp {
                         );
                     }
                     GenerateMode::Override => {
-                        ui.checkbox(
-                            &mut dialog.options.override_attribute,
-                            crate::i18n::tr_static("Add #[\\Override] (PHP 8.3+)"),
-                        );
+                        ui.add_enabled(
+                            dialog.override_supported,
+                            egui::Checkbox::new(
+                                &mut dialog.options.override_attribute,
+                                crate::i18n::tr_static("Add #[\\Override] (PHP 8.3+)"),
+                            ),
+                        )
+                        .on_disabled_hover_text(crate::i18n::tr_static(
+                            "Requires PHP language level 8.3 or later",
+                        ));
                         ui.checkbox(
                             &mut dialog.options.phpdoc,
                             crate::i18n::tr_static("Add PHPDoc"),
@@ -1160,6 +1184,65 @@ mod tests {
             usize::from(hint.offset)
                 == code.find("missingFactory()").unwrap() + "missingFactory()".len()
         }));
+    }
+
+    #[test]
+    fn override_attribute_follows_project_language_level() {
+        let code = "<?php\nnamespace App;\n\nclass Base\n{\n    public function save(): bool { return true; }\n}\n\nclass Child extends Base\n{\n}\n";
+        let (mut app, dir, _) = php_app(code);
+        let i = app.active.unwrap();
+        let mut project = rustphp_project::php::project_settings::PhpProjectSettings::default();
+        project.synchronize_with_composer = false;
+        project.language_level = rustphp_project::php::PhpLanguageLevel::Php82;
+        project.save(dir.path()).unwrap();
+        app.settings
+            .editor
+            .preferences
+            .php_generate
+            .override_attribute = true;
+        caret(&mut app, code.rfind("{\n}").unwrap() + 1);
+        assert!(app.php_generate("Override Methods…"));
+        {
+            let d = app.php_editor.generate.as_mut().unwrap();
+            assert!(!d.override_supported);
+            assert!(
+                !d.options.override_attribute,
+                "PHP 8.2 has no #[\\Override]"
+            );
+            d.options.override_attribute = true;
+            d.methods[0].1 = true;
+        }
+        app.apply_php_generate();
+        let text = app.tabs[i].state.doc.text();
+        assert!(text.contains("return parent::save();"), "{text}");
+        assert!(!text.contains("#[\\Override]"), "{text}");
+        assert!(
+            app.settings
+                .editor
+                .preferences
+                .php_generate
+                .override_attribute,
+            "the remembered choice survives a pre-8.3 project"
+        );
+        let (mut app, dir, _) = php_app(code);
+        let i = app.active.unwrap();
+        project.language_level = rustphp_project::php::PhpLanguageLevel::Php83;
+        project.save(dir.path()).unwrap();
+        app.settings
+            .editor
+            .preferences
+            .php_generate
+            .override_attribute = true;
+        caret(&mut app, code.rfind("{\n}").unwrap() + 1);
+        assert!(app.php_generate("Override Methods…"));
+        {
+            let d = app.php_editor.generate.as_mut().unwrap();
+            assert!(d.override_supported && d.options.override_attribute);
+            d.methods[0].1 = true;
+        }
+        app.apply_php_generate();
+        let text = app.tabs[i].state.doc.text();
+        assert!(text.contains("#[\\Override]"), "{text}");
     }
 
     #[test]

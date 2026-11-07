@@ -7353,7 +7353,9 @@ impl IdeApp {
             FindUsagesSettings => self.open_usage_settings(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => {
-                if !self.web_rename() {
+                // Native PHP rename owns PHP editors (stopgap hand-over); the
+                // server renames only when it owns code insight.
+                if self.php_native_nav_tab().is_some() || !self.web_rename() {
                     self.rename_at_caret();
                 }
             }
@@ -14322,7 +14324,8 @@ impl eframe::App for IdeApp {
                     "concurrency" => settings_ui::SettingsPage::Concurrency,
                     "project-structure" => settings_ui::SettingsPage::ProjectStructure,
                     "notifications" => settings_ui::SettingsPage::Notifications,
-                    _ => settings_ui::SettingsPage::Appearance,
+                    path => settings_ui::page_by_tree_path(path)
+                        .unwrap_or(settings_ui::SettingsPage::Appearance),
                 };
                 self.dialog = Dialog::Settings;
             }

@@ -68,8 +68,16 @@ impl PhpSaveJob {
 pub(crate) struct CommitCheck {
     signature: u64,
     root: PathBuf,
-    handle: TaskHandle<(Vec<Finding>, Vec<String>)>,
+    handle: TaskHandle<CommitFindings>,
 }
+
+/// Quality-tool findings, tool errors and native PHP inspection problems
+/// (`path`, 1-based line, severity, message) of a commit check.
+type CommitFindings = (
+    Vec<Finding>,
+    Vec<String>,
+    Vec<(PathBuf, usize, rustphp_core::Severity, String)>,
+);
 
 /// Outcome of the last PHP commit check.
 #[derive(Default)]
@@ -299,12 +307,18 @@ impl IdeApp {
             );
             return false;
         }
-        self.start_php_commit_quality(files, signature);
+        self.start_php_commit_quality(files, signature, false);
         false
     }
 
-    /// Runs the enabled PHP quality tools on `files` for the commit dialog.
-    pub(super) fn start_php_commit_quality(&mut self, files: Vec<PathBuf>, signature: u64) {
+    /// Runs the enabled PHP quality tools on `files` for the commit dialog;
+    /// `inspect` ("Analyze code") also runs the native PHP inspections.
+    pub(super) fn start_php_commit_quality(
+        &mut self,
+        files: Vec<PathBuf>,
+        signature: u64,
+        inspect: bool,
+    ) {
         if self.project_safe_mode() {
             self.report_git_status("Trust the project before running PHP quality tools".into());
             return;
@@ -322,7 +336,19 @@ impl IdeApp {
             .into_iter()
             .map(|tool| (tool, settings.tool(tool)))
             .collect();
-        if tools.is_empty() {
+        let native = if inspect {
+            let Some(db) = self.php_index_db() else {
+                self.report_git_status(
+                    "The PHP index is still being built; run Analyze code again when it finishes"
+                        .into(),
+                );
+                return;
+            };
+            Some((db, self.php_policy(), self.php_options()))
+        } else {
+            None
+        };
+        if tools.is_empty() && native.is_none() {
             self.php_commit.passed = Some(signature);
             self.report_git_status(
                 "No PHP quality tools are enabled (Settings › PHP › Quality Tools)".into(),
@@ -336,6 +362,37 @@ impl IdeApp {
                 let registry = PhpInterpreterRegistry::load(&root);
                 let mut findings = Vec::new();
                 let mut errors = Vec::new();
+                let mut inspections = Vec::new();
+                if let Some((db, policy, options)) = native {
+                    progress.set_text("PHP inspections");
+                    let mut options = (*options).clone();
+                    options.cancellation = Some(progress.token().clone());
+                    for file in &files {
+                        progress.check()?;
+                        let text = std::fs::read_to_string(file).unwrap_or_default();
+                        for problem in super::php_inspections_ui::inspect_php(
+                            &db,
+                            file,
+                            policy.as_ref(),
+                            "",
+                            &options,
+                        ) {
+                            let start =
+                                usize::from(problem.diagnostic.range.start()).min(text.len());
+                            let line = text.as_bytes()[..start]
+                                .iter()
+                                .filter(|b| **b == b'\n')
+                                .count()
+                                + 1;
+                            inspections.push((
+                                file.clone(),
+                                line,
+                                problem.diagnostic.severity,
+                                problem.diagnostic.message.clone(),
+                            ));
+                        }
+                    }
+                }
                 for (tool, config) in tools {
                     progress.check()?;
                     progress.set_text(tool.label());
@@ -348,7 +405,7 @@ impl IdeApp {
                         Err(error) => errors.push(error),
                     }
                 }
-                Ok((findings, errors))
+                Ok((findings, errors, inspections))
             });
         self.php_commit.job = Some(CommitCheck {
             signature,
@@ -393,10 +450,10 @@ impl IdeApp {
             .take()
             .map(|job| job.signature)
             .unwrap_or_default();
-        let (findings, errors) = match result {
+        let (findings, errors, inspections) = match result {
             Ok(found) => found,
             Err(TaskError::Cancelled) => return,
-            Err(TaskError::Failed(error)) => (Vec::new(), vec![error]),
+            Err(TaskError::Failed(error)) => (Vec::new(), vec![error], Vec::new()),
         };
         let root = self.project_root();
         let results = &mut self.git_panel.commit_workspace.results;
@@ -412,7 +469,17 @@ impl IdeApp {
                     FindingSeverity::Error | FindingSeverity::Warning
                 )
             })
-            .count();
+            .count()
+            + inspections
+                .iter()
+                .filter(|(_, _, severity, _)| *severity >= rustphp_core::Severity::Warning)
+                .count();
+        for (path, line, _, message) in inspections.iter().take(200) {
+            results.push(format!(
+                "PHP inspection {}:{line}: {message}",
+                path.strip_prefix(&root).unwrap_or(path).display(),
+            ));
+        }
         for finding in findings.iter().take(200) {
             results.push(format!(
                 "PHP {}:{}: {}",
@@ -425,23 +492,27 @@ impl IdeApp {
                 finding.message
             ));
         }
+        let total = findings.len() + inspections.len();
+        let source = if inspections.is_empty() {
+            "PHP quality tools"
+        } else {
+            "PHP inspections and quality tools"
+        };
         let blocking = (problems > 0 || !errors.is_empty())
             && self.git_panel.commit_workspace.require_clean_checks;
         if blocking {
             self.php_commit.passed = None;
             self.report_git_status(format!(
-                "Commit check failed: the PHP quality tools found {} problem(s); review Local Changes",
-                findings.len()
+                "Commit check failed: the {source} found {total} problem(s); review Local Changes"
             ));
         } else {
             // Findings that do not block are shown once; the next submit commits.
             self.php_commit.passed = Some(signature);
-            self.report_git_status(if findings.is_empty() && errors.is_empty() {
-                "PHP quality tools found no problems; submit when ready".to_string()
+            self.report_git_status(if total == 0 && errors.is_empty() {
+                format!("{source} found no problems; submit when ready")
             } else {
                 format!(
-                    "PHP quality tools found {} problem(s); review them, then submit again to commit",
-                    findings.len()
+                    "{source} found {total} problem(s); review them, then submit again to commit"
                 )
             });
         }
@@ -642,7 +713,7 @@ mod tests {
         settings.save(dir.path()).unwrap();
         app.git_panel.checked = [file].into();
         let signature = app.php_commit_signature();
-        app.start_php_commit_quality(app.checked_php_files(), signature);
+        app.start_php_commit_quality(app.checked_php_files(), signature, false);
         wait_for_marker(&dir.path().join("started"));
         app.settings.trusted_projects.clear();
         app.refresh_project_trust();
@@ -809,6 +880,51 @@ mod tests {
         let a = text.find("function a(").unwrap();
         let z = text.find("function z(").unwrap();
         assert!(a < z, "{text}");
+    }
+
+    #[test]
+    fn analyze_code_before_commit_runs_native_php_inspections() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = tempfile::tempdir().unwrap();
+        let file = root.join("Broken.php");
+        std::fs::write(&file, "<?php\nfunction broken( {\n").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        app.php_index.sync(Some(root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PHP index did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.git_panel.checked = [file.clone()].into();
+        app.git_panel.commit_workspace.require_clean_checks = true;
+        let signature = app.php_commit_signature();
+        app.start_php_commit_quality(app.checked_php_files(), signature, true);
+        let start = std::time::Instant::now();
+        while app.php_commit.job.is_some() && start.elapsed().as_secs() < 60 {
+            app.poll_php_commit();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let results = &app.git_panel.commit_workspace.results;
+        assert!(
+            results
+                .iter()
+                .any(|line| line.starts_with("PHP inspection Broken.php:2:")),
+            "{results:?}"
+        );
+        assert_eq!(
+            app.php_commit.passed, None,
+            "a syntax error blocks the commit"
+        );
+        // "Analyze PHP files with quality tools" alone stays tool-only.
+        app.git_panel.commit_workspace.results.clear();
+        app.start_php_commit_quality(app.checked_php_files(), signature, false);
+        assert!(app.php_commit.job.is_none());
+        assert_eq!(app.php_commit.passed, Some(signature));
     }
 
     #[test]

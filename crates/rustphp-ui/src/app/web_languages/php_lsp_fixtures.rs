@@ -64,6 +64,11 @@ fn php_documents_use_the_php_profile_chosen_in_settings() {
 #[test]
 fn native_php_alt_enter_does_not_request_an_external_language_server() {
     let (_directory, mut app, _path) = php_app("<?php\nclass Box {}\n");
+    // Default Intelephense + native inspections/code insight: Alt+Enter and
+    // Rename stay native; the server is never consulted for them.
+    app.settings.php_language_server.engine = Engine::Intelephense;
+    assert!(!app.web_actions());
+    assert!(app.php_native_nav_tab().is_some());
     app.settings.php_language_server.engine = Engine::Native;
     assert!(!app.web_actions());
     app.open_intentions();
