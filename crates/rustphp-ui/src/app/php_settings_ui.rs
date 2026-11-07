@@ -1961,7 +1961,9 @@ impl PhpSection {
 /// (`client_host:client_port`, Xdebug 2 `remote_port`), when it starts and
 /// the IDE key — `None` when the probe reported none of them.
 fn xdebug_settings_label(x: &rustphp_project::php::probe::XdebugInfo) -> Option<String> {
-    let set = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    fn set(v: &Option<String>) -> Option<&str> {
+        v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
     let mut parts = Vec::new();
     if x.major() >= 3 {
         match (set(&x.client_host), set(&x.client_port)) {
