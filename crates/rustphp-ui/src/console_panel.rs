@@ -727,6 +727,7 @@ impl PythonConsole {
     fn forget_requests(&mut self) {
         self.scientific_debug_code = None;
         self.debugger_endpoint = None;
+        #[cfg(feature = "python")]
         self.scientific_plot_events.clear();
         self.pending_exec = None;
         self.pending_source.clear();

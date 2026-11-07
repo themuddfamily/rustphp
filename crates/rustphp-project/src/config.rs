@@ -101,7 +101,20 @@ pub struct RunConfig {
     pub env_files: Vec<PathBuf>,
     /// File fed to the process's standard input (relative paths: project root).
     pub redirect_input: Option<PathBuf>,
+    /// Why this build cannot run the configuration (a Python configuration in
+    /// the PHP-only build, or a type this build does not know). Such entries
+    /// stay listed, labelled and inert; they are saved back unchanged.
+    #[serde(skip)]
+    pub unavailable: Option<String>,
+    /// The stored JSON of a configuration this build could not read; it is
+    /// written back verbatim so another build loses nothing.
+    #[serde(skip)]
+    pub preserved: Option<serde_json::Value>,
 }
+
+/// Status shown for Python configurations loaded by the PHP-only build.
+pub const PYTHON_CONFIGURATION_UNAVAILABLE: &str =
+    "Python run configurations are not available in this build; this one is kept unchanged";
 
 impl Default for RunConfig {
     fn default() -> Self {
@@ -129,6 +142,8 @@ impl Default for RunConfig {
             shared: true,
             env_files: Vec::new(),
             redirect_input: None,
+            unavailable: None,
+            preserved: None,
         }
     }
 }
@@ -190,8 +205,64 @@ impl RunConfig {
         })
     }
 
+    /// Whether the configuration runs Python (a Python configuration type, or
+    /// an untyped Python script/module/pytest/unittest entry).
+    pub fn is_python_only(&self) -> bool {
+        match &self.type_options {
+            Some(spec) => spec.kind.is_python_only(),
+            None => matches!(
+                self.kind,
+                RunConfigKind::Python { .. }
+                    | RunConfigKind::PythonModule { .. }
+                    | RunConfigKind::Pytest { .. }
+                    | RunConfigKind::Unittest { .. }
+            ),
+        }
+    }
+
+    /// A stored configuration as this build sees it: Python configurations in
+    /// the PHP-only build and unreadable entries (an unknown type, say) load as
+    /// inert, labelled entries instead of failing the whole store.
+    pub fn from_stored(value: serde_json::Value) -> Self {
+        match serde_json::from_value::<Self>(value.clone()) {
+            Ok(mut cfg) => {
+                if !cfg!(feature = "python") && cfg.is_python_only() {
+                    cfg.unavailable = Some(PYTHON_CONFIGURATION_UNAVAILABLE.into());
+                }
+                cfg
+            }
+            Err(error) => Self {
+                name: value["name"]
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or("Unreadable configuration")
+                    .into(),
+                shared: value["shared"].as_bool().unwrap_or(true),
+                unavailable: Some(format!(
+                    "This build cannot read the configuration ({error}); it is kept unchanged"
+                )),
+                preserved: Some(value),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// The JSON this configuration is stored as.
+    pub fn to_stored(&self) -> serde_json::Result<serde_json::Value> {
+        match &self.preserved {
+            Some(value) => Ok(value.clone()),
+            None => serde_json::to_value(self),
+        }
+    }
+
     /// Icon-ish short kind label.
     pub fn kind_label(&self) -> &'static str {
+        if self.preserved.is_some() {
+            return "unknown type";
+        }
+        if self.unavailable.is_some() {
+            return "Python — unavailable";
+        }
         if let Some(spec) = &self.type_options {
             return spec.label();
         }
@@ -768,11 +839,49 @@ pub fn unittest_cli_args(target: &str, project_root: &Path) -> Vec<String> {
 }
 
 /// Persistent store of a project's run configurations.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunConfigStore {
     pub configs: Vec<RunConfig>,
     pub selected: Option<String>,
+}
+
+/// The stored shape: each configuration is read on its own (see
+/// [`RunConfig::from_stored`]) so one unreadable entry never loses the rest.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredRunConfigs {
+    configs: Vec<serde_json::Value>,
+    selected: Option<String>,
+}
+
+impl Serialize for RunConfigStore {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let configs = self
+            .configs
+            .iter()
+            .map(RunConfig::to_stored)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(serde::ser::Error::custom)?;
+        StoredRunConfigs {
+            configs,
+            selected: self.selected.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RunConfigStore {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let stored = StoredRunConfigs::deserialize(deserializer)?;
+        Ok(Self {
+            configs: stored
+                .configs
+                .into_iter()
+                .map(RunConfig::from_stored)
+                .collect(),
+            selected: stored.selected,
+        })
+    }
 }
 
 impl RunConfigStore {
@@ -1023,6 +1132,62 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_configuration_types_load_inert_and_save_back_unchanged() {
+        let unknown = serde_json::json!({
+            "name": "From the future",
+            "kind": {"type": "hologram", "target": "x"},
+            "parameters": "-q"
+        });
+        let text = serde_json::json!({
+            "configs": [
+                unknown.clone(),
+                {"name": "composer test", "kind": {"type": "composer_script", "script": "test"}}
+            ],
+            "selected": "composer test"
+        })
+        .to_string();
+        let store: RunConfigStore = serde_json::from_str(&text).unwrap();
+        assert_eq!(store.configs.len(), 2);
+        let inert = &store.configs[0];
+        assert_eq!(inert.name, "From the future");
+        assert_eq!(inert.kind_label(), "unknown type");
+        assert!(inert
+            .unavailable
+            .as_deref()
+            .is_some_and(|why| why.contains("kept unchanged")));
+        assert!(store.configs[1].unavailable.is_none());
+        assert_eq!(store.selected.as_deref(), Some("composer test"));
+        let saved = serde_json::to_value(&store).unwrap();
+        assert_eq!(saved["configs"][0], unknown);
+        assert_eq!(saved["configs"][1]["kind"]["type"], "composer_script");
+    }
+
+    #[test]
+    fn python_configurations_are_inert_only_in_the_php_only_build() {
+        let text = serde_json::to_string(&RunConfigStore {
+            configs: vec![
+                RunConfig::for_pytest("tests", Path::new("/p")),
+                RunConfig::for_composer_script("test", Path::new("/p"), None),
+            ],
+            selected: None,
+        })
+        .unwrap();
+        let store: RunConfigStore = serde_json::from_str(&text).unwrap();
+        assert!(store.configs[0].is_python_only());
+        assert!(!store.configs[1].is_python_only());
+        assert_eq!(
+            store.configs[0].unavailable.is_some(),
+            !cfg!(feature = "python")
+        );
+        assert!(store.configs[1].unavailable.is_none());
+        // Inert Python entries round-trip without losing their settings.
+        let again: RunConfigStore =
+            serde_json::from_value(serde_json::to_value(&store).unwrap()).unwrap();
+        assert_eq!(again.configs[0].kind, store.configs[0].kind);
+        assert_eq!(again, store);
+    }
 
     #[test]
     fn composer_script_configurations() {
