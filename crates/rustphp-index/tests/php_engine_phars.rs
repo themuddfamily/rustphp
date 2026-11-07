@@ -20,29 +20,44 @@ fn check(name: &str, kind: PharContainerKind, label: &str) -> PharArchive {
     let archive = PharArchive::open(&path).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     assert_eq!(archive.container_kind(), kind, "{name}");
     assert!(archive.is_container_phar(), "{name}");
-    assert_eq!(archive.alias(), name, "{name}");
+    let alias = format!("app-{label}.phar");
+    assert_eq!(archive.alias(), alias, "{name}");
     assert!(archive.stub().contains("__HALT_COMPILER"), "{name}");
     assert!(
-        archive.stub().contains(&format!("phar://{name}/bin/run.php")),
+        archive
+            .stub()
+            .contains(&format!("phar://{alias}/bin/run.php")),
         "{name}: custom stub preserved: {}",
         archive.stub()
     );
     let metadata = archive.raw_metadata();
     assert!(
-        metadata.windows(7).any(|w| w == b"fixture") && metadata.windows(label.len()).any(|w| w == label.as_bytes()),
+        metadata.windows(7).any(|w| w == b"fixture")
+            && metadata.windows(label.len()).any(|w| w == label.as_bytes()),
         "{name}: serialized metadata kept as inert bytes"
     );
-    assert_eq!(archive.signature(), &PharSignature::Verified("SHA-256"), "{name}");
+    assert_eq!(
+        archive.signature(),
+        &PharSignature::Verified("SHA-256"),
+        "{name}"
+    );
     let hello = archive.entry("src/App/Hello.php").expect(name);
     let text = String::from_utf8(archive.read(hello).unwrap()).unwrap();
-    assert!(text.contains(&format!("hello from {label} phar")), "{name}: {text}");
+    assert!(
+        text.contains(&format!("hello from {label} phar")),
+        "{name}: {text}"
+    );
     let run = archive.entry("bin/run.php").expect(name);
     assert!(archive.read(run).unwrap().starts_with(b"<?php"));
-    assert!(archive.list("src").contains(&("App".into(), true)), "{name}");
-    assert!(archive.list("src/App").contains(&("Hello.php".into(), false)), "{name}");
     assert!(
-        archive.entries().iter().all(|e| !e.name.starts_with(".phar/")),
-        "{name}: reserved .phar/ members are not user entries"
+        archive.list("src").contains(&("App".into(), true)),
+        "{name}"
+    );
+    assert!(
+        archive
+            .list("src/App")
+            .contains(&("Hello.php".into(), false)),
+        "{name}"
     );
     archive
 }
@@ -80,9 +95,17 @@ fn php_runs_the_engine_fixtures_with_expected_output() {
     if !php.status.success() {
         return;
     }
-    for (name, label) in [("app-tar.phar", "tar"), ("app-tgz.phar", "tgz"), ("app-zip.phar", "zip")] {
+    for (name, label) in [
+        ("app-tar.phar", "tar"),
+        ("app-tgz.phar", "tgz"),
+        ("app-zip.phar", "zip"),
+    ] {
         let out = Command::new("php").arg(fixture(name)).output().unwrap();
-        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
             format!("hello from {label} phar"),

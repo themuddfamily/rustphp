@@ -608,8 +608,12 @@ fn extra(bytes: &[u8]) -> Result<Option<u32>, PharError> {
             return Err(format("ZIP64 Phar archives are unsupported"));
         }
         // ASi Unix extra record: CRC32, mode, sizdev, uid, gid, link target.
+        // Info-ZIP computes the CRC over the whole record after the CRC; the
+        // PHP engine (ext/phar/zip.c) computes it over the 16-bit mode only.
         if kind == 0x756e {
-            if value.len() < 14 || crc(&value[4..]) != u32le(value, 0)? {
+            if value.len() < 14
+                || (crc(&value[4..]) != u32le(value, 0)? && crc(&value[4..6]) != u32le(value, 0)?)
+            {
                 return Err(format("Invalid ZIP Unix extra field"));
             }
             permissions = Some(u32::from(u16le(value, 4)?) & 0o777);
