@@ -173,8 +173,9 @@ if (Test-Path $manifest) {
     [xml]$m = Get-Content $manifest
     $ident = $m.Package.Identity
     $exts = @($m.SelectNodes("//*[local-name()='FileType']") | ForEach-Object { $_.InnerText })
-    $ok = $ident.Name -and $ident.Publisher -and ($exts -contains '.php') -and ($exts -contains '.twig') -and -not ($exts -contains '.py')
-    Add-Result 'msix-manifest' '93, 809' $(if ($ok) { 'pass' } else { 'fail' }) "Identity $($ident.Name) / $($ident.Publisher) v$($ident.Version); file types: $($exts -join ' ')"
+    $idName = $ident.GetAttribute('Name'); $idPublisher = $ident.GetAttribute('Publisher'); $idVersion = $ident.GetAttribute('Version')
+    $ok = $idName -and $idPublisher -and ($exts -contains '.php') -and ($exts -contains '.twig') -and -not ($exts -contains '.py')
+    Add-Result 'msix-manifest' '93, 809' $(if ($ok) { 'pass' } else { 'fail' }) "Identity $idName / $idPublisher v$idVersion (placeholders until Partner Center); file types: $($exts -join ' ')"
 }
 if (-not ($makeappx -and $signtool)) {
     Add-Result 'msix-install' '808, 809' 'skip' 'Windows SDK makeappx/signtool not found (winget install Microsoft.WindowsSDK.10.0.26100), so the MSIX could not be packed here'
