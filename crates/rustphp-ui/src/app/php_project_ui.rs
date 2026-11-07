@@ -579,7 +579,7 @@ fn symfony_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
         let current = SYMFONY_RELEASES
             .iter()
             .find(|(version, _)| *version == options.template_version.trim())
-            .map_or(tr_static("Custom"), |(_, name)| tr_static(*name));
+            .map_or(tr_static("Custom"), |(_, name)| tr_static(name));
         egui::ComboBox::from_id_salt("symfony_release")
             .selected_text(current)
             .show_ui(ui, |ui| {
@@ -587,7 +587,7 @@ fn symfony_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
                     if ui
                         .selectable_label(
                             options.template_version.trim() == *version,
-                            tr_static(*name),
+                            tr_static(name),
                         )
                         .clicked()
                     {
@@ -646,13 +646,13 @@ fn drupal_site_wizard_ui(ui: &mut egui::Ui, options: &mut PhpProjectOptions) {
             .iter()
             .find(|(name, _)| *name == drupal.profile)
             .map_or(drupal.profile.clone(), |(_, label)| {
-                tr_static(*label).to_string()
+                tr_static(label).to_string()
             });
         egui::ComboBox::from_id_salt("drupal_profile")
             .selected_text(current)
             .show_ui(ui, |ui| {
                 for (name, label) in DRUPAL_PROFILES {
-                    ui.selectable_value(&mut drupal.profile, name.to_string(), tr_static(*label));
+                    ui.selectable_value(&mut drupal.profile, name.to_string(), tr_static(label));
                 }
             })
             .response
