@@ -1064,6 +1064,13 @@ mod connected_tests {
         assert!(labels
             .iter()
             .any(|(label, _)| label == "Inspection message:"));
+        let filters = labels
+            .iter()
+            .find(|(label, _)| label == "Placeholder filters")
+            .expect("rendered Placeholder filters header")
+            .1;
+        click(&mut app, &ctx, 0.04, filters);
+        let labels = frame(&mut app, &ctx, 0.08, vec![]);
         assert!(labels
             .iter()
             .any(|(label, _)| label.starts_with("Match subtypes")));
