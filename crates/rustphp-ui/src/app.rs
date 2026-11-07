@@ -385,6 +385,7 @@ mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
 mod scheme_php_pages;
+#[cfg(feature = "python")]
 mod scientific_ui;
 mod scope_ui;
 #[cfg(test)]
@@ -1055,6 +1056,7 @@ pub struct IdeApp {
     #[cfg(feature = "python")]
     import_workflows: import_workflows::State,
     documentation: quick_documentation_ui::DocumentationUi,
+    #[cfg(feature = "python")]
     scientific: scientific_ui::State,
     #[cfg(feature = "python")]
     shared_index_download: shared_index_workspace::State,
@@ -1444,6 +1446,7 @@ impl IdeApp {
             #[cfg(feature = "python")]
             import_workflows: Default::default(),
             documentation,
+            #[cfg(feature = "python")]
             scientific: Default::default(),
             #[cfg(feature = "python")]
             shared_index_download: Default::default(),
@@ -8354,6 +8357,7 @@ impl IdeApp {
             RunFileInConsole => self.run_file_in_console(),
             RunCell => self.run_cell_at_caret(false),
             RunCellAndAdvance => self.run_cell_at_caret(true),
+            #[cfg(feature = "python")]
             RunCellsAbove => {
                 if let Some(index) = self.active {
                     let line = self.tabs[index]
@@ -8363,6 +8367,7 @@ impl IdeApp {
                     self.scientific_run_above(index, line);
                 }
             }
+            #[cfg(feature = "python")]
             DebugCell => {
                 if let Some(index) = self.active {
                     let line = self.tabs[index]
@@ -8372,8 +8377,13 @@ impl IdeApp {
                     self.scientific_debug_cell(index, line);
                 }
             }
+            #[cfg(feature = "python")]
             ToggleSciView => self.toggle_bottom(BottomTool::SciView),
+            #[cfg(feature = "python")]
             ToggleScientificMode => self.scientific_toggle(),
+            // SciView and scientific cells exist only in the Python build.
+            #[cfg(not(feature = "python"))]
+            RunCellsAbove | DebugCell | ToggleSciView | ToggleScientificMode => {}
             Debug => self.debug_action(false),
             DebugContext => self.focused_context_action(
                 ctx,
@@ -10164,7 +10174,9 @@ impl IdeApp {
                 ViewEvent::ScientificCell { line, action } => match action {
                     Action::RunCell => self.run_cell(i, line, false),
                     Action::RunCellAndAdvance => self.run_cell(i, line, true),
+                    #[cfg(feature = "python")]
                     Action::RunCellsAbove => self.scientific_run_above(i, line),
+                    #[cfg(feature = "python")]
                     Action::DebugCell => self.scientific_debug_cell(i, line),
                     _ => {}
                 },
@@ -11674,7 +11686,11 @@ impl IdeApp {
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::Notifications => self.notifications_view(ui),
+            #[cfg(feature = "python")]
             BottomTool::SciView => self.scientific_ui(ui, &theme),
+            // SciView is part of the Python build only; restored layouts naming it stay empty.
+            #[cfg(not(feature = "python"))]
+            BottomTool::SciView => {}
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(
                     self.settings.editor.font_size.max(10.0),
@@ -13781,6 +13797,7 @@ impl eframe::App for IdeApp {
         self.poll_ide_capture(&ctx, false);
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
+        #[cfg(feature = "python")]
         if self
             .debug
             .as_mut()
@@ -13804,11 +13821,14 @@ impl eframe::App for IdeApp {
         if self.py_console.poll() {
             ctx.request_repaint();
         }
-        if self.py_console.take_plot_request() {
-            self.bottom = Some(BottomTool::SciView);
+        #[cfg(feature = "python")]
+        {
+            if self.py_console.take_plot_request() {
+                self.bottom = Some(BottomTool::SciView);
+            }
+            self.poll_scientific(&ctx);
+            self.scientific_floating(&ctx);
         }
-        self.poll_scientific(&ctx);
-        self.scientific_floating(&ctx);
         self.configure_coverage();
         let coverage_changed = self.coverage_panel.poll();
         let profiler_changed = self.profiler_panel.poll();

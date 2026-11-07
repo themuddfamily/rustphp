@@ -1800,7 +1800,10 @@ impl IdeApp {
                     SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
                     SettingsPage::Coverage => self.coverage_settings_page(ui),
                     SettingsPage::Profiler => self.profiler_settings_page(ui),
+                    #[cfg(feature = "python")]
                     SettingsPage::Scientific => self.scientific_settings(ui),
+                    #[cfg(not(feature = "python"))]
+                    SettingsPage::Scientific => {}
                     SettingsPage::Jupyter=>self.jupyter_settings_page(ui),
                     SettingsPage::DataFiles => self.data_file_settings(ui),
                     SettingsPage::PythonConsole => {

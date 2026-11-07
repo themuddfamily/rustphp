@@ -795,6 +795,7 @@ impl IdeApp {
             return;
         };
         let mut launch = self.launch_cfg(&cfg);
+        #[cfg(feature = "python")]
         self.prepare_scientific_debug(&mut launch);
         self.report_env_errors(&launch);
         let Some(p) = &self.project else { return };
