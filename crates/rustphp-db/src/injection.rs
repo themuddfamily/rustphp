@@ -345,8 +345,7 @@ fn referenced_tables<'a>(sql: &str, objects: &'a [Object]) -> Vec<(&'a Object, O
             continue;
         }
         i += 1;
-        loop {
-            let Some(word) = words.get(i) else { break };
+        while let Some(word) = words.get(i) {
             let name = word.trim_matches(['"', '`', '[', ']']);
             let object = objects.iter().find(|o| {
                 o.name.eq_ignore_ascii_case(name) || o.qualified().eq_ignore_ascii_case(name)
