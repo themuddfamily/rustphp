@@ -271,10 +271,14 @@ impl IdeApp {
         let (executable, arguments, initialization, origin) = if key.1 == "php" {
             self.php_launch(&snapshot.root)?
         } else {
+            let mut initialization = spec.initialization.clone();
+            if key.1 == "vue" {
+                vue_initialization(&snapshot.root, &mut initialization);
+            }
             (
                 web_executable(&snapshot.root, &spec.executable),
                 spec.arguments.clone(),
-                spec.initialization.clone(),
+                initialization,
                 String::new(),
             )
         };
@@ -1076,6 +1080,7 @@ impl IdeApp {
             .collect::<Vec<_>>();
         let end = usize::from(snapshot.caret);
         let start = protocol::word_start(&snapshot.source, end, key.1 == "php");
+        let items = filter_web_items(items, snapshot.source.get(start..end).unwrap_or_default());
         let values = items
             .iter()
             .map(|item| CompletionItem {
@@ -1620,6 +1625,60 @@ fn file_uri(path: &Path) -> Result<String, String> {
     crate::web_browser_workspace::file_url(path)
         .map_err(|_| "Language service requires an absolute local path".into())
 }
+/// `@vue/language-server` 2.x needs `typescript.tsdk` (the TypeScript `lib`
+/// directory) in its initialization options; use the project's installed
+/// TypeScript unless the settings name one.
+/// Server items matching the typed word (`filterText`, else `label`; case
+/// insensitive prefix), in the server's `sortText` order. Servers such as
+/// vue-language-server return every tag and component for the position.
+fn filter_web_items(items: Vec<Value>, prefix: &str) -> Vec<Value> {
+    let prefix = prefix.to_lowercase();
+    let mut items: Vec<Value> = items
+        .into_iter()
+        .filter(|item| {
+            prefix.is_empty()
+                || item["filterText"]
+                    .as_str()
+                    .or_else(|| item["label"].as_str())
+                    .is_some_and(|text| text.to_lowercase().starts_with(&prefix))
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let key = |item: &Value| {
+            item["sortText"]
+                .as_str()
+                .or_else(|| item["label"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        key(a).cmp(&key(b))
+    });
+    items
+}
+fn vue_initialization(root: &Path, initialization: &mut Value) {
+    if initialization.pointer("/typescript/tsdk").is_some() {
+        return;
+    }
+    let lib = root.join("node_modules/typescript/lib");
+    if !lib.join("typescript.js").is_file() {
+        return;
+    }
+    if !initialization.is_object() {
+        *initialization = serde_json::json!({});
+    }
+    let Some(object) = initialization.as_object_mut() else {
+        return;
+    };
+    let typescript = object
+        .entry("typescript")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(typescript) = typescript.as_object_mut() {
+        typescript.insert(
+            "tsdk".into(),
+            Value::String(lib.to_string_lossy().into_owned()),
+        );
+    }
+}
 fn web_executable(root: &Path, value: &str) -> PathBuf {
     let path = PathBuf::from(value);
     if path.is_absolute() || path.components().count() > 1 {
@@ -2102,6 +2161,48 @@ mod fixtures {
         app.safe_mode = true;
         assert!(!app.web_current(&current, false));
     }
+    #[test]
+    fn server_completion_items_are_filtered_by_the_typed_word_in_sort_order() {
+        let items = vec![
+            json!({"label": "html", "sortText": "0"}),
+            json!({"label": "Greeting", "sortText": "1"}),
+            json!({"label": "GreetingCard", "filterText": "GreetingCard", "sortText": "0"}),
+            json!({"label": "grid"}),
+        ];
+        let labels = |items: Vec<Value>| {
+            items
+                .iter()
+                .map(|i| i["label"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(filter_web_items(items.clone(), "Gre")),
+            ["GreetingCard", "Greeting"]
+        );
+        assert_eq!(labels(filter_web_items(items, "")).len(), 4);
+    }
+
+    #[test]
+    fn vue_server_receives_the_project_typescript_sdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut init = serde_json::json!({"vue": {"hybridMode": false}});
+        vue_initialization(root, &mut init);
+        assert!(init.pointer("/typescript/tsdk").is_none());
+        let lib = root.join("node_modules/typescript/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("typescript.js"), "").unwrap();
+        vue_initialization(root, &mut init);
+        assert_eq!(
+            init.pointer("/typescript/tsdk").and_then(Value::as_str),
+            Some(lib.to_string_lossy().as_ref())
+        );
+        assert_eq!(init.pointer("/vue/hybridMode"), Some(&Value::Bool(false)));
+        let mut explicit = serde_json::json!({"typescript": {"tsdk": "/opt/ts/lib"}});
+        vue_initialization(root, &mut explicit);
+        assert_eq!(explicit["typescript"]["tsdk"], "/opt/ts/lib");
+    }
+
     #[test]
     fn typed_node_and_npm_configuration_reach_real_program_lowering() {
         use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};

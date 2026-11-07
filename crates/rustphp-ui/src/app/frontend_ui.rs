@@ -52,6 +52,12 @@ pub(crate) enum NodeTarget {
         /// Project directory on the SSH host.
         project_path: String,
     },
+    /// `.rustphp/node.json` exists but cannot be read: never fall back to a
+    /// local run of a project configured for a remote interpreter.
+    #[serde(skip)]
+    Invalid {
+        error: String,
+    },
 }
 
 fn valid_remote_project_path(path: &str) -> bool {
@@ -69,6 +75,11 @@ pub(super) fn bind_node_package_launch(
 ) -> Result<RunConfig, String> {
     let (remote, mappings) = match target {
         NodeTarget::Local => return Ok(config),
+        NodeTarget::Invalid { error } => {
+            return Err(format!(
+                "Fix .rustphp/node.json before running the package manager: {error}"
+            ))
+        }
         NodeTarget::Wsl { distribution } => (
             PhpTarget::Wsl(WslTarget {
                 distribution: distribution.clone(),
@@ -236,6 +247,10 @@ pub(crate) struct Frontend {
     new_mapping: String,
     /// `(package.json, its scripts)` of the npm tool window.
     packages: Option<(PathBuf, Packages)>,
+    /// The last inspected JS/TS/Vue document (unresolved alias imports):
+    /// `(document, version, when)`; rechecked when edited or every 2 s so
+    /// created / deleted files are noticed.
+    js_inspected: Option<(rustphp_text::DocumentId, u64, std::time::Instant)>,
 }
 
 fn is_package_json(path: Option<&Path>) -> bool {
@@ -266,7 +281,16 @@ impl IdeApp {
     pub(super) fn node_settings(&mut self) -> NodeSettings {
         let root = self.project_root();
         if self.frontend.node.as_ref().is_none_or(|(r, _)| r != &root) {
-            let settings: NodeSettings = load_json(&root, "node.json");
+            let path = root.join(".rustphp/node.json");
+            let settings = match std::fs::read_to_string(&path) {
+                Err(_) => NodeSettings::default(),
+                Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| NodeSettings {
+                    target: NodeTarget::Invalid {
+                        error: error.to_string(),
+                    },
+                    ..Default::default()
+                }),
+            };
             self.frontend.node = Some((root, settings));
         }
         self.frontend
@@ -482,6 +506,7 @@ impl IdeApp {
             NodeTarget::Docker { .. } => 2,
             NodeTarget::Compose { .. } => 3,
             NodeTarget::Ssh { .. } => 4,
+            NodeTarget::Invalid { .. } => 5,
         };
         let previous = target;
         ui.horizontal(|ui| {
@@ -492,6 +517,7 @@ impl IdeApp {
                     2 => "Docker",
                     3 => "Docker Compose",
                     4 => "SSH",
+                    5 => "Invalid node.json",
                     _ => "Local",
                 })
                 .show_ui(ui, |ui| {
@@ -630,6 +656,12 @@ impl IdeApp {
                 if matches!(&ssh.auth, SshAuth::Password) {
                     ui.label("Password login is unavailable for Node runs; choose ssh-agent or a key file.");
                 }
+            }
+            NodeTarget::Invalid { error } => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!(".rustphp/node.json cannot be read: {error}"),
+                );
             }
             NodeTarget::Local => {}
         }
@@ -900,10 +932,73 @@ impl IdeApp {
         false
     }
 
+    /// Unresolved aliased imports (`@/components/Missing.vue`) of the active
+    /// JavaScript / TypeScript / Vue file, as framework diagnostics.
+    fn frontend_js_inspections(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some(tab) = self.tabs.get(i) else { return };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
+        let script = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext,
+                    "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "jsx" | "tsx" | "vue" | "svelte"
+                )
+            });
+        if !script || usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
+            return;
+        }
+        let root = self.project_root();
+        if !path.starts_with(&root) {
+            return;
+        }
+        let key = (tab.state.doc.identity(), tab.state.doc.version());
+        if self
+            .frontend
+            .js_inspected
+            .is_some_and(|(document, version, when)| {
+                (document, version) == key && when.elapsed() < std::time::Duration::from_secs(2)
+            })
+        {
+            return;
+        }
+        self.frontend.js_inspected = Some((key.0, key.1, std::time::Instant::now()));
+        let text = tab.state.doc.text();
+        let diagnostics: Vec<rustphp_core::Diagnostic> =
+            frontend::js_import_problems(&root, &path, &text)
+                .into_iter()
+                .map(|p| {
+                    rustphp_core::Diagnostic::new(
+                        p.range,
+                        rustphp_core::Severity::Error,
+                        "JSUnresolvedImport",
+                        p.message,
+                    )
+                })
+                .collect();
+        let tab = &mut self.tabs[i];
+        let previous = tab
+            .state
+            .framework_diagnostics
+            .as_ref()
+            .filter(|(version, _)| *version == tab.state.doc.version())
+            .map(|(_, d)| d);
+        if previous != Some(&diagnostics) {
+            tab.state.framework_diagnostics = Some((tab.state.doc.version(), diagnostics));
+        }
+    }
+
     /// Per frame: fetched versions reopen the completion popup.
     pub(super) fn poll_frontend(&mut self) {
         if self.project.is_some() {
             self.sync_template_data_languages();
+        }
+        if self.project.is_some() && !self.project_safe_mode() {
+            self.frontend_js_inspections();
         }
         if self.project.is_none() || self.project_safe_mode() {
             if let Some((_, handle)) = self.frontend.versions_job.take() {
@@ -1716,6 +1811,216 @@ mod tests {
             .is_some_and(|(message, _)| message.contains("Safe mode")));
     }
 
+    /// Disposable Docker Compose project for the remote Node acceptance:
+    /// removed (containers, volumes, built image) when dropped.
+    struct ComposeProject {
+        dir: tempfile::TempDir,
+    }
+
+    impl Drop for ComposeProject {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("docker")
+                .args(["compose", "down", "-v", "--rmi", "local", "-t", "1"])
+                .current_dir(self.dir.path())
+                .output();
+        }
+    }
+
+    fn run_bound(config: RunConfig) -> String {
+        let RunConfigKind::Program { program, args } = config.kind else {
+            panic!("bound package manager must be a program");
+        };
+        let mut command = std::process::Command::new(&program);
+        command.args(&args).stdin(std::process::Stdio::null());
+        if let Some(cwd) = &config.working_dir {
+            command.current_dir(cwd);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "{} {args:?}\n{stdout}\n{}",
+            program.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        stdout
+    }
+
+    fn npm_script(target: &NodeTarget, root: &Path, cwd: &Path, manager: &str) -> RunConfig {
+        use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Npm);
+        spec.target = "hello".into();
+        spec.executable = manager.into();
+        let config = RunConfig {
+            type_options: Some(spec.clone()),
+            working_dir: Some(cwd.to_path_buf()),
+            parameters: "-- 'two words' --flag".into(),
+            ..Default::default()
+        };
+        bind_node_package_launch(spec.materialize(&config).unwrap(), target, root).unwrap()
+    }
+
+    /// Real Docker Compose (exec and run) and SSH Node targets run a
+    /// `package.json` script with mapped working directory and arguments.
+    /// Containers live under `RUSTPHP_TOOLS_DIR` (default
+    /// ~/.local/share/rustphp-tools) and are removed afterwards.
+    #[test]
+    #[ignore = "requires RUSTPHP_NODE_REMOTE_ACCEPTANCE=1, Docker with Compose v2, node:22-alpine, network for apk, ssh/ssh-keygen/ssh-keyscan"]
+    fn real_compose_and_ssh_node_targets_run_package_json_scripts() {
+        use std::process::Command;
+        assert_eq!(
+            std::env::var("RUSTPHP_NODE_REMOTE_ACCEPTANCE").as_deref(),
+            Ok("1")
+        );
+        let tools = std::env::var_os("RUSTPHP_TOOLS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/rustphp-tools")
+            })
+            .join("node-remote-acceptance");
+        std::fs::create_dir_all(&tools).unwrap();
+        let compose = ComposeProject {
+            dir: tempfile::Builder::new()
+                .prefix("rustphp-node-")
+                .tempdir_in(&tools)
+                .unwrap(),
+        };
+        let work = compose.dir.path();
+        let root = work.join("app");
+        let package = root.join("packages/site");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"site","private":true,"scripts":{"hello":"node -e \"console.log('RUSTPHP_NODE_REMOTE_OK', process.cwd(), JSON.stringify(process.argv.slice(1)))\""}}"#,
+        )
+        .unwrap();
+        let keys = work.join("keys");
+        std::fs::create_dir_all(keys.join("authorized")).unwrap();
+        let key = keys.join("id_ed25519");
+        assert!(Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::copy(key.with_extension("pub"), keys.join("authorized/node")).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(
+            work.join("Dockerfile"),
+            "FROM node:22-alpine\nRUN apk add --no-cache openssh-server && ssh-keygen -A && echo 'node:*' | chpasswd -e && ln -sf /usr/local/bin/node /usr/bin/node && ln -sf /usr/local/bin/npm /usr/bin/npm && sed -i 's#^AuthorizedKeysFile.*#AuthorizedKeysFile /etc/ssh/authorized/%u#' /etc/ssh/sshd_config && echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-e\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            work.join("compose.yml"),
+            format!(
+                "services:\n  node:\n    image: node:22-alpine\n    command: [\"sleep\", \"600\"]\n    init: true\n    volumes: [\"./app:/srv/app\"]\n  sshd:\n    build: .\n    ports: [\"127.0.0.1:{port}:22\"]\n    volumes: [\"./app:/srv/app\", \"./keys/authorized:/etc/ssh/authorized:ro\"]\n"
+            ),
+        )
+        .unwrap();
+        let up = Command::new("docker")
+            .args(["compose", "up", "-d", "--build"])
+            .current_dir(work)
+            .output()
+            .unwrap();
+        assert!(
+            up.status.success(),
+            "{}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+        let expected_args = r#"["two words","--flag"]"#;
+
+        // Docker Compose: exec in the running service, then a new container.
+        for mode in [ComposeMode::Exec, ComposeMode::Run] {
+            let target = NodeTarget::Compose {
+                service: "node".into(),
+                compose_files: vec![PathBuf::from("../compose.yml")],
+                project_path: "/srv/app".into(),
+                mode,
+            };
+            let stdout = run_bound(npm_script(&target, &root, &package, "npm"));
+            let line = stdout
+                .lines()
+                .find(|line| line.starts_with("RUSTPHP_NODE_REMOTE_OK"))
+                .unwrap_or_else(|| panic!("{mode:?}: {stdout}"));
+            assert_eq!(
+                line,
+                format!("RUSTPHP_NODE_REMOTE_OK /srv/app/packages/site {expected_args}"),
+                "{mode:?}"
+            );
+        }
+
+        // SSH: key file, pinned host key (config file), mapped project path.
+        let known_hosts = keys.join("known_hosts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let scan = Command::new("ssh-keyscan")
+                .args(["-p", &port.to_string(), "-t", "ed25519", "127.0.0.1"])
+                .output()
+                .unwrap();
+            if !scan.stdout.is_empty() {
+                std::fs::write(&known_hosts, &scan.stdout).unwrap();
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "sshd did not start");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let config = keys.join("ssh_config");
+        std::fs::write(
+            &config,
+            format!(
+                "Host *\n  UserKnownHostsFile {}\n  IdentitiesOnly yes\n",
+                known_hosts.display()
+            ),
+        )
+        .unwrap();
+        let target = NodeTarget::Ssh {
+            target: SshTarget {
+                host: "127.0.0.1".into(),
+                port,
+                user: "node".into(),
+                auth: SshAuth::KeyPair { key_file: key },
+                ssh_config_file: Some(config),
+                ..Default::default()
+            },
+            project_path: "/srv/app".into(),
+        };
+        let stdout = run_bound(npm_script(&target, &root, &package, "npm"));
+        assert!(
+            stdout.lines().any(|line| line
+                == format!("RUSTPHP_NODE_REMOTE_OK /srv/app/packages/site {expected_args}")),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn unreadable_node_settings_never_fall_back_to_a_local_package_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".rustphp")).unwrap();
+        // A misspelled authentication kind must not silently mean "Local".
+        std::fs::write(
+            root.join(".rustphp/node.json"),
+            r#"{"target":{"type":"ssh","target":{"host":"h","auth":{"KeyPair":{"key_file":"/k"}}},"project_path":"/srv"}}"#,
+        )
+        .unwrap();
+        let mut app = app(root, "package.json", "{\"scripts\":{\"a\":\"b\"}}");
+        let target = app.node_settings().target;
+        assert!(matches!(target, NodeTarget::Invalid { .. }), "{target:?}");
+        let config = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "npm".into(),
+                args: vec!["install".into()],
+            },
+            ..Default::default()
+        };
+        let error = bind_node_package_launch(config, &target, root).unwrap_err();
+        assert!(error.contains("node.json"), "{error}");
+    }
+
     #[test]
     fn safe_mode_refuses_docker_package_manager_launches() {
         let dir = tempfile::tempdir().unwrap();
@@ -1904,6 +2209,61 @@ mod tests {
             app.tabs[app.active.unwrap()].state.path.as_deref(),
             Some(path.as_path())
         );
+    }
+
+    #[test]
+    fn javascript_alias_imports_follow_tsconfig_paths_and_report_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("resources/js/components/Foo.vue");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "<template><p /></template>").unwrap();
+        let target = target.canonicalize().unwrap();
+        std::fs::write(
+            root.join("vite.config.js"),
+            "import laravel from 'laravel-vite-plugin';\nexport default { plugins: [laravel({ input: ['resources/js/app.js'] })], resolve: { alias: { '@components': path.resolve(__dirname, 'resources/js/components') } } };",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("jsconfig.json"),
+            "{\n  // aliases\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"resources/js/*\"], } },\n}",
+        )
+        .unwrap();
+        let source = "import Foo from '@/components/Foo.vue';\nimport Bar from '@components/Bar.vue';\nimport Foo2 from '@components/Foo.vue';\n";
+        let mut app = app(root, "resources/js/app.js", source);
+        app.poll_frontend();
+        let i = app.active.unwrap();
+        let unresolved: Vec<_> = app.tabs[i]
+            .state
+            .diagnostics()
+            .into_iter()
+            .filter(|d| d.code == "JSUnresolvedImport")
+            .collect();
+        assert_eq!(unresolved.len(), 1, "{unresolved:?}");
+        let bar = source.find("@components/Bar").unwrap();
+        assert_eq!(usize::from(unresolved[0].range.start()), bar);
+        assert!(unresolved[0].message.contains("resources/js/components"));
+        // Creating the file clears the problem on the next periodic check.
+        std::fs::write(root.join("resources/js/components/Bar.vue"), "").unwrap();
+        app.frontend.js_inspected = None;
+        app.poll_frontend();
+        assert!(!app.tabs[i]
+            .state
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "JSUnresolvedImport"));
+
+        for needle in ["@/components/Foo", "@components/Foo"] {
+            app.open_file(&root.join("resources/js/app.js"));
+            assert!(
+                app.frontend_navigation(TextSize::new((source.find(needle).unwrap() + 2) as u32))
+            );
+            assert_eq!(
+                app.tabs[app.active.unwrap()].state.path.as_deref(),
+                Some(target.as_path()),
+                "{needle}"
+            );
+        }
     }
 
     #[test]

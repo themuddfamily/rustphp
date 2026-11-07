@@ -774,4 +774,87 @@ mod configured_provider_tests {
         );
         assert_retired(&log, root);
     }
+
+    /// A disposable copy of the npm-installed Laravel + Vite + Vue app
+    /// (`RUSTPHP_VITE_APP`, e.g. ~/.local/share/rustphp-tools/vite-app):
+    /// configuration files copied, `node_modules` linked.
+    fn vite_app_copy() -> tempfile::TempDir {
+        let app = PathBuf::from(
+            std::env::var_os("RUSTPHP_VITE_APP")
+                .expect("RUSTPHP_VITE_APP=<npm-installed vite-app>"),
+        );
+        assert!(app.join("node_modules/.bin/prettier").is_file());
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            "package.json",
+            "eslint.config.js",
+            ".prettierrc",
+            ".stylelintrc.json",
+        ] {
+            std::fs::copy(app.join(file), dir.path().join(file)).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(app.join("node_modules"), dir.path().join("node_modules"))
+            .unwrap();
+        dir
+    }
+
+    #[test]
+    #[ignore = "requires RUSTPHP_VITE_APP with npm-installed Prettier 3, ESLint 9 + eslint-plugin-vue and Stylelint 16"]
+    fn real_npm_tools_fix_vue_js_css_and_blade_scripts_on_save() {
+        let dir = vite_app_copy();
+        let root = dir.path();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let vue = write(
+            "resources/js/components/Count.vue",
+            "<script setup>\nvar   count = 1\n</script>\n\n<template>\n<p>{{count}}</p>\n</template>\n",
+        );
+        let js = write(
+            "resources/js/app.js",
+            "var  answer = {value:42}\nconsole.log(answer)\n",
+        );
+        let css = write("resources/css/app.css", ".a {color: #FFFFFF;}\n");
+        let blade = write(
+            "resources/views/welcome.blade.php",
+            "<body>\n    <div>{{ $title }}</div>\n    <script>\n    var   greeting = {message:\"hi\",   count:1}\n    console.log( greeting )\n    </script>\n    <script>\n    const user = @json($user);\n    </script>\n</body>\n",
+        );
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        settings.save_actions.prettier.enabled = true;
+        settings.save_actions.eslint.enabled = true;
+        settings.save_actions.stylelint.enabled = true;
+        settings.save_actions.web_tools_in_templates = true;
+        settings.save_actions.run_file_watchers = false;
+        settings.save_actions.upload = false;
+        let mut app = IdeApp::new(settings, Some(root.into()));
+        let mut saved = |path: &Path| {
+            app.open_file(path);
+            let tab = app.active.unwrap();
+            assert!(app.save_tab(tab), "{}: {:?}", path.display(), app.status);
+            let text = std::fs::read_to_string(path).unwrap();
+            assert_eq!(app.tabs[tab].state.doc.text(), text);
+            text
+        };
+        // Prettier, then the ESLint fix (`var` → `const`, Vue template indent).
+        assert_eq!(
+            saved(&vue),
+            "<script setup>\nconst count = 1;\n</script>\n\n<template>\n  <p>{{ count }}</p>\n</template>\n"
+        );
+        assert_eq!(
+            saved(&js),
+            "const answer = { value: 42 };\nconsole.log(answer);\n"
+        );
+        // Prettier, then Stylelint's `color-hex-length` fix.
+        assert_eq!(saved(&css), ".a {\n    color: #fff;\n}\n");
+        // Only the plain inline script is formatted; the one with Blade code stays.
+        assert_eq!(
+            saved(&blade),
+            "<body>\n    <div>{{ $title }}</div>\n    <script>\n        const greeting = { message: 'hi', count: 1 };\n        console.log(greeting);\n    </script>\n    <script>\n    const user = @json($user);\n    </script>\n</body>\n"
+        );
+    }
 }
