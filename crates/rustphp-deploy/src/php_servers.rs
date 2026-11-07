@@ -120,20 +120,24 @@ pub fn is_derived(configured: &[PhpServer], config: &DeploymentConfig, name: &st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ServerKind;
     use rustphp_project::php::remote::map_to_local;
 
     fn config() -> DeploymentConfig {
         let mut config = DeploymentConfig::default();
         config.upsert_server(
-            Server::new("staging", ServerKind::Sftp, "/var/www/app")
+            Server::sftp("staging", "staging.example.com", "deploy", "/var/www/app")
                 .with_mapping("", "")
                 .with_mapping("public", "/htdocs")
                 .with_web_url("https://staging.example.com:8443/"),
         );
-        config.upsert_server(Server::new("backup", ServerKind::Sftp, "/backup"));
+        config.upsert_server(Server::sftp(
+            "backup",
+            "backup.example.com",
+            "deploy",
+            "/backup",
+        ));
         config.upsert_server(
-            Server::new("docker", ServerKind::Local, "/var/www/html")
+            Server::sftp("docker", "localhost", "www", "/var/www/html")
                 .with_web_url("http://localhost:8080"),
         );
         config
@@ -264,7 +268,7 @@ mod tests {
         assert!(!is_derived(&servers, &config(), "staging"));
         let mut config = DeploymentConfig::default();
         config.upsert_server(
-            Server::new("abs", ServerKind::Sftp, "/srv")
+            Server::sftp("abs", "abs.test", "deploy", "/srv")
                 .with_mapping("/mnt/shared/lib", "/lib")
                 .with_web_url("http://abs.test"),
         );

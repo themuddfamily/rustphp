@@ -1380,9 +1380,10 @@ mod tests {
         std::fs::write(dir.0.join("public/index.php"), "<?php\n").unwrap();
         let mut config = rustphp_deploy::config::DeploymentConfig::default();
         config.upsert_server(
-            rustphp_deploy::config::Server::new(
+            rustphp_deploy::config::Server::sftp(
                 "staging",
-                rustphp_deploy::config::ServerKind::Sftp,
+                "staging.example.com",
+                "deploy",
                 "/var/www/app",
             )
             .with_mapping("public", "/htdocs")

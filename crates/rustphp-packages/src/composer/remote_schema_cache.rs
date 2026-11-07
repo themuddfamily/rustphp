@@ -561,7 +561,7 @@ mod tests {
             let url = format!("{base}/{name}");
             let ticket = admit(project.path(), &url);
             worker(project.path(), &url, ticket, directory.path(), fetch);
-            let error = cached(project.path(), &url, true).unwrap_err();
+            let error = cached(project.path(), &url, true).err().unwrap();
             assert!(error.contains(expected), "{name}: {error}");
             assert!(
                 !cache_path(directory.path(), project.path(), &url).exists(),
