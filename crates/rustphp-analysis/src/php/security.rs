@@ -390,13 +390,33 @@ impl Cx<'_> {
         } else {
             name.to_ascii_lowercase()
         };
-        if !is_secret_name(&snake) {
+        // `$passwordHint`, `'token' => 'This token is invalid.'`: names that
+        // describe a secret and values that read as prose are not secrets.
+        const DESCRIPTIVE: &[&str] = &[
+            "_hint",
+            "_message",
+            "_label",
+            "_title",
+            "_text",
+            "_table",
+            "_algorithm",
+            "_algo",
+            "_type",
+            "_policy",
+            "_length",
+            "_class",
+            "_form",
+            "_option",
+            "_placeholder",
+            "_description",
+        ];
+        if !is_secret_name(&snake) || DESCRIPTIVE.iter().any(|d| snake.ends_with(d)) {
             return;
         }
         let Some(text) = literal_text(value) else {
             return;
         };
-        if is_placeholder_secret(&text) || text.len() < 4 {
+        if is_placeholder_secret(&text) || text.len() < 4 || text.contains(char::is_whitespace) {
             return;
         }
         if super::signature::is_stub_path(self.path) {
