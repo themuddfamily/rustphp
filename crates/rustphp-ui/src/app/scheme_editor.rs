@@ -269,10 +269,11 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
     let base = root.attribute("parent_scheme").unwrap_or("Darcula");
     let mut scheme = ColorScheme::by_name(base)
         .or_else(|| {
-            if base == "Default" {
-                ColorScheme::by_name("IntelliJ Light")
-            } else {
-                None
+            match base {
+                "Default" => ColorScheme::by_name("IntelliJ Light"),
+                // The new UI's default dark scheme (rustphp 2023.3+) extends Darcula.
+                "Dark" => ColorScheme::by_name("Darcula"),
+                _ => None,
             }
         })
         .ok_or("Unknown parent scheme")?;
@@ -498,6 +499,13 @@ mod tests {
         // Language defaults (`DEFAULT_*`) have no RustPHP attribute yet.
         assert_eq!(report.ignored_keys, ["DEFAULT_KEYWORD", "RUBY_SYMBOL"]);
         assert!(report.php_round_trip);
+        std::fs::write(
+            &path,
+            r#"<scheme name="NewUi" version="142" parent_scheme="Dark"><attributes/></scheme>"#,
+        )
+        .unwrap();
+        let report = import_report(&path).unwrap();
+        assert!(report.dark && report.attribute_keys == 0 && report.php_keys.is_empty());
         let json = directory.path().join("scheme.json");
         save(&json, &ColorScheme::darcula()).unwrap();
         assert!(import_report(&json).is_err());

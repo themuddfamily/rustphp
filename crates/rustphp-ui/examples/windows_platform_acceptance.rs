@@ -45,7 +45,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((command, rest)) => run(command, rest),
-        None => Err("usage: windows_platform_acceptance <scheme|wsl|wsl-debug|vagrant|zend> …".into()),
+        None => {
+            Err("usage: windows_platform_acceptance <scheme|wsl|wsl-debug|vagrant|zend> …".into())
+        }
     };
     match result {
         Ok(value) => println!("{value}"),
@@ -116,18 +118,21 @@ fn windows_only() -> Result<(), String> {
 fn schemes(paths: &[String]) -> Value {
     let reports: Vec<Value> = paths
         .iter()
-        .map(|path| {
-            match rustphp_ui::app::color_scheme_import_report(Path::new(path)) {
+        .map(
+            |path| match rustphp_ui::app::color_scheme_import_report(Path::new(path)) {
                 Ok(report) => json!({ "path": path, "report": report }),
                 Err(error) => json!({ "path": path, "error": error }),
-            }
-        })
+            },
+        )
         .collect();
     json!({ "schemes": reports })
 }
 
 fn work(options: &Options) -> Result<PathBuf, String> {
-    options.work.clone().ok_or_else(|| "--work is required".into())
+    options
+        .work
+        .clone()
+        .ok_or_else(|| "--work is required".into())
 }
 
 fn wsl_interpreter(options: &Options) -> PhpInterpreter {
@@ -238,8 +243,11 @@ fn accept_within(listener: &TcpListener, limit: Duration) -> Result<TcpStream, S
 
 fn write_script(work: &Path) -> Result<PathBuf, String> {
     let script = work.join("debug target.php");
-    std::fs::write(&script, "<?php\n$answer = 6 * 7;\necho \"answer=$answer\\n\";\n")
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &script,
+        "<?php\n$answer = 6 * 7;\necho \"answer=$answer\\n\";\n",
+    )
+    .map_err(|e| e.to_string())?;
     Ok(script)
 }
 
