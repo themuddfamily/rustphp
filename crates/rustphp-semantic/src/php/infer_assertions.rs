@@ -381,6 +381,43 @@ impl Analyzer<'_> {
                 if place.keys.is_empty() {
                     continue;
                 }
+                // A plain `array<K, V>` has no cell for the key: open a shape
+                // with the asserted field over the original iteration.
+                if let [references::ReferenceKey::Literal(literal)] = place.keys.as_slice() {
+                    if current.members().iter().all(|m| {
+                        m.collection_view()
+                            .is_some_and(|f| f.array.shape_fields().is_none())
+                    }) {
+                        let opened =
+                            PhpType::union(current.members().into_iter().filter_map(|m| {
+                                let mut facts = m.collection_view()?;
+                                if facts.list == super::super::types::ArrayListness::List
+                                    && literal.parse::<i64>().is_err()
+                                {
+                                    return None;
+                                }
+                                let (k, v) = facts.array.iteration();
+                                let cell = PhpType::union([v.clone(), PhpType::Null]);
+                                let narrowed = assertion_type(self.db, &cell, &asserted, negative);
+                                if negative {
+                                    // Without a cell there is nothing to remove from.
+                                    return Some(m.clone());
+                                }
+                                facts.array = Box::new(PhpType::Shape(vec![(
+                                    literal.clone(),
+                                    narrowed,
+                                    false,
+                                )]));
+                                facts.tail = Some((k, v));
+                                facts.min_len = facts.min_len.max(1);
+                                Some(facts.into_type())
+                            }));
+                        if opened != PhpType::Never {
+                            env.refine(place.root.clone(), opened);
+                        }
+                        continue;
+                    }
+                }
                 let cell = env.reference_value(&place);
                 let narrowed = assertion_type(self.db, &cell, &asserted, negative);
                 env.refine_place(&place, narrowed);

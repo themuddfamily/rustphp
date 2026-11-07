@@ -129,9 +129,15 @@ fn offset_targets_refine_literal_cells_of_proven_arrays() {
     // Other keys keep their type; a non-array subject is left alone.
     assert_eq!(
         returns(&with_library(
-            "function subject(array $o) {$o['host'] = 'x'; portIsInt($o); return $o['host'];}"
+            "/** @param array{host: string, port: mixed} $o */ function subject(array $o) {portIsInt($o); return $o['host'];}"
         )),
-        PhpType::StringLiteral("x".into())
+        PhpType::String
+    );
+    assert_eq!(
+        returns(&with_library(
+            "/** @param array{host: string, port: mixed} $o */ function subject(array $o) {portIsInt($o); return $o['port'];}"
+        )),
+        PhpType::Int
     );
     assert_eq!(
         returns(&with_library(

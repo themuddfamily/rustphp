@@ -501,7 +501,11 @@ pub fn render_doc(doc: &str) -> String {
             _ => continue,
         };
         let (ty, after) = split_type(body.trim_start());
-        let Some(target) = after.split_whitespace().next().filter(|t| t.starts_with('$')) else {
+        let Some(target) = after
+            .split_whitespace()
+            .next()
+            .filter(|t| t.starts_with('$'))
+        else {
             continue;
         };
         let line = format!("{} is {}{when}", code(target), code(ty));
@@ -1246,14 +1250,20 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("**Returns:**\n- `User|null`"), "{md}");
-        let md = render_doc("/**\n * @phpstan-assert !null $this->getFoo()\n * @psalm-assert-if-true =int $value\n * @phpstan-assert-if-false array<int, string> $rows['ids'] reason\n * @assert !null $this->getFoo()\n */");
-        assert!(md.contains("**Asserts:**\n- `$this->getFoo()` is `!null`\n"), "{md}");
-        assert!(md.contains("- `$value` is `=int` when it returns true"), "{md}");
+        let asserts = render_doc("/**\n * @phpstan-assert !null $this->getFoo()\n * @psalm-assert-if-true =int $value\n * @phpstan-assert-if-false array<int, string> $rows['ids'] reason\n * @assert !null $this->getFoo()\n */");
         assert!(
-            md.contains("- `$rows['ids']` is ``array<int, string>`` when it returns false"),
-            "{md}"
+            asserts.contains("**Asserts:**\n- `$this->getFoo()` is `!null`\n"),
+            "{asserts}"
         );
-        assert_eq!(md.matches("getFoo()").count(), 1, "{md}");
+        assert!(
+            asserts.contains("- `$value` is `=int` when it returns true"),
+            "{asserts}"
+        );
+        assert!(
+            asserts.contains("- `$rows['ids']` is ``array<int, string>`` when it returns false"),
+            "{asserts}"
+        );
+        assert_eq!(asserts.matches("getFoo()").count(), 1, "{asserts}");
         assert!(
             md.contains("**Throws:**\n- `NotFound` when missing"),
             "{md}"
