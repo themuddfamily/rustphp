@@ -201,14 +201,7 @@ pub fn variables_at(db: &PhpDb, path: &Path, offset: TextSize) -> Vec<(String, P
     };
     let root = parse.syntax_node();
     let unit = unit_at(db, path, &root, offset);
-    let env = unit
-        .types
-        .scopes
-        .iter()
-        .filter(|(range, _)| range.end() <= offset)
-        .max_by_key(|(range, _)| range.end())
-        .map(|(_, env)| env.clone())
-        .unwrap_or_default();
+    let env = unit.types.scopes.before(offset).unwrap_or_default();
     let mut vars: Vec<(String, PhpType)> =
         env.into_iter().filter(|(k, _)| !k.contains("->")).collect();
     vars.sort_by(|a, b| a.0.cmp(&b.0));

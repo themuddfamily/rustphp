@@ -638,3 +638,214 @@ impl Analyzer<'_> {
 #[cfg(test)]
 #[path = "infer_references_tests.rs"]
 mod tests;
+
+/// The environment after each statement of a body (completion of variables,
+/// `variables_at`), kept compactly: a long straight-line script (thousands
+/// of assignments at file level) would otherwise retain one full copy of an
+/// ever-growing environment per statement, quadratic in the file's length.
+/// A snapshot is either a shared full environment or its difference from
+/// the latest full one; a new full copy is taken once the difference grows
+/// past about the square root of the environment's size, so memory grows as
+/// `n·√n` instead of `n²`.
+#[derive(Clone, Debug, Default)]
+pub struct Scopes {
+    entries: Vec<(TextRange, Snapshot)>,
+    /// The latest full snapshot (base of new differences).
+    base: Option<Arc<Env>>,
+}
+
+#[derive(Clone, Debug)]
+enum Snapshot {
+    Full(Arc<Env>),
+    Delta(Arc<Env>, Box<EnvDelta>),
+}
+
+/// An environment as changes to a base: changed or added entries (`Some`)
+/// and removed ones (`None`) of the three per-variable maps, plus the small
+/// remaining fields copied as they are.
+#[derive(Clone, Debug)]
+struct EnvDelta {
+    values: Vec<(String, Option<PhpType>)>,
+    definitions: Vec<(String, Option<DefinitionState>)>,
+    callable_origins: Vec<(String, Option<TextRange>)>,
+    must: BTreeSet<(ReferencePlace, ReferencePlace)>,
+    may: BTreeSet<(ReferencePlace, ReferencePlace)>,
+    exposed: BTreeSet<String>,
+    unknown: bool,
+    unknown_symbols: bool,
+    preserve_definitions: bool,
+}
+
+fn map_delta<V: Clone + PartialEq>(
+    base: &FxHashMap<String, V>,
+    env: &FxHashMap<String, V>,
+    out: &mut Vec<(String, Option<V>)>,
+    limit: usize,
+) -> bool {
+    for (key, value) in env {
+        if base.get(key) != Some(value) {
+            out.push((key.clone(), Some(value.clone())));
+            if out.len() > limit {
+                return false;
+            }
+        }
+    }
+    for key in base.keys() {
+        if !env.contains_key(key) {
+            out.push((key.clone(), None));
+            if out.len() > limit {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn apply_delta<V: Clone>(map: &mut FxHashMap<String, V>, delta: &[(String, Option<V>)]) {
+    for (key, value) in delta {
+        match value {
+            Some(value) => {
+                map.insert(key.clone(), value.clone());
+            }
+            None => {
+                map.remove(key);
+            }
+        }
+    }
+}
+
+impl EnvDelta {
+    fn between(base: &Env, env: &Env) -> Option<EnvDelta> {
+        let size = base.values.len() + base.definitions.len();
+        let limit = 16 + (size as f64).sqrt() as usize;
+        let mut delta = EnvDelta {
+            values: Vec::new(),
+            definitions: Vec::new(),
+            callable_origins: Vec::new(),
+            must: env.must.clone(),
+            may: env.may.clone(),
+            exposed: env.exposed.clone(),
+            unknown: env.unknown,
+            unknown_symbols: env.unknown_symbols,
+            preserve_definitions: env.preserve_definitions,
+        };
+        let complete = map_delta(&base.values, &env.values, &mut delta.values, limit)
+            && map_delta(
+                &base.definitions,
+                &env.definitions,
+                &mut delta.definitions,
+                limit,
+            )
+            && map_delta(
+                &base.callable_origins,
+                &env.callable_origins,
+                &mut delta.callable_origins,
+                limit,
+            )
+            && delta.values.len() + delta.definitions.len() + delta.callable_origins.len() <= limit;
+        complete.then_some(delta)
+    }
+
+    fn apply(&self, base: &Env) -> Env {
+        let mut env = base.clone();
+        apply_delta(&mut env.values, &self.values);
+        apply_delta(&mut env.definitions, &self.definitions);
+        apply_delta(&mut env.callable_origins, &self.callable_origins);
+        env.must = self.must.clone();
+        env.may = self.may.clone();
+        env.exposed = self.exposed.clone();
+        env.unknown = self.unknown;
+        env.unknown_symbols = self.unknown_symbols;
+        env.preserve_definitions = self.preserve_definitions;
+        env
+    }
+
+    fn contains_key(&self, base: &Env, name: &str) -> bool {
+        match self.values.iter().rev().find(|(key, _)| key == name) {
+            Some((_, value)) => value.is_some(),
+            None => base.contains_key(name),
+        }
+    }
+}
+
+impl Snapshot {
+    fn env(&self) -> Env {
+        match self {
+            Snapshot::Full(env) => (**env).clone(),
+            Snapshot::Delta(base, delta) => delta.apply(base),
+        }
+    }
+}
+
+impl Scopes {
+    /// Records the environment after the statement at `range`; returns its
+    /// index (for [`Scopes::join_at`]).
+    pub fn push(&mut self, range: TextRange, env: &Env) -> usize {
+        let snapshot = match self
+            .base
+            .as_ref()
+            .and_then(|base| Some((base.clone(), EnvDelta::between(base, env)?)))
+        {
+            Some((base, delta)) => Snapshot::Delta(base, Box::new(delta)),
+            None => {
+                let full = Arc::new(env.clone());
+                self.base = Some(full.clone());
+                Snapshot::Full(full)
+            }
+        };
+        self.entries.push((range, snapshot));
+        self.entries.len() - 1
+    }
+
+    /// Joins `env` into the snapshot at `index` (a statement reached again,
+    /// as in a loop).
+    pub fn join_at(&mut self, index: usize, env: &Env) {
+        let prior = self.entries[index].1.env();
+        self.entries[index].1 = Snapshot::Full(Arc::new(flow::join(prior, env.clone())));
+    }
+
+    /// Every snapshot whose statement lies in `range` forgets its symbols
+    /// (widened region).
+    pub fn unknown_symbols_in(&mut self, range: TextRange) {
+        for (at, snapshot) in &mut self.entries {
+            if range.contains_range(*at) {
+                let mut env = snapshot.env();
+                env.unknown_symbols(true);
+                *snapshot = Snapshot::Full(Arc::new(env));
+            }
+        }
+    }
+
+    /// The environment after the last statement ending at or before
+    /// `offset`.
+    pub fn before(&self, offset: TextSize) -> Option<Env> {
+        self.entries
+            .iter()
+            .filter(|(range, _)| range.end() <= offset)
+            .max_by_key(|(range, _)| range.end())
+            .map(|(_, snapshot)| snapshot.env())
+    }
+
+    /// Whether any snapshot has the variable `name` (`$this` in a method).
+    pub fn any_contains(&self, name: &str) -> bool {
+        self.entries.iter().any(|(_, snapshot)| match snapshot {
+            Snapshot::Full(env) => env.contains_key(name),
+            Snapshot::Delta(base, delta) => delta.contains_key(base, name),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Every snapshot with its statement range (materialised).
+    pub fn iter(&self) -> impl Iterator<Item = (TextRange, Env)> + '_ {
+        self.entries
+            .iter()
+            .map(|(range, snapshot)| (*range, snapshot.env()))
+    }
+}

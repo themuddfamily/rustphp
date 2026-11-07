@@ -206,11 +206,7 @@ impl Analyzer<'_> {
                 *ty = PhpType::Mixed;
             }
         }
-        for (at, env) in self.out.scopes.iter_mut() {
-            if range.contains_range(*at) {
-                env.unknown_symbols(true);
-            }
-        }
+        self.out.scopes.unknown_symbols_in(range);
     }
 
     pub(super) fn eval_flow(&mut self, node: &PhpSyntaxNode, env: &mut Env) -> bool {
@@ -241,9 +237,19 @@ impl Analyzer<'_> {
                 env,
             );
         }
+        // Without labels every state is queued once: hand it over instead of
+        // keeping a copy per statement (quadratic in a long script). Goto
+        // targets may be revisited and keep their state for the join.
+        let labelled = list
+            .descendants()
+            .any(|node| kind(&node) == Some(N::LabelStmt));
         let mut exits = Vec::new();
         while let Some(key) = queue.pop_front() {
-            let env = states.get(&key).unwrap().0.clone();
+            let env = if labelled {
+                states.get(&key).unwrap().0.clone()
+            } else {
+                states.remove(&key).unwrap().0
+            };
             let Some(statement) = statements.get(key.0) else {
                 exits.push(Some(env));
                 continue;

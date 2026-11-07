@@ -60,7 +60,7 @@ pub use symbols::SymbolEffects;
 /// Variable (and `$var->prop` path) types.
 #[path = "infer_references.rs"]
 mod references;
-pub use references::Env;
+pub use references::{Env, Scopes};
 #[path = "infer_variables.rs"]
 mod variables;
 pub use variables::{finite_variable_names, DefinitionState, VariableAccess, VariableAccessKind};
@@ -80,7 +80,7 @@ pub struct BodyTypes {
     pub returns: Vec<PhpType>,
     /// The environment at the end of each statement (for completion of
     /// variables): statement range → variables in scope after it.
-    pub scopes: Vec<(TextRange, Env)>,
+    pub scopes: Scopes,
     /// Indirect local reads/writes from resolved native compact()/extract().
     pub symbol_calls: FxHashMap<TextRange, SymbolEffects>,
     pub variable_accesses: FxHashMap<TextRange, Vec<VariableAccess>>,
@@ -339,7 +339,7 @@ impl<'a> Analyzer<'a> {
                 if let Some(body) = func.body() {
                     // The parameters are in scope from the body's start.
                     let start = body.syntax().text_range().start() + TextSize::new(1);
-                    self.out.scopes.push((TextRange::empty(start), env.clone()));
+                    self.out.scopes.push(TextRange::empty(start), &env);
                     let before = self.out.returns.len();
                     let normal = self.statements(body.syntax(), Some(env));
                     if normal.is_some() {
@@ -546,11 +546,10 @@ impl<'a> Analyzer<'a> {
         });
         if let Some(env) = &result {
             if let Some(index) = self.flow_scopes.get(&range).copied() {
-                let prior = &mut self.out.scopes[index].1;
-                *prior = flow::join(prior.clone(), env.clone());
+                self.out.scopes.join_at(index, env);
             } else {
-                self.flow_scopes.insert(range, self.out.scopes.len());
-                self.out.scopes.push((range, env.clone()));
+                let index = self.out.scopes.push(range, env);
+                self.flow_scopes.insert(range, index);
             }
         }
         self.depth -= 1;

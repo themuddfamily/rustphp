@@ -874,11 +874,7 @@ fn static_completion(file: &File, receiver: &PhpSyntaxNode, dollar: bool, out: &
         .flatten();
     // `parent::`/`self::`/`static::` in an instance method also call instance methods.
     let forwarding = matches!(keyword.as_deref(), Some("parent" | "self" | "static"))
-        && unit
-            .types
-            .scopes
-            .iter()
-            .any(|(_, env)| env.contains_key("this"));
+        && unit.types.scopes.any_contains("this");
     let own = receiver_class(&ty);
     let caller = unit.class.as_ref();
     let scope = super::query::bound_scope_at(
@@ -955,15 +951,7 @@ const SUPERGLOBALS: &[&str] = &[
 /// The variables in scope at the caret with their types.
 fn scope_variables(file: &File) -> Vec<(String, PhpType)> {
     let offset = TextSize::new(file.offset as u32);
-    let env = file
-        .unit
-        .types
-        .scopes
-        .iter()
-        .filter(|(range, _)| range.end() <= offset)
-        .max_by_key(|(range, _)| range.end())
-        .map(|(_, env)| env.clone())
-        .unwrap_or_default();
+    let env = file.unit.types.scopes.before(offset).unwrap_or_default();
     let mut vars: Vec<(String, PhpType)> = env
         .into_iter()
         .filter(|(k, _)| !k.contains("->") && !k.contains(DUMMY))
