@@ -6,276 +6,168 @@ Inspection profile: rustphp default (opt-in inspections excluded; `--inspections
 
 | Corpus | Files indexed | Files checked | Lines | Parse OK | Receivers typed | Problems | Format: idempotent | Format: unsafe / refused | Index cold | Index warm | Peak RSS |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| laravel+symfony | 10636 | 2517 | 486773 | 100.0% | 83.3% | 5648 | 100.0% | 1 / 0 | 2.0 s | 0.2 s | 376 MB |
-| wordpress | 2083 | 1513 | 635424 | 100.0% | 74.0% | 26436 | 99.5% | 8 / 0 | 1.3 s | 0.1 s | 924 MB |
-| drupal | 16480 | 2608 | 410453 | 100.0% | 81.4% | 12863 | 99.9% | 2 / 0 | 3.2 s | 0.5 s | 1121 MB |
+| laravel+symfony | 11216 | 2661 | 545809 | 100.0% | 87.5% | 5138 | 100.0% | 0 / 0 | 2.0 s | 0.2 s | 559 MB |
+| wordpress | 2654 | 2084 | 702310 | 100.0% | 74.6% | 28922 | 100.0% | 0 / 0 | 2.3 s | 0.3 s | 993 MB |
+| drupal | 20538 | 2821 | 354433 | 100.0% | 85.4% | 7429 | 100.0% | 0 / 0 | 3.9 s | 0.7 s | 1138 MB |
 
 ## laravel+symfony
 
-Root: `/tmp/rustpy-work/tmp/phpcorpus/frameworks`
+Root: `/root/.local/share/rustphp-tools/corpora/frameworks`
 
-- Phase times (summed): parse 0.7 s, inference 156.0 s, inspections 380.6 s, formatter 16.0 s
-- Member receivers with a known class type: 29695 of 35648 (83.3%)
-- Formatter (PSR-12): 1329 reformatted, 1187 already formatted, 0 refused (syntax), 1 unsafe, 0 not idempotent
-  - unsafe: `/tmp/rustpy-work/tmp/phpcorpus/frameworks/vendor/symfony/symfony/src/Symfony/Component/HttpFoundation/Session/Storage/Handler/NativeFileSessionHandler.php: structure differs near `) (MemberList { @param string|null $savePath Path of directory to save session files Default null will leave setting as defined by PHP. '/path', 'N;/path', or 'N;octal-mode;/path
-
-@see https://php.net/session.configuration#ini.session.save-path for further details.
-
-@throws \InvalidArgumentException On invalid $savePath
-@throws \RuntimeException         When failing to create the save directory (MethodDecl (ModifierList` → `) (MemberList { @param string|null $savePath Path of directory to save session files Default null will leave setting as defined by PHP. '/path', 'N;/path', or 'N;octal-mode;/path
-
-@see https://php.net/session.configuration#ini.session.save-path for further details.
-
-@throws \InvalidArgumentException On invalid $savePath
-@throws \RuntimeException When failing to create the save directory (MethodDecl (ModifierList``
-- Inspection problems: 5648 counted, 8339 of opt-in inspections not counted
+- Phase times (summed): parse 1.3 s, inference 61.5 s, inspections 127.2 s, formatter 33.2 s
+- Member receivers with a known class type: 29549 of 33761 (87.5%)
+- Formatter (PSR-12): 1349 reformatted, 1312 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
+- Inspection problems: 5138 counted, 8656 of opt-in inspections not counted
 
 Inspection problems by inspection:
 
 | Inspection | Count |
 |---|---|
-| PhpRedundantDocCommentInspection | 1591 |
-| PhpUndefinedClassInspection | 1031 |
-| PhpDocSignatureInspection | 810 |
-| PhpUndefinedNamespaceInspection | 657 |
+| PhpRedundantDocCommentInspection | 1511 |
+| PhpUndefinedClassInspection | 859 |
+| PhpDocSignatureInspection | 784 |
+| PhpUndefinedNamespaceInspection | 490 |
 | PhpArgumentTypeMismatchInspection | 359 |
-| PhpUndefinedFunctionInspection | 200 |
-| PhpUndefinedConstantInspection | 162 |
-| PhpPossiblyUndefinedVariableInspection | 150 |
-| PhpUndefinedClassInPhpDocInspection | 127 |
-| PhpIncompatibleReturnTypeInspection | 88 |
-| PhpTemplateVarianceInspection | 60 |
-| PhpUnhandledExceptionInspection | 49 |
-| PhpIncompatibleComparisonInspection | 47 |
-| PhpUnexpectedArgumentValueInspection | 45 |
-| PhpPureResultUnusedInspection | 44 |
-| PhpUnusedParameterInspection | 23 |
-| PhpUnreachableStatementInspection | 19 |
-| PhpUndefinedMethodInspection | 18 |
-| PhpDeprecationInspection | 17 |
-| PhpTernaryCoalescePrecedenceInspection | 17 |
-| PhpForeachNonIterableInspection | 13 |
+| PhpPossiblyUndefinedVariableInspection | 140 |
+| PhpUndefinedFunctionInspection | 140 |
+| PhpUndefinedConstantInspection | 112 |
+| PhpUndefinedClassInPhpDocInspection | 100 |
+| PhpIncompatibleReturnTypeInspection | 75 |
+| PhpIncompatibleComparisonInspection | 65 |
+| PhpTemplateVarianceInspection | 56 |
+| PhpUnhandledExceptionInspection | 51 |
+| PhpPureResultUnusedInspection | 47 |
+| PhpUnexpectedArgumentValueInspection | 43 |
+| PhpUnusedParameterInspection | 42 |
+| PhpDeprecationInspection | 36 |
+| PhpStaticAsDynamicMethodCallInspection | 26 |
+| PhpUndefinedMethodInspection | 26 |
+| PhpFieldAssignmentTypeMismatchInspection | 19 |
+| PhpForeachNonIterableInspection | 17 |
 | PhpLongArraySyntaxInspection | 13 |
-| PhpUndefinedArrayOffsetInspection | 10 |
-| PhpFieldAssignmentTypeMismatchInspection | 9 |
-| PhpIssetCanBeMergedInspection | 9 |
-| PhpRedundantVariableDocTypeInspection | 9 |
-| PhpVoidFunctionResultUsedInspection | 9 |
-| PhpUnusedLocalVariableInspection | 8 |
-| PhpRedundantElseInspection | 7 |
-| PhpInternalEntityUsedInspection | 6 |
-| PhpSecurityUnserializeInspection | 6 |
-| PhpRedundantNullCoalescingInspection | 5 |
-| PhpUndefinedVariableInspection | 5 |
-| PhpSecurityShellInjectionInspection | 4 |
-| PhpUnnecessaryFullyQualifiedNameInspection | 4 |
-| PhpSecurityHardcodedSecretInspection | 3 |
+| PhpTernaryCoalescePrecedenceInspection | 13 |
+| PhpIssetCanBeMergedInspection | 11 |
+| PhpRedundantElseInspection | 11 |
+| PhpMissingReturnStatementInspection | 10 |
+| PhpUndefinedVariableInspection | 9 |
+| PhpRedundantVariableDocTypeInspection | 8 |
+| PhpInternalEntityUsedInspection | 7 |
+| PhpSecurityUnserializeInspection | 7 |
+| PhpUnreachableStatementInspection | 7 |
+| PhpUnusedLocalVariableInspection | 7 |
+| PhpUnusedPrivateMethodInspection | 6 |
+| PhpSecurityHardcodedSecretInspection | 5 |
+| PhpRedundantNullCoalescingInspection | 4 |
+| PhpVoidFunctionResultUsedInspection | 4 |
+| PhpPossiblyUndefinedArrayOffsetInspection | 3 |
 | PhpUnusedPrivateFieldInspection | 3 |
-| PhpUnnecessaryParenthesesInspection | 2 |
-| PhpUnusedAliasInspection | 2 |
-| PhpClassMustBeAbstractInspection | 1 |
+| PhpSecurityShellInjectionInspection | 2 |
+| PhpUndefinedArrayOffsetInspection | 2 |
 
 ## wordpress
 
-Root: `/tmp/rustpy-work/tmp/p9cms/wordpress`
+Root: `/root/.local/share/rustphp-tools/corpora/wordpress`
 
-- Phase times (summed): parse 1.0 s, inference 354.9 s, inspections 771.8 s, formatter 33.9 s
-- Member receivers with a known class type: 33861 of 45767 (74.0%)
-- Formatter (PSR-12): 1373 reformatted, 132 already formatted, 0 refused (syntax), 8 unsafe, 0 not idempotent
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/wordpress/wp-includes/Requests/src/Auth/Basic.php: structure differs near `) ; ) Constructor @since 2.0 Throws an `InvalidArgument` exception. @since 2.0 Throws an `ArgumentCount` exception instead of the Requests base `Exception.
-
-@param array|null $args Array of user and password. Must have exactly two elements
-
-@throws \WpOrg\Requests\Exception\InvalidArgument When the passed argument is not an array or null.
-@throws \WpOrg\Requests\Exception\ArgumentCount   On incorrect number of array elements (`authbasicbadargs`). (MethodDecl (ModifierList` → `) ; ) Constructor @since 2.0 Throws an `InvalidArgument` exception. @since 2.0 Throws an `ArgumentCount` exception instead of the Requests base `Exception.
-
-@param array|null $args Array of user and password. Must have exactly two elements
-
-@throws \WpOrg\Requests\Exception\InvalidArgument When the passed argument is not an array or null.
-@throws \WpOrg\Requests\Exception\ArgumentCount On incorrect number of array elements (`authbasicbadargs`). (MethodDecl (ModifierList``
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/wordpress/wp-includes/sodium_compat/src/Core32/Ed25519.php: structure differs near `} ) ) @var bool The original value of ParagonIE_Sodium_Compat::$fastMult (ExprStmt (AssignExpr` → `} ) ) @var bool The original value of ParagonIE_Sodium_Compat:: $fastMult (ExprStmt (AssignExpr``
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/wordpress/wp-includes/class-json.php: structure differs near `) : /* vim: set expandtab tabstop=4 shiftwidth=4 softtabstop=4: */ Converts to and from JSON format. JSON (JavaScript Object Notation) is a lightweight data-interchange format. It is easy for humans to read and write. It is easy for machines to parse and generate. It is based on a subset of the JavaScript Programming Language, Standard ECMA-262 3rd Edition - December 1999. This feature can also be found in Python. JSON is a text format that is completely language independent but uses conventions that are familiar to programmers of the C-family of languages, including C, C++, C#, Java, JavaScript, Perl, TCL, and many others. These properties make JSON an ideal data-interchange language. This package provides a simple encoder and decoder for JSON notation. It is intended for use with client-side JavaScript applications that make use of HTTPRequest to perform server communication functions - data can be encoded into JSON notation for use in a client-side javaScript, or decoded from incoming JavaScript requests. JSON format is native to JavaScript, and can be directly eval()'ed with no further parsing
-overhead
-
-All strings should be in ASCII or UTF-8 format!
-
-LICENSE: Redistribution and use in source and binary forms, with or
-without modification, are permitted provided that the following
-conditions are met: Redistributions of source code must retain the
-above copyright notice, this list of conditions and the following
-disclaimer. Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-
-THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
-WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN
-NO EVENT SHALL CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
-TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
-USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
-DAMAGE.
-
-@category
-@package     Services_JSON
-@author      Michal Migurski <mike-json@teczno.com>
-@author      Matt Knapp <mdknapp[at]gmail[dot]com>
-@author      Brett Stimmerman <brettstimmerman[at]gmail[dot]com>
-@copyright   2005 Michal Migurski
-@version     CVS: $Id: JSON.php 305040 2010-11-02 23:19:03Z alan_k $
-@license     https://www.opensource.org/licenses/bsd-license.php
-@link        https://pear.php.net/pepr/pepr-proposal-show.php?id=198 Marker constant for Services_JSON::decode(), used to flag stack state (AltBlock` → `) : /* vim: set expandtab tabstop=4 shiftwidth=4 softtabstop=4: */ Converts to and from JSON format. JSON (JavaScript Object Notation) is a lightweight data-interchange format. It is easy for humans to read and write. It is easy for machines to parse and generate. It is based on a subset of the JavaScript Programming Language, Standard ECMA-262 3rd Edition - December 1999. This feature can also be found in Python. JSON is a text format that is completely language independent but uses conventions that are familiar to programmers of the C-family of languages, including C, C++, C#, Java, JavaScript, Perl, TCL, and many others. These properties make JSON an ideal data-interchange language. This package provides a simple encoder and decoder for JSON notation. It is intended for use with client-side JavaScript applications that make use of HTTPRequest to perform server communication functions - data can be encoded into JSON notation for use in a client-side javaScript, or decoded from incoming JavaScript requests. JSON format is native to JavaScript, and can be directly eval()'ed with no further parsing
-overhead
-
-All strings should be in ASCII or UTF-8 format!
-
-LICENSE: Redistribution and use in source and binary forms, with or
-without modification, are permitted provided that the following
-conditions are met: Redistributions of source code must retain the
-above copyright notice, this list of conditions and the following
-disclaimer. Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-
-THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
-WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN
-NO EVENT SHALL CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
-BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
-OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
-ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
-TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
-USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
-DAMAGE.
-
-@category
-@package     Services_JSON
-@author Michal Migurski <mike-json@teczno.com>
-@author Matt Knapp <mdknapp[at]gmail[dot]com>
-@author Brett Stimmerman <brettstimmerman[at]gmail[dot]com>
-@copyright   2005 Michal Migurski
-@version CVS: $Id: JSON.php 305040 2010-11-02 23:19:03Z alan_k $
-@license     https://www.opensource.org/licenses/bsd-license.php
-@link        https://pear.php.net/pepr/pepr-proposal-show.php?id=198 Marker constant for Services_JSON::decode(), used to flag stack state (AltBlock``
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/wordpress/wp-includes/sodium_compat/src/File.php: structure differs near `} ) ) @var bool The original value of ParagonIE_Sodium_Compat::$fastMult (ExprStmt (AssignExpr` → `} ) ) @var bool The original value of ParagonIE_Sodium_Compat:: $fastMult (ExprStmt (AssignExpr``
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/wordpress/wp-includes/class-wp-site-query.php: structure differs near `} ) ) Filters the columns to search in a WP_Site_Query search. The default columns include 'domain' and 'path.
-
-@since 4.6.0
-
-@param string[]      $search_columns Array of column names to be searched.
-@param string        $search         Text being searched.
-@param WP_Site_Query $query          The current WP_Site_Query instance. (ExprStmt (AssignExpr` → `} ) ) Filters the columns to search in a WP_Site_Query search. The default columns include 'domain' and 'path.
-
-@since 4.6.0
-
-@param string[] $search_columns Array of column names to be searched.
-@param string $search Text being searched.
-@param WP_Site_Query $query The current WP_Site_Query instance. (ExprStmt (AssignExpr``
-- Inspection problems: 26436 counted, 15502 of opt-in inspections not counted
+- Phase times (summed): parse 1.7 s, inference 196.8 s, inspections 474.6 s, formatter 66.9 s
+- Member receivers with a known class type: 35263 of 47279 (74.6%)
+- Formatter (PSR-12): 1952 reformatted, 132 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
+- Inspection problems: 28922 counted, 16080 of opt-in inspections not counted
 
 Inspection problems by inspection:
 
 | Inspection | Count |
 |---|---|
-| PhpLongArraySyntaxInspection | 21417 |
-| PhpUnnecessaryFullyQualifiedNameInspection | 748 |
+| PhpLongArraySyntaxInspection | 24079 |
+| PhpUnnecessaryFullyQualifiedNameInspection | 768 |
+| PhpRedundantDocCommentInspection | 436 |
 | PhpUndefinedFunctionInspection | 429 |
-| PhpIncompatibleComparisonInspection | 425 |
-| PhpRedundantDocCommentInspection | 381 |
-| PhpRedundantVariableDocTypeInspection | 294 |
-| PhpArgumentTypeMismatchInspection | 269 |
-| PhpUnusedParameterInspection | 220 |
+| PhpUndefinedClassInPhpDocInspection | 299 |
+| PhpRedundantVariableDocTypeInspection | 295 |
+| PhpArgumentTypeMismatchInspection | 272 |
+| PhpUnusedParameterInspection | 239 |
 | PhpUndefinedConstantInspection | 210 |
-| PhpUndefinedClassInPhpDocInspection | 200 |
-| PhpRedundantElseInspection | 199 |
-| PhpPossiblyUndefinedVariableInspection | 189 |
-| PhpUnnecessaryParenthesesInspection | 161 |
-| PhpUndefinedClassInspection | 144 |
-| PhpDocSignatureInspection | 111 |
-| PhpUnhandledExceptionInspection | 96 |
-| PhpUndefinedArrayOffsetInspection | 91 |
-| PhpIssetCanBeMergedInspection | 88 |
-| PhpUndefinedMethodInspection | 74 |
-| PhpUnreachableStatementInspection | 74 |
-| PhpFieldAssignmentTypeMismatchInspection | 73 |
-| PhpUndefinedNamespaceInspection | 68 |
-| PhpForeachNonIterableInspection | 67 |
-| PhpUnusedLocalVariableInspection | 65 |
-| PhpIncompatibleReturnTypeInspection | 63 |
-| PhpArrayPushWithOneElementInspection | 49 |
-| PhpDeprecationInspection | 35 |
-| PhpPossiblyUndefinedArrayOffsetInspection | 31 |
+| PhpRedundantElseInspection | 202 |
+| PhpPossiblyUndefinedVariableInspection | 196 |
+| PhpUnnecessaryParenthesesInspection | 165 |
+| PhpIncompatibleComparisonInspection | 159 |
+| PhpUndefinedClassInspection | 131 |
+| PhpDocSignatureInspection | 110 |
+| PhpUnhandledExceptionInspection | 91 |
+| PhpIssetCanBeMergedInspection | 84 |
+| PhpFieldAssignmentTypeMismatchInspection | 70 |
+| PhpUndefinedNamespaceInspection | 66 |
+| PhpUndefinedArrayOffsetInspection | 65 |
+| PhpUndefinedMethodInspection | 64 |
+| PhpUnreachableStatementInspection | 61 |
+| PhpIncompatibleReturnTypeInspection | 59 |
+| PhpUnusedLocalVariableInspection | 58 |
+| PhpArrayPushWithOneElementInspection | 48 |
+| PhpPossiblyUndefinedArrayOffsetInspection | 40 |
+| PhpDeprecationInspection | 39 |
+| PhpForeachNonIterableInspection | 29 |
 | PhpSwitchFallthroughInspection | 19 |
 | PhpImplicitlyNullableParameterInspection | 18 |
-| PhpCountInLoopConditionInspection | 15 |
 | PhpSecurityUnserializeInspection | 13 |
-| PhpUndefinedVariableInspection | 13 |
 | PhpUnexpectedArgumentValueInspection | 13 |
-| PhpIllegalStringOffsetInspection | 10 |
+| PhpCountInLoopConditionInspection | 12 |
+| PhpUndefinedVariableInspection | 12 |
 | PhpSecurityHardcodedSecretInspection | 10 |
-| PhpUndefinedFieldInspection | 9 |
+| PhpUndefinedFieldInspection | 7 |
+| PhpIllegalStringOffsetInspection | 6 |
 | PhpUnnecessarySemicolonInspection | 6 |
-| PhpClassNameCaseInspection | 5 |
 | PhpPureResultUnusedInspection | 5 |
+| PhpClosingTagAtEndOfFileInspection | 4 |
 
 ## drupal
 
-Root: `/tmp/rustpy-work/tmp/p9cms/drupal`
+Root: `/root/.local/share/rustphp-tools/corpora/drupal`
 
-- Phase times (summed): parse 0.6 s, inference 378.5 s, inspections 663.1 s, formatter 27.1 s
-- Member receivers with a known class type: 56959 of 69982 (81.4%)
-- Formatter (PSR-12): 2314 reformatted, 292 already formatted, 0 refused (syntax), 2 unsafe, 0 not idempotent
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/drupal/vendor/consolidation/robo/src/Common/TaskIO.php: structure differs near `} ) ) Provide debugging notification. These messages are only displayed if the log level is VERBOSITY_DEBUG. @param string$text @param null|array $context (MethodDecl (ModifierList` → `} ) ) Provide debugging notification. These messages are only displayed if the log level is VERBOSITY_DEBUG. @param string $text @param null|array $context (MethodDecl (ModifierList``
-  - unsafe: `/tmp/rustpy-work/tmp/p9cms/drupal/vendor/consolidation/robo/src/Task/Filesystem/CopyDir.php: structure differs near `} ) ) Avoid problems comparing paths on Windows that may have a combination of DIRECTORY_SEPARATOR and /. @param string$item @return string (MethodDecl (ModifierList` → `} ) ) Avoid problems comparing paths on Windows that may have a combination of DIRECTORY_SEPARATOR and /. @param string $item @return string (MethodDecl (ModifierList``
-- Inspection problems: 12863 counted, 4545 of opt-in inspections not counted
+- Phase times (summed): parse 0.5 s, inference 59.5 s, inspections 140.1 s, formatter 17.6 s
+- Member receivers with a known class type: 59202 of 69354 (85.4%)
+- Formatter (PSR-12): 2498 reformatted, 323 already formatted, 0 refused (syntax), 0 unsafe, 0 not idempotent
+- Inspection problems: 7429 counted, 5055 of opt-in inspections not counted
 
 Inspection problems by inspection:
 
 | Inspection | Count |
 |---|---|
-| PhpLongArraySyntaxInspection | 5951 |
-| PhpRedundantDocCommentInspection | 2530 |
-| PhpUndefinedNamespaceInspection | 1934 |
-| PhpUndefinedClassInspection | 552 |
-| PhpArgumentTypeMismatchInspection | 381 |
-| PhpDocSignatureInspection | 280 |
-| PhpUndefinedClassInPhpDocInspection | 213 |
-| PhpUndefinedFunctionInspection | 188 |
-| PhpUndefinedConstantInspection | 119 |
-| PhpPossiblyUndefinedVariableInspection | 95 |
-| PhpUnhandledExceptionInspection | 93 |
-| PhpRedundantElseInspection | 53 |
-| PhpDeprecationInspection | 50 |
-| PhpUnusedParameterInspection | 46 |
-| PhpIncompatibleReturnTypeInspection | 36 |
-| PhpIncompatibleComparisonInspection | 34 |
-| PhpUnusedLocalVariableInspection | 31 |
-| PhpSecurityUnserializeInspection | 27 |
-| PhpUndefinedMethodInspection | 26 |
-| PhpInternalEntityUsedInspection | 22 |
-| PhpUnusedAliasInspection | 20 |
-| PhpFieldAssignmentTypeMismatchInspection | 17 |
-| PhpPureResultUnusedInspection | 16 |
-| PhpUndefinedFieldInspection | 16 |
-| PhpSecurityHardcodedSecretInspection | 15 |
-| PhpUndefinedVariableInspection | 12 |
-| PhpUnexpectedArgumentValueInspection | 12 |
-| PhpRedundantVariableDocTypeInspection | 11 |
-| PhpIssetCanBeMergedInspection | 10 |
-| PhpUnreachableStatementInspection | 9 |
-| PhpUnnecessaryParenthesesInspection | 7 |
-| PhpNewResultUnusedInspection | 6 |
-| PhpUndefinedArrayOffsetInspection | 6 |
-| PhpCountInLoopConditionInspection | 5 |
-| PhpForeachNonIterableInspection | 5 |
-| PhpClassNameCaseInspection | 4 |
-| PhpSwitchFallthroughInspection | 4 |
-| PhpTernaryCoalescePrecedenceInspection | 4 |
-| PhpIllegalStringOffsetInspection | 3 |
-| PhpSecurityEvalInspection | 3 |
+| PhpRedundantDocCommentInspection | 3270 |
+| PhpDocSignatureInspection | 816 |
+| PhpUndefinedConstantInspection | 555 |
+| PhpUndefinedClassInspection | 542 |
+| PhpArgumentTypeMismatchInspection | 479 |
+| PhpLongArraySyntaxInspection | 324 |
+| PhpUndefinedNamespaceInspection | 198 |
+| PhpUndefinedClassInPhpDocInspection | 158 |
+| PhpPossiblyUndefinedVariableInspection | 140 |
+| PhpUndefinedFunctionInspection | 124 |
+| PhpUnusedParameterInspection | 90 |
+| PhpUndefinedFieldInspection | 75 |
+| PhpRedundantElseInspection | 63 |
+| PhpUnnecessaryFullyQualifiedNameInspection | 62 |
+| PhpUnusedAliasInspection | 55 |
+| PhpIncompatibleReturnTypeInspection | 50 |
+| PhpUnhandledExceptionInspection | 45 |
+| PhpStaticAsDynamicMethodCallInspection | 38 |
+| PhpInternalEntityUsedInspection | 33 |
+| PhpFieldAssignmentTypeMismatchInspection | 31 |
+| PhpIncompatibleComparisonInspection | 28 |
+| PhpPureResultUnusedInspection | 27 |
+| PhpUnnecessaryParenthesesInspection | 25 |
+| PhpDeprecationInspection | 22 |
+| PhpIssetCanBeMergedInspection | 20 |
+| PhpSecurityUnserializeInspection | 16 |
+| PhpRedundantVariableDocTypeInspection | 15 |
+| PhpCountInLoopConditionInspection | 13 |
+| PhpUndefinedMethodInspection | 13 |
+| PhpUnexpectedArgumentValueInspection | 11 |
+| PhpUnreachableStatementInspection | 11 |
+| PhpUnusedLocalVariableInspection | 11 |
+| PhpNewResultUnusedInspection | 10 |
+| PhpUnusedPrivateFieldInspection | 9 |
+| PhpIllegalStringOffsetInspection | 6 |
+| PhpPossiblyUndefinedArrayOffsetInspection | 5 |
+| PhpDynamicPropertyInspection | 4 |
+| PhpSecurityEvalInspection | 4 |
+| PhpSecurityHardcodedSecretInspection | 4 |
+| PhpEnumCaseValueInspection | 3 |
