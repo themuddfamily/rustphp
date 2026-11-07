@@ -7,9 +7,9 @@
 use super::*;
 use crate::editor::code_vision_view::PhpImplementorLens;
 use rustphp_index::php::{PhpIndex, PhpIndexFilter, PhpOrigin, PhpSymbolKind, TypeGraph};
+use rustphp_semantic::php::db::MemberKind;
 use rustphp_semantic::php::phpdoc_gen::{self, DocOptions};
 use rustphp_semantic::php::query::{resolve_at, Resolved};
-use rustphp_semantic::php::MemberKind;
 use rustphp_templates::file::{Origin, TemplateSet};
 
 /// Apply a changed Function Doc Comment template only to new function/method
