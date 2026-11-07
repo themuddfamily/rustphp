@@ -251,3 +251,40 @@ fn yaml_alias_host_ranges_callbacks_services_and_cycles() {
         "demo.page:\n  options:\n    _controller: 'Drupal\\demo\\Controller\\Page::hello'\n";
     assert!(yaml_context(&project, routes, wrong, wrong.find("hello").unwrap() + 2).is_none());
 }
+/// Real Drupal checkout (RUSTPHP_DRUPAL_ROOT): the core `hook_form_alter()`
+/// contract types an untyped custom-module implementation.
+#[test]
+#[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+fn real_drupal_form_alter_implementation_is_typed() {
+    let root = std::path::PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+    let project = Arc::new(drupal::load(&root, Some(&root)));
+    let source = Arc::new(MemorySource::new());
+    let api = root.join("core/lib/Drupal/Core/Form/form.api.php");
+    source.insert(api.clone(), &std::fs::read_to_string(&api).unwrap());
+    let module = root.join("modules/custom/acme/acme.module");
+    let text =
+        "<?php\nfunction acme_form_alter(&$form, $form_state, $form_id) {\n  $form_state;\n}\n";
+    source.insert(module.clone(), text);
+    let db = PhpDb::new(source);
+    db.add_extension(Arc::new(DrupalContext::new(project.clone())));
+    eprintln!(
+        "hooks named form_alter: {:?}; acme extension: {:?}",
+        project
+            .hooks
+            .iter()
+            .filter(|h| h.name == "form_alter")
+            .map(|h| h.path.clone())
+            .collect::<Vec<_>>(),
+        project
+            .extensions
+            .iter()
+            .filter(|e| e.name == "acme")
+            .map(|e| e.dir.clone())
+            .collect::<Vec<_>>()
+    );
+    let at = text.find("$form_state;").unwrap() + 2;
+    assert_eq!(
+        crate::php::query::type_at(&db, &module, rustphp_core::TextSize::new(at as u32)),
+        Some(PhpType::named(r"Drupal\Core\Form\FormStateInterface"))
+    );
+}
