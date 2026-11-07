@@ -738,7 +738,11 @@ impl IdeApp {
         let Some(state) = &mut self.php_tests.create else {
             return;
         };
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let mut open = true;
         let mut create = false;
         let mut cancel = false;

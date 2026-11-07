@@ -21,10 +21,14 @@ fn project(name: &str, tool: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/root/.local/share/rustphp-tools/testfx"));
     let dir = base.join(name);
-    dir.join("vendor/bin").join(tool).is_file().then_some(dir).or_else(|| {
-        eprintln!("no {name} fixture project ({tool} missing); skipping");
-        None
-    })
+    dir.join("vendor/bin")
+        .join(tool)
+        .is_file()
+        .then_some(dir)
+        .or_else(|| {
+            eprintln!("no {name} fixture project ({tool} missing); skipping");
+            None
+        })
 }
 
 type Outcomes = Vec<(String, Outcome)>;
@@ -110,23 +114,35 @@ const UNIT: &str = "tests/Unit/CalcTest.php::Tests\\Unit\\CalcTest";
 
 #[test]
 fn codeception_discovery_runs_rerun_and_coverage() {
-    let Some(root) = project("codeception", "codecept") else { return };
+    let Some(root) = project("codeception", "codecept") else {
+        return;
+    };
     // Discovery + gutter: the Cest's public methods and the Unit class's tests.
     let cest = root.join("tests/Unit/CalcCest.php");
     let source = std::fs::read_to_string(&cest).unwrap();
-    assert_eq!(framework_for_file(&root, &cest, &source), Framework::Codeception);
+    assert_eq!(
+        framework_for_file(&root, &cest, &source),
+        Framework::Codeception
+    );
     assert_eq!(
         discovered(&root, "tests/Unit/CalcCest.php"),
         [
             (CEST.to_string(), TestKind::Class, 10),
             (format!("{CEST}::addsNumbers"), TestKind::Function, 12),
-            (format!("{CEST}::divisionByZeroErrors"), TestKind::Function, 17),
+            (
+                format!("{CEST}::divisionByZeroErrors"),
+                TestKind::Function,
+                17
+            ),
             (format!("{CEST}::failsOnPurpose"), TestKind::Function, 22),
         ]
     );
     let unit = root.join("tests/Unit/CalcTest.php");
     let source = std::fs::read_to_string(&unit).unwrap();
-    assert_eq!(framework_for_file(&root, &unit, &source), Framework::Codeception);
+    assert_eq!(
+        framework_for_file(&root, &unit, &source),
+        Framework::Codeception
+    );
     assert_eq!(
         discovered(&root, "tests/Unit/CalcTest.php")
             .iter()
@@ -140,8 +156,7 @@ fn codeception_discovery_runs_rerun_and_coverage() {
         ]
     );
     // The whole suite directory into the tree.
-    let (results, summary, events, _) =
-        run(Framework::Codeception, &root, &["tests/Unit"], None);
+    let (results, summary, events, _) = run(Framework::Codeception, &root, &["tests/Unit"], None);
     assert_eq!(
         results,
         [
@@ -155,7 +170,12 @@ fn codeception_discovery_runs_rerun_and_coverage() {
         "{events:?}"
     );
     assert_eq!(
-        (summary.passed, summary.failed, summary.errors, summary.skipped),
+        (
+            summary.passed,
+            summary.failed,
+            summary.errors,
+            summary.skipped
+        ),
         (2, 2, 1, 1)
     );
     // Failure locations: the report's trace names the test file and line.
@@ -170,7 +190,10 @@ fn codeception_discovery_runs_rerun_and_coverage() {
     let failed = format!("{CEST}::failsOnPurpose");
     let (rerun, _, _, command) = run(Framework::Codeception, &root, &[&failed], None);
     assert_eq!(rerun, [(failed.clone(), Outcome::Failed)]);
-    assert!(command.contains("tests/Unit/CalcCest.php:failsOnPurpose"), "{command}");
+    assert!(
+        command.contains("tests/Unit/CalcCest.php:failsOnPurpose"),
+        "{command}"
+    );
     let other = format!("{UNIT}::testAddFails");
     let (two, _, _, command) = run(Framework::Codeception, &root, &[&failed, &other], None);
     assert_eq!(
@@ -178,7 +201,10 @@ fn codeception_discovery_runs_rerun_and_coverage() {
         [(failed, Outcome::Failed), (other, Outcome::Failed)],
         "{command}"
     );
-    assert!(command.contains("--filter=/(failsOnPurpose|testAddFails)$/"), "{command}");
+    assert!(
+        command.contains("--filter=/(failsOnPurpose|testAddFails)$/"),
+        "{command}"
+    );
     // Coverage through Xdebug into Clover.
     let dir = tempfile::tempdir().unwrap();
     let clover = dir.path().join("clover.xml");
@@ -208,14 +234,19 @@ fn codeception_discovery_runs_rerun_and_coverage() {
     let generated = new.source();
     assert!(generated.contains("class CalcCest"), "{generated}");
     assert!(generated.contains("UnitTester $I"), "{generated}");
-    assert!(generated.contains("public function addWorks(UnitTester $I)"), "{generated}");
+    assert!(
+        generated.contains("public function addWorks(UnitTester $I)"),
+        "{generated}"
+    );
 }
 
 const FEATURE: &str = "features/calc.feature::Calculator";
 
 #[test]
 fn behat_scenarios_outline_rows_reruns_and_profiles() {
-    let Some(root) = project("behat", "behat") else { return };
+    let Some(root) = project("behat", "behat") else {
+        return;
+    };
     let feature = root.join("features/calc.feature");
     assert_eq!(framework_for_file(&root, &feature, ""), Framework::Behat);
     // `behat.yml` profiles are discovered statically for the run configuration.
@@ -256,7 +287,10 @@ fn behat_scenarios_outline_rows_reruns_and_profiles() {
     let b = format!("{FEATURE}::Many sums #2");
     let (two, _, _, command) = run(Framework::Behat, &root, &[&a, &b], None);
     // `--name` selects scenarios by name, so the whole outline reruns.
-    assert!(command.contains("--name=/^(A wrong sum|Many sums)$/"), "{command}");
+    assert!(
+        command.contains("--name=/^(A wrong sum|Many sums)$/"),
+        "{command}"
+    );
     assert_eq!(
         two,
         [
@@ -299,18 +333,35 @@ const SPEC: &str = "spec/App/CalcSpec.php::spec\\App\\CalcSpec";
 
 #[test]
 fn phpspec_discovery_examples_rerun_and_template() {
-    let Some(root) = project("phpspec", "phpspec") else { return };
+    let Some(root) = project("phpspec", "phpspec") else {
+        return;
+    };
     let spec = root.join("spec/App/CalcSpec.php");
     let source = std::fs::read_to_string(&spec).unwrap();
-    assert_eq!(framework_for_file(&root, &spec, &source), Framework::PhpSpec);
+    assert_eq!(
+        framework_for_file(&root, &spec, &source),
+        Framework::PhpSpec
+    );
     assert_eq!(
         discovered(&root, "spec/App/CalcSpec.php"),
         [
             (SPEC.to_string(), TestKind::Class, 10),
-            (format!("{SPEC}::it_is_initializable"), TestKind::Function, 12),
+            (
+                format!("{SPEC}::it_is_initializable"),
+                TestKind::Function,
+                12
+            ),
             (format!("{SPEC}::it_adds_numbers"), TestKind::Function, 17),
-            (format!("{SPEC}::it_fails_on_a_wrong_sum"), TestKind::Function, 22),
-            (format!("{SPEC}::it_errors_on_division_by_zero"), TestKind::Function, 27),
+            (
+                format!("{SPEC}::it_fails_on_a_wrong_sum"),
+                TestKind::Function,
+                22
+            ),
+            (
+                format!("{SPEC}::it_errors_on_division_by_zero"),
+                TestKind::Function,
+                27
+            ),
             (format!("{SPEC}::it_is_pending"), TestKind::Function, 32),
         ]
     );
@@ -321,13 +372,19 @@ fn phpspec_discovery_examples_rerun_and_template() {
             (format!("{SPEC}::it_is_initializable"), Outcome::Passed),
             (format!("{SPEC}::it_adds_numbers"), Outcome::Passed),
             (format!("{SPEC}::it_fails_on_a_wrong_sum"), Outcome::Failed),
-            (format!("{SPEC}::it_errors_on_division_by_zero"), Outcome::Skipped),
+            (
+                format!("{SPEC}::it_errors_on_division_by_zero"),
+                Outcome::Skipped
+            ),
             (format!("{SPEC}::it_is_pending"), Outcome::Skipped),
         ],
         "{events:?}"
     );
     assert_eq!((summary.passed, summary.failed, summary.skipped), (2, 1, 2));
-    assert_eq!(collected_line(&events, "::it_fails_on_a_wrong_sum"), Some(22));
+    assert_eq!(
+        collected_line(&events, "::it_fails_on_a_wrong_sum"),
+        Some(22)
+    );
     let trace = traceback(&events, "::it_fails_on_a_wrong_sum");
     assert_eq!(trace, format!("{}:24", spec.display()), "{events:?}");
     let failed = format!("{SPEC}::it_fails_on_a_wrong_sum");
@@ -349,13 +406,21 @@ fn phpspec_discovery_examples_rerun_and_template() {
     assert_eq!(new.file(), spec);
     let generated = new.source();
     assert!(generated.contains("namespace spec\\App;"), "{generated}");
-    assert!(generated.contains("class CalcSpec extends ObjectBehavior"), "{generated}");
-    assert!(generated.contains("function it_is_initializable()"), "{generated}");
+    assert!(
+        generated.contains("class CalcSpec extends ObjectBehavior"),
+        "{generated}"
+    );
+    assert!(
+        generated.contains("function it_is_initializable()"),
+        "{generated}"
+    );
 }
 
 #[test]
 fn infection_reports_escaped_mutants_and_msi() {
-    let Some(root) = project("infection", "infection") else { return };
+    let Some(root) = project("infection", "infection") else {
+        return;
+    };
     let (results, summary, events, command) = run(Framework::Infection, &root, &[], None);
     assert_eq!(
         results,

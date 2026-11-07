@@ -60,11 +60,7 @@ impl IdeApp {
         else {
             return true;
         };
-        let target = self
-            .php_step_definitions()
-            .first()
-            .map(|d| d.path.clone())
-            .unwrap_or_else(|| root.join("features/bootstrap/FeatureContext.php"));
+        let target = self.behat_step_definition_target(&root);
         let stub = rustphp_gherkin::php_steps::php_step_definition_stub(step.kind, &step.text);
         let existing = std::fs::read_to_string(&target).unwrap_or_default();
         let text = match existing.rfind('}') {
@@ -102,6 +98,55 @@ impl IdeApp {
             Err(error) => self.set_status(format!("Cannot write {}: {error}", target.display())),
         }
         true
+    }
+
+    /// The Context class a new step definition goes into: the first context
+    /// of the preferred `behat.yml` profile's first suite when its file is
+    /// known, else `FeatureContext.php` among the existing definitions, else
+    /// the first definition's class, else `features/bootstrap/FeatureContext.php`.
+    pub(super) fn behat_step_definition_target(&self, root: &Path) -> PathBuf {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for definition in self.php_step_definitions() {
+            if !files.contains(&definition.path) {
+                files.push(definition.path.clone());
+            }
+        }
+        let class_file = |class: &str| -> Option<PathBuf> {
+            let short = class.rsplit('\\').next().unwrap_or(class);
+            let name = format!("{short}.php");
+            files
+                .iter()
+                .find(|file| file.file_name().is_some_and(|f| f == name.as_str()))
+                .cloned()
+                .or_else(|| {
+                    Some(root.join("features/bootstrap").join(&name)).filter(|p| p.is_file())
+                })
+        };
+        let discovery = rustphp_test::php::behat::discover(root, "", &Default::default());
+        if let Some(profile) = discovery.profiles.get(&discovery.preferred_profile) {
+            let suites = &profile.configuration["suites"];
+            let first_suite = suites.as_object().and_then(|suites| suites.values().next());
+            let contexts = first_suite
+                .and_then(|suite| suite["contexts"].as_array())
+                .into_iter()
+                .flatten();
+            for context in contexts {
+                let class = match context {
+                    serde_json::Value::String(class) => Some(class.clone()),
+                    serde_json::Value::Object(map) => map.keys().next().cloned(),
+                    _ => None,
+                };
+                if let Some(file) = class.as_deref().and_then(class_file) {
+                    return file;
+                }
+            }
+        }
+        files
+            .iter()
+            .find(|file| file.file_name().is_some_and(|f| f == "FeatureContext.php"))
+            .or_else(|| files.first())
+            .cloned()
+            .unwrap_or_else(|| root.join("features/bootstrap/FeatureContext.php"))
     }
 
     /// The ▶ of a `.feature` line in a Behat project: the feature, a scenario
@@ -153,11 +198,67 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    /// The real Behat project of `crates/rustphp-test/tests/php_frameworks.rs`
+    /// (`RUSTPHP_PHP_TESTFX/behat`, Composer-installed); the test skips without it.
     fn fixture() -> Option<PathBuf> {
-        let dir = std::env::var_os("RUSTPHP_PHP_FRAMEWORKS_PROJECT")
+        let dir = std::env::var_os("RUSTPHP_PHP_TESTFX")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p7fx"));
+            .unwrap_or_else(|| PathBuf::from("/root/.local/share/rustphp-tools/testfx"))
+            .join("behat");
         dir.join("vendor/bin/behat").is_file().then_some(dir)
+    }
+
+    #[test]
+    fn behat_create_step_definition_targets_the_suite_context() {
+        let Some(root) = fixture() else { return };
+        // A copy: the stub is written into the Context class.
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("behat");
+        for rel in [
+            "behat.yml",
+            "composer.json",
+            "features/calc.feature",
+            "features/ci.feature",
+            "features/bootstrap/FeatureContext.php",
+            "features/bootstrap/CiContext.php",
+        ] {
+            std::fs::create_dir_all(copy.join(rel).parent().unwrap()).unwrap();
+            std::fs::copy(root.join(rel), copy.join(rel)).unwrap();
+        }
+        std::fs::create_dir_all(copy.join("vendor/bin")).unwrap();
+        std::fs::write(copy.join("vendor/bin/behat"), "").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&copy);
+        assert!(app.behat_project());
+        // `default` profile → suite `default` → contexts [FeatureContext]: not
+        // CiContext.php although it sorts first.
+        assert_eq!(
+            app.behat_step_definition_target(&copy),
+            copy.join("features/bootstrap/FeatureContext.php")
+        );
+        assert!(app.create_behat_step_definition("And I press the magic button"));
+        let context =
+            std::fs::read_to_string(copy.join("features/bootstrap/FeatureContext.php")).unwrap();
+        assert!(
+            context.contains("#[Given('I press the magic button')]"),
+            "{context}"
+        );
+        assert!(
+            context.contains("public function iPressTheMagicButton()"),
+            "{context}"
+        );
+        let ci = std::fs::read_to_string(copy.join("features/bootstrap/CiContext.php")).unwrap();
+        assert!(!ci.contains("magic"), "{ci}");
+        // Without a configured suite context, FeatureContext.php is preferred.
+        std::fs::write(
+            copy.join("behat.yml"),
+            "default:\n  suites:\n    default:\n      paths: [features]\n",
+        )
+        .unwrap();
+        app.step_defs_cache = None;
+        assert_eq!(
+            app.behat_step_definition_target(&copy),
+            copy.join("features/bootstrap/FeatureContext.php")
+        );
     }
 
     #[test]
@@ -167,6 +268,10 @@ mod tests {
         assert!(app.behat_project());
         let defs = app.php_step_definitions();
         assert!(defs.iter().any(|d| d.function == "iAdd"), "{defs:?}");
+        assert!(
+            defs.iter().any(|d| d.function == "theResultShouldBe"),
+            "{defs:?}"
+        );
         let feature = root.join("features/calc.feature");
         app.open_file(&feature);
         let index = app.active.unwrap();
@@ -178,8 +283,11 @@ mod tests {
             .iter()
             .map(|d| d.message.clone())
             .collect();
-        assert_eq!(undefined, ["Undefined step reference: I multiply by 3"]);
-        // ▶ on "Scenario: A wrong expectation" (line 11) runs that scenario in Behat.
+        assert_eq!(
+            undefined,
+            ["Undefined step reference: I press the magic button"]
+        );
+        // ▶ on "Scenario: A wrong sum" (line 11) runs that scenario in Behat.
         app.gutter_run(index, 10, crate::run_context::RunMode::Run);
         assert_eq!(app.bottom, Some(BottomTool::Tests));
         let start = std::time::Instant::now();
