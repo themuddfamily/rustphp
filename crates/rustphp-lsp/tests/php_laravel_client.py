@@ -192,8 +192,15 @@ def main():
         results.append('diagnostics')
 
         # Completion after `$user->` (Eloquent model members, inherited from vendor).
-        completion = client.request('textDocument/completion', {'textDocument': doc, 'position': position(text, '$user->update', 7)})
-        names = labels(completion)
+        # While the server reports isIncomplete (project index still building)
+        # the client asks again, as editors do on the next keystroke.
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            completion = client.request('textDocument/completion', {'textDocument': doc, 'position': position(text, '$user->update', 7)})
+            names = labels(completion)
+            if not (isinstance(completion, dict) and completion.get('isIncomplete')) or time.monotonic() > deadline:
+                break
+            time.sleep(1)
         assert {'update', 'save', 'delete'} <= names, sorted(names)[:80]
         # Static completion on the facade-like model call.
         completion = client.request('textDocument/completion', {'textDocument': doc, 'position': position(text, 'User::query', 6)})
