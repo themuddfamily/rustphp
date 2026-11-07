@@ -126,13 +126,23 @@ fn compile(bytes: &[u8]) -> Result<Arc<LoadedSchema>, String> {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let response = rustphp_net::agent_builder(url)
+    let response = match rustphp_net::agent_builder(url)
         .redirects(0)
         .timeout(FETCH_TIMEOUT)
         .build()
         .get(url)
         .call()
-        .map_err(|_| "Remote JSON schema fetch failed; using cached or bundled Composer schema")?;
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(..)) => {
+            return Err("Remote JSON schema did not return HTTP 200".into());
+        }
+        Err(_) => {
+            return Err(
+                "Remote JSON schema fetch failed; using cached or bundled Composer schema".into(),
+            );
+        }
+    };
     if response.status() != 200 {
         return Err("Remote JSON schema did not return HTTP 200".into());
     }
