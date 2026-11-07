@@ -373,7 +373,8 @@ impl OutputSplitter {
             }
         }
         let tail = self.pending.strip_prefix('\n').unwrap_or(&self.pending);
-        let hold = PROTOCOL_PREFIX.starts_with(tail) || tail.starts_with(PROTOCOL_PREFIX);
+        let hold = !self.pending.is_empty()
+            && (PROTOCOL_PREFIX.starts_with(tail) || tail.starts_with(PROTOCOL_PREFIX));
         if !hold && !self.pending.is_empty() {
             text.push_str(&self.pending);
             self.pending.clear();
