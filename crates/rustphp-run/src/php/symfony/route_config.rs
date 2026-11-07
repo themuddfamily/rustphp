@@ -233,7 +233,7 @@ fn capture_graph(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, 
     }
     // Registered bundles (`config/bundles.php`) located through the Composer
     // PSR-4 map, as `Kernel::locateResource` does; explicit roots win.
-    for (alias, path) in super::scan::bundle_roots(root) {
+    for (alias, path) in super::scan::bundle_roots(&root) {
         if let Ok(path) = std::fs::canonicalize(path) {
             graph.aliases.entry(alias).or_insert(path);
         }
