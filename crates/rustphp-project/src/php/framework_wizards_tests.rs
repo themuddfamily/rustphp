@@ -252,7 +252,8 @@ fn steps_run_in_order_and_stop_on_failure() {
 /// Real wizard runs (network, Composer, PHP): `RUSTPHP_WIZARD_TESTS=1`.
 /// Projects are created under `RUSTPHP_WIZARD_DIR` (default
 /// `~/.local/share/rustphp-tools/wizard-tmp`) and deleted afterwards.
-/// `RUSTPHP_WIZARD_ONLY=laravel|symfony|drupal` limits the run.
+/// `RUSTPHP_WIZARD_ONLY=laravel|symfony|drupal` limits the run;
+/// `RUSTPHP_WIZARD_KEEP=1` keeps the created projects for inspection.
 mod real {
     use super::*;
 
@@ -280,6 +281,9 @@ mod real {
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
+            if std::env::var_os("RUSTPHP_WIZARD_KEEP").is_some() {
+                return;
+            }
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
