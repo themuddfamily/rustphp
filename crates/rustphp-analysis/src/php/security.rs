@@ -417,7 +417,10 @@ impl Cx<'_> {
         let Some(text) = literal_text(value) else {
             return;
         };
+        // Eloquent `casts()`: `'password' => 'hashed'` names a cast, not a value.
+        const CASTS: &[&str] = &["hashed", "encrypted", "string", "datetime", "boolean"];
         if is_placeholder_secret(&text)
+            || CASTS.contains(&text.as_str())
             || text.len() < 4
             || text.contains(char::is_whitespace)
             || looks_like_identifier(&text)
