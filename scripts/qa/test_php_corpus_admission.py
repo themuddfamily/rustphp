@@ -147,6 +147,19 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(summary["batches"], [])
         self.assertEqual(rows[0]["oracle_execution"]["status"], "timeout")
 
+    def test_one_unencodable_ast_is_isolated_instead_of_failing_its_group(self):
+        class Unencodable(FakeTools):
+            def oracle(self, paths, directory):
+                if any(path.read_bytes() == b"<?php deep();" for path in paths):
+                    return {}, {"status": "oracle_output_error", "exit_code": 0, "error": "Expecting value"}
+                return super().oracle(paths, directory)
+        summary, rows = self.run_admission([self.existing("a.php", b"<?php echo 1;"),
+                                            self.existing("b.php", b"<?php deep();"),
+                                            self.existing("c.php", b"<?php echo 3;")], Unencodable())
+        self.assertEqual([r["outcome"] for r in rows], ["admitted", "oracle_unencodable", "admitted"])
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["batches"][0]["files"], 2)
+
     def test_lint_timeout_keeps_oracle_proof_but_marks_crosscheck_incomplete(self):
         summary, rows = self.run_admission([self.existing("a.php", b"<?php echo 1;")], FakeTools(lint="timeout"))
         self.assertFalse(summary["complete"])

@@ -310,6 +310,23 @@ def admit(manifests, output, tools, packagist_root=None):
         except (OSError, ValueError) as error:
             results, execution = {}, {"status": "oracle_error", "error": str(error)}
         (directory / "execution.json").write_text(json.dumps(execution, indent=2) + "\n")
+        # One AST the dumper cannot JSON-encode (nesting deeper than json_encode's
+        # 512 levels) empties the group's output: isolate the group's files so
+        # only that file is withheld, and record it explicitly.
+        unencodable = set()
+        if not results and len(pending) > 1 and execution.get("status") == "oracle_output_error" \
+                and execution.get("exit_code") == 0:
+            for index, (_, path) in enumerate(pending):
+                single = directory / f"single-{index:03d}"
+                single.mkdir()
+                try:
+                    found, alone = tools.oracle([path], single)
+                except (OSError, ValueError) as error:
+                    found, alone = {}, {"status": "oracle_error", "error": str(error)}
+                (single / "execution.json").write_text(json.dumps(alone, indent=2) + "\n")
+                results.update(found)
+                if not found and alone.get("status") == "oracle_output_error" and alone.get("exit_code") == 0:
+                    unencodable.add(str(path))
         for row, snapshot in pending:
             try:
                 oracle = results.get(str(snapshot))
@@ -321,7 +338,10 @@ def admit(manifests, output, tools, packagist_root=None):
                 lint_counts[lint_status] += 1
                 failures |= lint_status not in {"accepted", "rejected_by_configured_php"}
                 # Lint is cross-check evidence, NOT a veto or a syntax/version proof.
-                if not oracle:
+                if not oracle and str(snapshot) in unencodable:
+                    # Not admitted and not a parser verdict: nikic produced no encodable AST.
+                    row["outcome"] = "oracle_unencodable"
+                elif not oracle:
                     row["outcome"] = "oracle_error"
                     row["oracle_execution"] = execution
                 elif digest(read_bounded(snapshot, MAX_FILE)) != row["sha256"]:
