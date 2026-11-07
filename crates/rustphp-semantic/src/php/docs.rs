@@ -289,9 +289,31 @@ fn html_to_markdown(line: &str) -> String {
             break;
         };
         let tag = &rest[i + 1..i + end];
-        rest = &rest[i + end + 1..];
         let lower = tag.trim().trim_end_matches('/').trim().to_ascii_lowercase();
         let name = lower.split_whitespace().next().unwrap_or("");
+        // Only known HTML elements are markup; `array<int, string>` is a type.
+        const KNOWN: &[&str] = &[
+            "p",
+            "div",
+            "ul",
+            "ol",
+            "li",
+            "blockquote",
+            "pre",
+            "br",
+            "b",
+            "strong",
+            "i",
+            "em",
+            "code",
+            "a",
+        ];
+        if !KNOWN.contains(&name.trim_start_matches('/')) {
+            out.push('<');
+            rest = &rest[i + 1..];
+            continue;
+        }
+        rest = &rest[i + end + 1..];
         match name {
             "p" | "/p" | "div" | "/div" | "ul" | "/ul" | "ol" | "/ol" | "blockquote"
             | "/blockquote" | "pre" | "/pre" => {}
@@ -300,7 +322,7 @@ fn html_to_markdown(line: &str) -> String {
             "/li" => {}
             "b" | "/b" | "strong" | "/strong" => out.push_str("**"),
             "i" | "/i" | "em" | "/em" => out.push('*'),
-            "code" | "/code" | "tt" | "/tt" | "var" | "/var" | "kbd" | "/kbd" => out.push('`'),
+            "code" | "/code" => out.push('`'),
             "a" => {
                 let href = lower
                     .split_once("href=")
@@ -874,7 +896,7 @@ mod tests {
     #[test]
     fn stub_html_descriptions_render_as_markdown() {
         let md = super::render_doc(
-            "/**\n * Applies the <b>callback</b> to the elements.\n * <p>\n * Returns <code>a &lt; b</code> when 1 < 2.<br>\n * Also 1 <2 and <3.\n * See <a href=\"https://php.net/x\">the manual</a>.\n * </p>\n * @param callable|null $callback <p>Callback to run.</p>\n */",
+            "/**\n * Applies the <b>callback</b> to the elements.\n * <p>\n * Returns <code>a &lt; b</code> when 1 < 2.<br>\n * Also 1 <2 and <3.\n * Returns array<int, User> items.\n * See <a href=\"https://php.net/x\">the manual</a>.\n * </p>\n * @param callable|null $callback <p>Callback to run.</p>\n * @param array<int, string> $map\n */",
         );
         assert!(
             md.contains("Applies the **callback** to the elements."),
@@ -882,6 +904,8 @@ mod tests {
         );
         assert!(md.contains("Returns `a < b` when 1 < 2.  \n"), "{md}");
         assert!(md.contains("1 <2 and <3"), "{md}");
+        assert!(md.contains("``array<int, string> $map``"), "{md}");
+        assert!(md.contains("Returns array<int, User> items"), "{md}");
         assert!(md.contains("[the manual](https://php.net/x)"), "{md}");
         assert!(md.contains("$callback` Callback to run."), "{md}");
         assert!(!md.contains("<p>") && !md.contains("</p>"), "{md}");
