@@ -150,3 +150,17 @@ taskset -c 0,1 nice -n 10 python3 -m unittest discover -s scripts/qa -p test_php
 ```
 
 These fixtures do not invoke PHP, Composer, nikic, Cargo or network tools.
+
+## Admitted corpora (2026-11-07)
+
+Under `~/.local/share/rustphp-tools/corpora/admitted/` (not committed):
+
+- `php-src-8.5.12-r2`: 22,280 PHPT rows; 21,812 admitted in 6 batches, 177
+  nikic-rejected, 108 non-UTF-8, 168 `FILE_EXTERNAL` and 14 section-less
+  omissions, 1 AST the dumper cannot JSON-encode; PHP 8.4 lint rejects 1,033
+  admitted (newer-syntax) sources as an independent cross-check.
+- `packagist-top60`: 3,424 PHP files and 60 licenses of the pinned sample, all
+  admitted in one batch.
+
+All seven batch roots passed `declared_valid_corpora_are_lossless_and_error_free`
+(byte-identical CST, no parse errors).
