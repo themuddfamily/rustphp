@@ -115,6 +115,10 @@ impl<K: Hash + Eq + Clone, V> LruMap<K, V> {
         self.map.len()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn weight(&self) -> usize {
         self.weight
