@@ -2372,6 +2372,7 @@
   "Additional .ini files directory:": "附加 .ini 文件目录：",
   "Additional .ini files:": "附加 .ini 文件：",
   "Debugger:": "调试器：",
+  "Xdebug settings:": "Xdebug 设置：",
   "Coverage:": "覆盖率：",
   "Extensions:": "扩展：",
   "Xdebug is not installed for this interpreter: install it (Debian/Ubuntu `apt install php-xdebug`, macOS `pecl install xdebug`, Docker `pecl install xdebug && docker-php-ext-enable xdebug`) and debug again.": "此解释器未安装 Xdebug：请安装（Debian/Ubuntu：`apt install php-xdebug`，macOS：`pecl install xdebug`，Docker：`pecl install xdebug && docker-php-ext-enable xdebug`），然后再次调试。",

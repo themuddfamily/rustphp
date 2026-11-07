@@ -2400,6 +2400,7 @@
   "Additional .ini files directory:": "Directorio de archivos .ini adicionales:",
   "Additional .ini files:": "Archivos .ini adicionales:",
   "Debugger:": "Depurador:",
+  "Xdebug settings:": "Configuración de Xdebug:",
   "Coverage:": "Cobertura:",
   "Extensions:": "Extensiones:",
   "Xdebug is not installed for this interpreter: install it (Debian/Ubuntu `apt install php-xdebug`, macOS `pecl install xdebug`, Docker `pecl install xdebug && docker-php-ext-enable xdebug`) and debug again.": "Xdebug no está instalado para este intérprete: instálelo (Debian/Ubuntu `apt install php-xdebug`, macOS `pecl install xdebug`, Docker `pecl install xdebug && docker-php-ext-enable xdebug`) y vuelva a depurar.",

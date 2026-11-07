@@ -2372,6 +2372,7 @@
   "Additional .ini files directory:": "추가 .ini 파일 디렉터리:",
   "Additional .ini files:": "추가 .ini 파일:",
   "Debugger:": "디버거:",
+  "Xdebug settings:": "Xdebug 설정:",
   "Coverage:": "커버리지:",
   "Extensions:": "확장:",
   "Xdebug is not installed for this interpreter: install it (Debian/Ubuntu `apt install php-xdebug`, macOS `pecl install xdebug`, Docker `pecl install xdebug && docker-php-ext-enable xdebug`) and debug again.": "이 인터프리터에 Xdebug가 설치되어 있지 않습니다. 설치한 후 다시 디버깅하세요(Debian/Ubuntu: `apt install php-xdebug`, macOS: `pecl install xdebug`, Docker: `pecl install xdebug && docker-php-ext-enable xdebug`).",
