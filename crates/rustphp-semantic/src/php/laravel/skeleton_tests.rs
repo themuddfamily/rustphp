@@ -613,3 +613,55 @@ fn livewire_component_properties_and_actions_complete_in_blade() {
     assert!(symbol.callable);
     assert!(symbol.location.path.ends_with("app/Livewire/Counter.php"));
 }
+
+/// Go to Related Symbol on the skeleton's `User` model, which the generated
+/// `_ide_helper_models.php` duplicates, still reaches the users migration.
+#[test]
+fn related_symbol_links_the_helper_duplicated_user_model_to_its_migration() {
+    let Some(root) = root() else { return };
+    let (db, _) = database(root);
+    let mut php_files = Vec::new();
+    for dir in ["app", "database"] {
+        collect_php(&root.join(dir), &mut php_files);
+    }
+    php_files.push(root.join("_ide_helper_models.php"));
+    php_files.sort();
+    let project = crate::php::related::Project {
+        root,
+        db: &db,
+        php_files: &php_files,
+        templates: &[],
+        doctrine_xml: &[],
+        twig_loader: None,
+        laravel: true,
+        symfony: false,
+        blade_directives: &[],
+        cancellation: None,
+    };
+    let graph = crate::php::related::collect(&project);
+    let user = root.join("app/Models/User.php");
+    let src = std::fs::read_to_string(&user).unwrap();
+    let offset = src.find("class User").unwrap() + "class ".len();
+    let hits = graph.related(&project, &user, TextSize::new(offset as u32));
+    assert!(
+        hits.iter().any(|h| h.kind == crate::php::related::Kind::Migration
+            && h.location
+                .path
+                .ends_with("database/migrations/0001_01_01_000000_create_users_table.php")),
+        "{hits:?}"
+    );
+}
+
+fn collect_php(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_php(&path, out);
+        } else if path.extension().is_some_and(|e| e == "php") {
+            out.push(path);
+        }
+    }
+}
