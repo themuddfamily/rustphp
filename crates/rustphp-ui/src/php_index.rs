@@ -1089,12 +1089,17 @@ mod tests {
                     || !shared.index.functions(fqn, &shared.plan.filter).is_empty(),
                 "{fqn}"
             );
+            // Runtime stubs are materialized inside the (fresh) cache.
+            let expected = sample
+                .strip_prefix(cache.path())
+                .map(|relative| fresh.path().join(relative))
+                .unwrap_or_else(|_| sample.to_path_buf());
             let file = shared
                 .index
                 .files()
                 .iter()
-                .find(|file| file.path == *sample)
-                .unwrap();
+                .find(|file| file.path == expected)
+                .unwrap_or_else(|| panic!("{} not indexed", expected.display()));
             let mut names: Vec<String> = file
                 .symbols
                 .iter()
