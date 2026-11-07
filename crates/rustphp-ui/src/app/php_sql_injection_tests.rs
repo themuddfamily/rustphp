@@ -106,10 +106,10 @@ fn laravel_sqlite_source_completes_columns_resolves_and_runs_injected_sql() {
     for placeholder in ["?", ":name"] {
         let at = CONTROLLER.find(&format!("= {placeholder}")).unwrap() + 2;
         assert!(
-            spans
-                .iter()
-                .any(|s| usize::from(s.range.start()) == at && s.tag == HighlightTag::Parameter),
-            "{placeholder} is a highlighted parameter: {spans:?}"
+            spans.iter().any(|s| usize::from(s.range.start()) == at
+                && usize::from(s.range.len()) == placeholder.len()
+                && s.tag == HighlightTag::Variable),
+            "{placeholder} is a highlighted SQL parameter: {spans:?}"
         );
     }
     let diagnostics = app.php_sql_diagnostics(i);
