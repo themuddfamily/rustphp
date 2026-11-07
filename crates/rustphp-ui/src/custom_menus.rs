@@ -686,6 +686,7 @@ pub fn defaults(location: &str) -> Vec<Entry> {
             Action::Rename,
             Action::RunContext,
             Action::DebugContext,
+            Action::ExecuteInPhpConsole,
         ],
         "project.popup" | "navigation.popup" => vec![
             Action::CopyPath,

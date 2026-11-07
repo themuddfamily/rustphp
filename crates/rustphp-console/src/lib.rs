@@ -50,6 +50,7 @@ pub const UNAVAILABLE: &str = "The Python Console is not available in this build
 /// Shared bounded scientific adapter embedded directly into remote notebook kernels.
 pub const SCIENTIFIC_TABLE_SOURCE: &str = rustphp_debug::scientific::TABLE_SOURCE;
 pub mod debugger;
+pub mod php;
 /// Prefix of protocol lines on the helper's stdout.
 pub const PROTOCOL_PREFIX: &str = "##rustphp-console## ";
 

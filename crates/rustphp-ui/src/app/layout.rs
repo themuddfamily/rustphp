@@ -164,6 +164,7 @@ pub(super) const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Problems,
     BottomTool::Todo,
     BottomTool::PythonConsole,
+    BottomTool::PhpConsole,
     BottomTool::Git,
     BottomTool::Branches,
     BottomTool::OtherVcs,

@@ -20,7 +20,12 @@ pub struct History {
 impl History {
     /// Loads `<dir>/console_history.txt` (missing file = empty history).
     pub fn load(dir: &Path) -> History {
-        let path = dir.join(FILE_NAME);
+        History::load_named(dir, FILE_NAME)
+    }
+
+    /// Loads `<dir>/<file_name>` (one history file per console kind).
+    pub fn load_named(dir: &Path, file_name: &str) -> History {
+        let path = dir.join(file_name);
         let entries = std::fs::read_to_string(&path)
             .map(|t| {
                 t.lines()

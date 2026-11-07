@@ -22,6 +22,9 @@ serde_json.workspace = true
 crossbeam-channel.workspace = true
 rustphp-debug.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 which.workspace = true
 tempfile.workspace = true

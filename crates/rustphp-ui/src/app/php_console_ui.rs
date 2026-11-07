@@ -1,13 +1,16 @@
-//! PHP console (roadmap "PHP console (P5, opt)"): a terminal tab running
-//! Laravel Tinker (`php artisan tinker`), PsySH (`vendor/bin/psysh`) or the
-//! interactive shell (`php -a`) with the project's interpreter, plus
-//! "Execute Selection in PHP Console". The terminal keeps the input
-//! history; PsySH and Tinker complete on Tab themselves.
+//! PHP console (roadmap "PHP console (P5, opt)"): the PHP Console tool
+//! window (`crate::php_console_panel`) running `php -a`, PsySH (the project's
+//! `vendor/bin/psysh` or the bundled phar) or Laravel Tinker with the
+//! project's local or remote interpreter and autoloader, plus "Execute
+//! Selection in PHP Console" from the editor. The panel keeps a per-project
+//! input history; completion comes from PsySH's completion engine or, for
+//! `php -a`, from the PHP index and the session's `$variables`.
 //!
 //! Also "Import Data Sources from .env / DATABASE_URL" for SQL injected in
 //! PHP (Laravel `DB_*`, Doctrine/Symfony `DATABASE_URL`).
 
 use super::*;
+use crate::php_console_panel::PhpConsoleRequest;
 
 fn wordpress_data_source(
     config: rustphp_project::php::wordpress_config::DatabaseConfig,
@@ -38,72 +41,90 @@ fn wordpress_data_source(
     }
 }
 
-/// The console command line for a project (`php` stands for the interpreter).
-pub(super) fn php_console_command(root: &Path, php: &str) -> (String, &'static str) {
-    if root.join("artisan").is_file() {
-        (format!("{php} artisan tinker"), "Laravel Tinker")
-    } else if root.join("vendor/bin/psysh").is_file() {
-        (format!("{php} vendor/bin/psysh"), "PsySH")
-    } else {
-        (format!("{php} -a"), "php -a")
-    }
-}
-
-fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-=:@+".contains(c))
-    {
-        word.to_string()
-    } else if cfg!(windows) {
-        format!("\"{}\"", word.replace('"', "\\\""))
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
-}
-
 impl IdeApp {
-    /// The project interpreter's command (program and fixed arguments), or `php`.
-    fn php_console_interpreter(&self, root: &Path) -> String {
-        let selected =
-            rustphp_project::php::project_settings::PhpProjectSettings::load(root).interpreter;
-        let interpreters = rustphp_project::php::PhpInterpreters::load(Some(root));
-        selected
-            .and_then(|name| interpreters.find(&name).cloned())
-            .and_then(|interpreter| interpreter.command_line(root, &[], Some(root)).ok())
-            .map(|line| {
-                std::iter::once(line.program.display().to_string())
-                    .chain(line.args)
-                    .map(|w| shell_quote(&w))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_else(|| "php".into())
+    /// The bundled PsySH phar, if installed.
+    fn psysh_phar(&self) -> Option<PathBuf> {
+        rustphp_console::php::psysh_phar_path()
     }
 
-    /// Opens a terminal tab running the PHP console of the project.
-    pub(super) fn open_php_console(&mut self) {
-        if !self.builtin_plugin_enabled("terminal") {
-            self.set_status("The bundled Terminal plugin is disabled");
-            return;
+    /// Binds the console panel to the current project (history, preferences,
+    /// interpreter list) and reports the chosen interpreter.
+    fn sync_php_console_project(&mut self) -> PathBuf {
+        let root = self.project_root();
+        let phar = self.psysh_phar();
+        self.php_console.bind_project(
+            self.project.as_ref().map(|p| p.root.as_path()),
+            phar.as_deref(),
+        );
+        self.php_console.interpreters = rustphp_project::php::PhpInterpreters::load(Some(&root))
+            .interpreters
+            .iter()
+            .map(|interpreter| interpreter.name.clone())
+            .collect();
+        root
+    }
+
+    /// The interpreter the console runs on: the panel's choice, else the
+    /// project's configured interpreter, else `php` on PATH.
+    fn php_console_interpreter(
+        &self,
+        root: &Path,
+    ) -> (Option<rustphp_project::php::PhpInterpreter>, String) {
+        let interpreters = rustphp_project::php::PhpInterpreters::load(Some(root));
+        let selected = self.php_console.interpreter.clone().or_else(|| {
+            rustphp_project::php::project_settings::PhpProjectSettings::load(root).interpreter
+        });
+        match selected.and_then(|name| interpreters.find(&name).cloned()) {
+            Some(interpreter) => {
+                let label = interpreter.name.clone();
+                (Some(interpreter), label)
+            }
+            None => (None, "php".into()),
         }
+    }
+
+    /// Starts (or restarts) the console backend with the panel's choices.
+    pub(super) fn start_php_console(&mut self) {
         if self.project_safe_mode() {
             self.notify_safe_mode("PHP console");
             return;
         }
-        let root = self.project_root();
-        let php = self.php_console_interpreter(&root);
-        let (command, label) = php_console_command(&root, &php);
-        self.terminal_panel.preferences = self.settings.terminal.preferences.clone();
-        if let Err(error) = self.terminal_panel.open(&root, &[]) {
-            self.set_status(error.to_string());
+        let root = self.sync_php_console_project();
+        let phar = self.psysh_phar();
+        let backend = self.php_console.effective_backend(&root, phar.as_deref());
+        let (interpreter, label) = self.php_console_interpreter(&root);
+        match crate::php_console_panel::build_launch(
+            backend,
+            interpreter.as_ref(),
+            &root,
+            phar.as_deref(),
+        )
+        .and_then(|launch| {
+            rustphp_console::php::PhpConsoleSession::start(launch).map_err(|e| e.to_string())
+        }) {
+            Ok(session) => {
+                self.php_console.attach(session, backend, &label);
+                self.set_status(format!("PHP console: {} on {label}", backend.label()));
+            }
+            Err(error) => {
+                self.php_console.report_start_error(&error);
+                self.set_status(error);
+            }
+        }
+    }
+
+    /// Opens the PHP Console tool window, starting the backend.
+    pub(super) fn open_php_console(&mut self) {
+        if self.project_safe_mode() {
+            self.notify_safe_mode("PHP console");
             return;
         }
-        self.terminal_panel.send_selection(&format!("{command}\n"));
-        self.php_console_tab = Some(self.terminal_panel.tabs.len().saturating_sub(1));
-        self.bottom = Some(BottomTool::Terminal);
-        self.set_status(format!("PHP console: {label}"));
+        self.sync_php_console_project();
+        self.bottom = Some(BottomTool::PhpConsole);
+        if !self.php_console.is_running() {
+            self.php_console.request_start();
+        }
+        self.php_console.request_focus();
     }
 
     /// Sends the editor selection (or the caret line) to the PHP console.
@@ -122,17 +143,83 @@ impl IdeApp {
         if code.is_empty() {
             return;
         }
-        let open = self
-            .php_console_tab
-            .is_some_and(|i| i < self.terminal_panel.tabs.len());
-        if !open {
-            self.open_php_console();
-            if self.php_console_tab.is_none() {
-                return;
+        if self.project_safe_mode() {
+            self.notify_safe_mode("PHP console");
+            return;
+        }
+        self.sync_php_console_project();
+        self.bottom = Some(BottomTool::PhpConsole);
+        self.php_console.execute(&code);
+        self.php_console.request_focus();
+    }
+
+    /// Completion candidates from the PHP index (classes, functions,
+    /// constants) for the `php -a` backend.
+    fn php_console_index_completions(&self, prefix: &str) -> Vec<String> {
+        let Some(build) = self.php_index.current() else {
+            return Vec::new();
+        };
+        let kinds = |kind: rustphp_index::php::PhpSymbolKind| {
+            matches!(
+                kind,
+                rustphp_index::php::PhpSymbolKind::Class
+                    | rustphp_index::php::PhpSymbolKind::Interface
+                    | rustphp_index::php::PhpSymbolKind::Trait
+                    | rustphp_index::php::PhpSymbolKind::Enum
+                    | rustphp_index::php::PhpSymbolKind::Function
+                    | rustphp_index::php::PhpSymbolKind::Constant
+            )
+        };
+        let lower = prefix.to_ascii_lowercase();
+        let mut items: Vec<String> = build
+            .index
+            .search(prefix, kinds, &build.plan.filter, 200)
+            .into_iter()
+            .filter(|hit| hit.symbol.name.to_ascii_lowercase().starts_with(&lower))
+            .map(|hit| hit.symbol.name.clone())
+            .collect();
+        items.sort();
+        items.dedup();
+        items.truncate(50);
+        items
+    }
+
+    /// The PHP Console tool window.
+    pub(super) fn php_console_tool_ui(&mut self, ui: &mut egui::Ui, theme: &crate::theme::UiTheme) {
+        let mono = egui::FontId::new(
+            self.settings.run_console.font_size.max(10.0),
+            crate::theme::mono_family(false, false),
+        );
+        if self.project_safe_mode() {
+            ui.label(
+                egui::RichText::new(
+                    "Safe mode: trust the project (File → Trust Project) to start the PHP console.",
+                )
+                .color(theme.warning),
+            );
+            return;
+        }
+        if self.php_console.interpreters.is_empty() && self.php_console.available.is_empty() {
+            self.sync_php_console_project();
+        }
+        self.php_console.ui(ui, theme, mono);
+        for request in self.php_console.take_requests() {
+            match request {
+                PhpConsoleRequest::Start => self.start_php_console(),
+                PhpConsoleRequest::FallbackCompletion { prefix, id } => {
+                    let items = self.php_console_index_completions(&prefix);
+                    self.php_console.offer_completions(id, items);
+                }
+                PhpConsoleRequest::SavePrefs => {
+                    if let Some(project) = &self.project {
+                        let dir = project.root.join(".rustphp");
+                        if let Err(error) = self.php_console.prefs().save(&dir) {
+                            self.set_status(format!("Could not save console preferences: {error}"));
+                        }
+                    }
+                }
             }
         }
-        self.terminal_panel.send_selection(&format!("{code}\n"));
-        self.bottom = Some(BottomTool::Terminal);
     }
 
     /// Imports the data sources the PHP project declares into the Database
@@ -240,6 +327,14 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_console::php::PhpConsoleBackend;
+
+    /// An app on a trusted project (the console is off in safe mode).
+    fn trusted_app(root: &Path) -> IdeApp {
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        app.safe_mode = false;
+        app
+    }
 
     #[test]
     fn wordpress_import_preserves_declared_transport_and_separates_credentials() {
@@ -268,25 +363,191 @@ mod tests {
         );
     }
 
+    /// "Execute Selection in PHP Console" opens the tool window, records the
+    /// history and queues the code for the backend that starts on the next
+    /// frame; the project's backend is detected from `artisan`.
     #[test]
-    fn console_command_prefers_tinker_then_psysh() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(php_console_command(dir.path(), "php").0, "php -a");
-        std::fs::create_dir_all(dir.path().join("vendor/bin")).unwrap();
-        std::fs::write(dir.path().join("vendor/bin/psysh"), "").unwrap();
+    fn execute_selection_opens_the_console_and_queues_the_code() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = trusted_app(root.path());
+        let mut state = EditorState::from_text("<?php\n$x = 1 + 2;\necho $x;\n", Language::Php);
+        state.path = Some(root.path().join("a.php"));
+        app.push_tab(state);
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(8u32.into())]);
+        app.handle_action(Action::ExecuteInPhpConsole, &egui::Context::default());
+        assert!(app.bottom == Some(BottomTool::PhpConsole));
+        // The docking framework knows the tool window (it renders only ids
+        // that resolve to a tool).
+        assert!(app.framework_visible().iter().any(|id| {
+            super::super::layout::tool_ref_by_id(id)
+                == Some(super::super::layout::ToolRef::Bottom(
+                    BottomTool::PhpConsole,
+                ))
+        }));
+        assert_eq!(app.php_console.history.entries(), ["$x = 1 + 2;"]);
+        assert!(app
+            .php_console
+            .take_requests()
+            .contains(&PhpConsoleRequest::Start));
+        assert_eq!(app.php_console.seen_variables(), ["x"]);
         assert_eq!(
-            php_console_command(dir.path(), "/usr/bin/php").0,
-            "/usr/bin/php vendor/bin/psysh"
+            app.php_console.effective_backend(root.path(), None),
+            PhpConsoleBackend::Interactive
         );
-        std::fs::write(dir.path().join("artisan"), "").unwrap();
+        std::fs::write(root.path().join("artisan"), "").unwrap();
         assert_eq!(
-            php_console_command(dir.path(), "php"),
-            ("php artisan tinker".into(), "Laravel Tinker")
+            app.php_console.effective_backend(root.path(), None),
+            PhpConsoleBackend::Tinker
         );
-        assert_eq!(
-            shell_quote("a b"),
-            if cfg!(windows) { "\"a b\"" } else { "'a b'" }
+        // The history is persisted per project.
+        assert!(
+            std::fs::read_to_string(root.path().join(".rustphp/php-console-history.txt"))
+                .unwrap()
+                .contains("$x = 1 + 2;")
         );
+        let mut again = trusted_app(root.path());
+        again.sync_php_console_project();
+        assert_eq!(again.php_console.history.entries(), ["$x = 1 + 2;"]);
+    }
+
+    /// Real `php -a` through the tool window: the queued selection runs
+    /// once the backend starts and its dump lands in the transcript.
+    #[test]
+    fn php_interactive_backend_evaluates_queued_input() {
+        if which::which("php").is_err() {
+            eprintln!("no php; skipping");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut app = trusted_app(root.path());
+        app.sync_php_console_project();
+        app.php_console.backend = Some(PhpConsoleBackend::Interactive);
+        app.php_console.execute("$n = 20;");
+        app.php_console.execute("$n + 1");
+        app.start_php_console();
+        assert!(app.php_console.is_running());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            app.php_console.poll();
+            if app.php_console.transcript().contains("int(21)") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            app.php_console.transcript().contains("int(21)"),
+            "{}",
+            app.php_console.transcript()
+        );
+        app.php_console.stop();
+        assert!(!app.php_console.is_running());
+    }
+
+    /// Real PsySH (bundled phar) through the tool window: `= 3`, PsySH
+    /// completion of a session variable.
+    #[test]
+    fn psysh_backend_evaluates_and_completes() {
+        let Some(phar) = rustphp_console::php::psysh_phar_path() else {
+            eprintln!("no PsySH phar; skipping");
+            return;
+        };
+        if which::which("php").is_err() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut app = trusted_app(root.path());
+        app.sync_php_console_project();
+        app.php_console.backend = Some(PhpConsoleBackend::PsySh);
+        assert!(PhpConsoleBackend::PsySh.available(root.path(), Some(&phar)));
+        app.php_console.execute("$alpha = 1 + 2;");
+        app.php_console.execute("$alpha");
+        app.start_php_console();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
+            app.php_console.poll();
+            if app.php_console.transcript().contains("= 3") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            app.php_console.transcript().contains("= 3"),
+            "{}",
+            app.php_console.transcript()
+        );
+        app.php_console.input = "count($al".into();
+        app.php_console.request_completion();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            app.php_console.poll();
+            if app.php_console.completion_visible() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(app.php_console.completions(), ["alpha"]);
+        app.php_console.stop();
+    }
+
+    /// `RUSTPHP_DOCKER_TESTS=1`: `php -a` on a Docker interpreter
+    /// (`php:8.3-cli`, project mounted at `/opt/project`) through the
+    /// interpreter's command wrapping.
+    #[test]
+    fn docker_remote_interpreter_runs_the_console() {
+        if std::env::var_os("RUSTPHP_DOCKER_TESTS").is_none() {
+            return;
+        }
+        use rustphp_project::php::{
+            project_store_path, DockerTarget, PhpInterpreter, PhpInterpreterList, PhpTarget,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let name = "Docker php:8.3-cli";
+        PhpInterpreterList {
+            interpreters: vec![PhpInterpreter::remote(
+                name,
+                PhpTarget::Docker(DockerTarget {
+                    image: "php:8.3-cli".into(),
+                    ..Default::default()
+                }),
+                "php",
+            )],
+        }
+        .save(&project_store_path(root.path()))
+        .unwrap();
+        let mut app = trusted_app(root.path());
+        app.sync_php_console_project();
+        app.php_console.interpreter = Some(name.into());
+        app.php_console.backend = Some(PhpConsoleBackend::Interactive);
+        app.php_console
+            .execute("PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION");
+        app.start_php_console();
+        assert!(
+            app.php_console.is_running(),
+            "{}",
+            app.php_console.transcript()
+        );
+        assert!(
+            app.php_console.transcript().contains("docker run"),
+            "{}",
+            app.php_console.transcript()
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while std::time::Instant::now() < deadline {
+            app.php_console.poll();
+            if app.php_console.transcript().contains("string(3) \"8.3\"") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            app.php_console.transcript().contains("string(3) \"8.3\""),
+            "{}",
+            app.php_console.transcript()
+        );
+        app.php_console.stop();
     }
 
     #[test]

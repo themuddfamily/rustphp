@@ -731,6 +731,7 @@ enum BottomTool {
     Problems,
     Todo,
     PythonConsole,
+    PhpConsole,
     SciView,
     Git,
     OtherVcs,
@@ -770,6 +771,7 @@ impl BottomTool {
             BottomTool::Problems => "Problems",
             BottomTool::Todo => "TODO",
             BottomTool::PythonConsole => "Python Console",
+            BottomTool::PhpConsole => "PHP Console",
             BottomTool::SciView => "Plots / SciView",
             BottomTool::Git => "Git",
             BottomTool::OtherVcs => "Mercurial / SVN / Perforce",
@@ -1267,7 +1269,7 @@ pub struct IdeApp {
     /// Native PHP inspections of the active editor.
     php_inspections: php_inspections_ui::PhpInspections,
     /// The terminal tab running the PHP console.
-    php_console_tab: Option<usize>,
+    php_console: crate::php_console_panel::PhpConsolePanel,
     php_data_source_choices: Option<(PathBuf, Vec<(String, String)>)>,
     /// Phar Info window: (archive, manifest summary, loader stub).
     phar_info: Option<(PathBuf, String, String)>,
@@ -1671,7 +1673,7 @@ impl IdeApp {
             doctrine_migrations: Default::default(),
             phing: Default::default(),
             magento_gutter: Default::default(),
-            php_console_tab: None,
+            php_console: Default::default(),
             php_data_source_choices: None,
             phar_info: None,
             php_gutter: None,
@@ -8953,7 +8955,8 @@ impl IdeApp {
         });
         let terminal_focused = (self.bottom == Some(BottomTool::Terminal)
             && self.terminal_panel.focused)
-            || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
+            || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused)
+            || (self.bottom == Some(BottomTool::PhpConsole) && self.php_console.focused);
         let tree_focused = self.project.is_some() && ProjectTree::has_focus(ui.ctx());
         for (key, physical_key, mods) in pressed {
             if editor_focused
@@ -11718,6 +11721,7 @@ impl IdeApp {
                 self.py_console.ui(ui, &theme, mono);
                 self.consume_python_console_requests();
             }
+            BottomTool::PhpConsole => self.php_console_tool_ui(ui, &theme),
             BottomTool::Terminal => {
                 let mono = egui::FontId::new(
                     self.settings.run_console.font_size.max(10.0),
@@ -14035,6 +14039,11 @@ impl eframe::App for IdeApp {
         ) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        if self.php_console.poll() {
+            ctx.request_repaint();
+        } else if self.bottom == Some(BottomTool::PhpConsole) && self.php_console.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
         #[cfg(feature = "python")]
         self.sync_runtime_types(now);
         #[cfg(feature = "python")]
@@ -14411,6 +14420,10 @@ impl eframe::App for IdeApp {
                 "documentation" => Some(BottomTool::Documentation),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
+                "phpconsole" => {
+                    self.php_console.request_start();
+                    Some(BottomTool::PhpConsole)
+                }
                 "notifications" => Some(BottomTool::Notifications),
                 _ => None,
             };
