@@ -38,11 +38,22 @@ pub(super) fn markers(
     {
         let mut links = Vec::new();
         for relation in snapshot.for_class(&symbol.fqn, &ancestors(&symbol.fqn)) {
-            for site in relation
-                .declarations
-                .iter()
-                .chain(relation.implementation_site.iter())
-            {
+            // `<plugin name="…" type="…"/>` puts the declaration and the
+            // implementation reference on one line: one popup row, not two.
+            let line_of = |site: &rustphp_semantic::php::cms::magento::di::Site| {
+                snapshot.sources.get(&site.path).map(|text| {
+                    text[..site.range.start.min(text.len())]
+                        .bytes()
+                        .filter(|b| *b == b'\n')
+                        .count()
+                })
+            };
+            let implementation = relation.implementation_site.iter().filter(|site| {
+                !relation.declarations.iter().any(|declaration| {
+                    declaration.path == site.path && line_of(declaration) == line_of(site)
+                })
+            });
+            for site in relation.declarations.iter().chain(implementation) {
                 let Some(baseline) = snapshot.sources.get(&site.path) else {
                     continue;
                 };
@@ -134,5 +145,53 @@ mod tests {
         assert_eq!(&markers[0].links[0].baseline[start..start + 3], "log");
         assert_eq!(markers[0].links[0].location.path, path);
         assert_eq!(markers[0].links[0].area, "frontend");
+    }
+
+    #[test]
+    fn one_line_plugin_element_is_one_row_but_split_elements_keep_both_targets() {
+        use rustphp_semantic::php::cms::magento::di::{Relation, Site};
+        let path = std::path::PathBuf::from("/project/etc/di.xml");
+        let relation = |text: &str| {
+            let name = text.find("audit").unwrap();
+            let class = text.find("App\\Audit").unwrap();
+            let mut snapshot = Snapshot::default();
+            snapshot.sources.insert(path.clone(), Arc::from(text));
+            snapshot.relations.push(Relation {
+                subject: "App\\Subject".into(),
+                implementation: "App\\Audit".into(),
+                kind: Kind::Plugin {
+                    name: "audit".into(),
+                    disabled: false,
+                    sort_order: None,
+                },
+                area: String::new(),
+                module: None,
+                certain: true,
+                subject_site: Site {
+                    path: path.clone(),
+                    range: 0..1,
+                },
+                implementation_site: Some(Site {
+                    path: path.clone(),
+                    range: class..class + 9,
+                }),
+                declarations: vec![Site {
+                    path: path.clone(),
+                    range: name..name + 5,
+                }],
+            });
+            markers(
+                &snapshot,
+                "<?php namespace App; class Subject {}",
+                |_| vec![],
+            )[0]
+            .links
+            .len()
+        };
+        assert_eq!(relation("<plugin name='audit' type='App\\Audit'/>"), 1);
+        assert_eq!(
+            relation("<plugin name='audit'\n        type='App\\Audit'/>"),
+            2
+        );
     }
 }
