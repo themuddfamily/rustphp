@@ -422,8 +422,12 @@ def main():
     output = args.output.absolute()
     require(output.parent.is_dir() and not output.exists(), "output must be fresh under an existing temporary parent")
     require(not any(p.is_symlink() for p in output.parents), "output parent must not traverse symlinks")
-    require(any(p.parent == Path('/tmp') and p.name in ('rustpy-work', 'rustphp-work') for p in output.parents),
-            "output must be nested under an existing RustPHP temporary root")
+    # Admitted corpora may also persist with the reinstallable RustPHP tools
+    # (they survive the /tmp wipe on reboot).
+    persistent = Path.home() / ".local/share/rustphp-tools/corpora"
+    require(any(p.parent == Path('/tmp') and p.name in ('rustpy-work', 'rustphp-work') for p in output.parents)
+            or persistent in output.parents,
+            "output must be nested under an existing RustPHP temporary root or ~/.local/share/rustphp-tools/corpora")
     manifests = [p.absolute() for p in args.manifest]
     tools = Tools(args.php.absolute(), args.autoload.absolute(), args.extension, output.parent)
     summary = admit(manifests, output, tools, args.packagist_root.absolute() if args.packagist_root else None)
