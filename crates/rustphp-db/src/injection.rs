@@ -294,7 +294,10 @@ fn is_placeholder_or_hole(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SqlCompletionKind {
     /// A column of a table referenced by the statement (or qualified by alias).
-    Column { table: String, data_type: String },
+    Column {
+        table: String,
+        data_type: String,
+    },
     /// A table or view of the resolution scope.
     Table,
     Keyword,
@@ -330,12 +333,8 @@ fn referenced_tables<'a>(sql: &str, objects: &'a [Object]) -> Vec<(&'a Object, O
             words.push(rest);
         }
     }
-    let reserved = |w: &str| {
-        crate::keywords()
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(w))
-            || w == ","
-    };
+    let reserved =
+        |w: &str| crate::keywords().iter().any(|k| k.eq_ignore_ascii_case(w)) || w == ",";
     let mut out: Vec<(&Object, Option<String>)> = Vec::new();
     let mut i = 0;
     while i < words.len() {
@@ -421,7 +420,11 @@ pub fn completion_items(sql: &str, caret: usize, objects: &[Object]) -> Vec<SqlC
                     || o.name.eq_ignore_ascii_case(qualifier)
             })
             .map(|(o, _)| *o)
-            .or_else(|| objects.iter().find(|o| o.name.eq_ignore_ascii_case(qualifier)));
+            .or_else(|| {
+                objects
+                    .iter()
+                    .find(|o| o.name.eq_ignore_ascii_case(qualifier))
+            });
         if let Some(object) = target {
             for column in &object.columns {
                 push(
@@ -915,7 +918,7 @@ mod php_source_tests {
 
     #[test]
     fn symfony_database_url_uses_app_env_files_and_kernel_placeholders() {
-        let dir = tempfile_dir().join("symfony");
+        let dir = std::env::temp_dir().join(format!("rustphp-db-symfony-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(".env"),
