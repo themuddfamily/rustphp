@@ -57,11 +57,14 @@ impl EditorState {
                 }
             };
             let version = self.doc.version();
+            let head = self.primary().head();
             self.insert_text_unwrapped(text, opts);
             if hard_wrap {
                 self.hard_wrap_typed_lines(opts);
             }
-            if php_format && self.doc.version() != version {
+            // Typing over an auto-closed `}` only moves the caret; it still
+            // completes the block and formats it.
+            if php_format && (self.doc.version() != version || self.primary().head() != head) {
                 if let Some(style) = opts.php_format_on_type.as_ref() {
                     self.php_format_closing_brace(style);
                 }

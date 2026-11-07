@@ -673,6 +673,25 @@ fn on_type_reindents_the_line() {
 }
 
 #[test]
+fn on_type_closing_brace_formats_the_construct_it_closes() {
+    let text = "<?php\nfunction f($a)\n{\nif($a){foo();}\n$b=1;\n}\n";
+    let offset = text.find("foo();}").unwrap() as u32 + 7;
+    let edits = php_on_type_edits(text, &psr12(), offset.into()).expect("edits");
+    assert_eq!(
+        apply(text, &edits),
+        "<?php\nfunction f($a)\n{\n    if ($a) {\n        foo();\n    }\n$b=1;\n}\n"
+    );
+    // A multi-line block typed closed is re-indented from its opening line.
+    let text = "<?php\nif($a){\nfoo();\n}\n$b=1;\n";
+    let offset = text.rfind('}').unwrap() as u32 + 1;
+    let edits = php_on_type_edits(text, &psr12(), offset.into()).expect("edits");
+    assert_eq!(
+        apply(text, &edits),
+        "<?php\nif ($a) {\n    foo();\n}\n$b=1;\n"
+    );
+}
+
+#[test]
 fn fingerprint_ignores_whitespace_only() {
     let a = rustphp_syntax::php::parse("<?php $a=[1,2];");
     let b = rustphp_syntax::php::parse("<?php\n$a = array(1, 2,);");
