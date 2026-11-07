@@ -169,6 +169,7 @@ impl IdeApp {
         }
     }
     /// The running environments found by the last refresh.
+    #[cfg(test)]
     pub(in crate::app) fn dev_environment_candidates(&self) -> &[Candidate] {
         &self.orm_ui.dev_import.candidates
     }
