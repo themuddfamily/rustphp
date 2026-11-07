@@ -754,11 +754,10 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod reverse_peer_tests {
     use super::*;
     use std::io::Read;
-    #[cfg(feature = "python")]
     #[test]
     fn reverse_pydevd_connection_uses_real_dap_framing() {
         let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
