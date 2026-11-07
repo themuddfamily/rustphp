@@ -97,6 +97,14 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
 mod inferred;
 #[path = "intentions_imports.rs"]
 mod imports;
+#[path = "intentions_declarations.rs"]
+mod declarations;
+#[cfg(test)]
+#[path = "intentions_declarations_tests.rs"]
+mod declarations_tests;
+#[cfg(test)]
+#[path = "intentions_create_tests.rs"]
+mod create_tests;
 #[cfg(test)]
 #[path = "intentions_imports_tests.rs"]
 mod imports_tests;
@@ -476,13 +484,20 @@ const NATIVE: &[&str] = &[
     "null", "false", "true", "never", "static", "self", "parent",
 ];
 
-/// A PHPDoc type that can be written natively as is.
-fn native_doc_type(doc: &str) -> Option<String> {
+/// A PHPDoc type that can be written natively as is at language `level`
+/// (`?T` from 7.1, unions from 8.0, `mixed` from 8.0, standalone `null` /
+/// `false` / `true` from 8.2, `never` from 8.1). `T|null` is written as
+/// `?T` before 8.0. `void`, `never` and `static` are return types only.
+fn native_doc_type(doc: &str, level: (u8, u8), return_position: bool) -> Option<String> {
     let t = doc.trim();
     if t.is_empty() || t.contains(['<', '{', '[', '(', '&', ' ']) {
         return None;
     }
+    let nullable_prefix = t.starts_with('?');
     let parts: Vec<&str> = t.trim_start_matches('?').split('|').collect();
+    if nullable_prefix && (parts.len() > 1 || level < (7, 1)) {
+        return None;
+    }
     for p in &parts {
         let lower = p.to_ascii_lowercase();
         let class_like = p
@@ -492,9 +507,51 @@ fn native_doc_type(doc: &str) -> Option<String> {
         if !(NATIVE.contains(&lower.as_str()) || class_like) {
             return None;
         }
-        if lower == "void" && parts.len() > 1 {
+        if lower == "void" && (parts.len() > 1 || level < (7, 1)) {
             return None;
         }
+        if matches!(lower.as_str(), "void" | "never" | "static") && !return_position {
+            return None;
+        }
+        if lower == "never" && level < (8, 1)
+            || lower == "mixed" && level < (8, 0)
+            || lower == "object" && level < (7, 2)
+            || lower == "iterable" && level < (7, 1)
+            || lower == "static" && level < (8, 0)
+        {
+            return None;
+        }
+        if matches!(lower.as_str(), "null" | "false" | "true") && parts.len() == 1 && level < (8, 2)
+        {
+            return None;
+        }
+        if matches!(lower.as_str(), "true") && level < (8, 2) {
+            return None;
+        }
+    }
+    if parts.len() == 1 {
+        return Some(t.to_string());
+    }
+    if parts.iter().any(|p| p.eq_ignore_ascii_case("mixed")) {
+        return None;
+    }
+    let without_null: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|p| !p.eq_ignore_ascii_case("null"))
+        .collect();
+    if level < (8, 0) {
+        // Only `T|null` has a pre-8.0 spelling.
+        return match without_null.as_slice() {
+            [single] if parts.len() == 2 && level >= (7, 1) => Some(format!("?{single}")),
+            _ => None,
+        };
+    }
+    if without_null.len() == 1 && parts.len() == 2 {
+        return Some(format!("?{}", without_null[0]));
+    }
+    if without_null.iter().any(|p| p.eq_ignore_ascii_case("false")) && level < (8, 0) {
+        return None;
     }
     Some(t.to_string())
 }
@@ -913,10 +970,41 @@ impl Cx<'_> {
             if let Some(parent) = name.ancestors().skip(1).find(|node| {
                 matches!(
                     kind(node),
-                    Some(N::ImplementsClause | N::ExtendsClause | N::NamedType)
+                    Some(
+                        N::ImplementsClause
+                            | N::ExtendsClause
+                            | N::NamedType
+                            | N::InstanceofExpr
+                            | N::CatchClause
+                            | N::Attribute
+                            | N::StaticCall
+                            | N::ClassConstFetch
+                    )
                 )
             }) {
+                // The name must be the class position of the construct, not an
+                // operand or argument inside it.
+                let class_position = match kind(&parent) {
+                    Some(N::StaticCall | N::ClassConstFetch | N::Attribute) => {
+                        parent.first_child().as_ref() == Some(&name)
+                    }
+                    Some(N::InstanceofExpr) => parent.children().nth(1).as_ref() == Some(&name),
+                    _ => true,
+                };
                 let kinds: &[NewClassLike] = match kind(&parent) {
+                    _ if !class_position => &[],
+                    Some(N::InstanceofExpr | N::CatchClause) => {
+                        &[NewClassLike::Class, NewClassLike::Interface]
+                    }
+                    Some(N::Attribute | N::StaticCall) => &[NewClassLike::Class],
+                    Some(N::ClassConstFetch)
+                        if name
+                            .next_sibling()
+                            .is_some_and(|n| n.text().to_string().eq_ignore_ascii_case("class")) =>
+                    {
+                        &[NewClassLike::Class, NewClassLike::Interface, NewClassLike::Enum]
+                    }
+                    Some(N::ClassConstFetch) => &[NewClassLike::Class, NewClassLike::Enum],
                     Some(N::ImplementsClause) => &[NewClassLike::Interface],
                     Some(N::ExtendsClause)
                         if parent
@@ -935,6 +1023,12 @@ impl Cx<'_> {
                 };
                 if !kinds.is_empty() {
                     let written = name_text(&name);
+                    if matches!(
+                        written.to_ascii_lowercase().as_str(),
+                        "self" | "static" | "parent"
+                    ) {
+                        return;
+                    }
                     let primitive = matches!(
                         written.to_ascii_lowercase().as_str(),
                         "int"
@@ -1632,6 +1726,10 @@ impl Cx<'_> {
         // Property declaration.
         if let Some(prop) = ancestor::<ast::PropertyDecl>(start) {
             self.property_intentions(&prop, out);
+            self.property_declaration_intentions(&prop, out);
+        }
+        if let Some(constant) = ancestor::<ast::ClassConstDecl>(start) {
+            self.constant_intentions(&constant, out);
         }
     }
 
@@ -1664,7 +1762,7 @@ impl Cx<'_> {
                 if let Some(ty) = doc
                     .as_ref()
                     .and_then(|d| doc_tag_type(d.text(), "@param", Some(&name)))
-                    .and_then(|t| native_doc_type(&t))
+                    .and_then(|t| native_doc_type(&t, self.options.level(), false))
                 {
                     let at = param
                         .syntax()
@@ -1687,6 +1785,14 @@ impl Cx<'_> {
                             format!("Add declared type '{ty}' from PHPDoc"),
                             vec![(TextRange::empty(at), format!("{ty} "))],
                         ));
+                        if let Some(removal) = doc.as_ref().and_then(|d| {
+                            declarations::remove_doc_tag(self.text, d, "@param", Some(&name))
+                        }) {
+                            out.push(edit(
+                                format!("Add declared type '{ty}' from PHPDoc and remove the tag"),
+                                vec![removal, (TextRange::empty(at), format!("{ty} "))],
+                            ));
+                        }
                     }
                 }
             }
@@ -1884,14 +1990,25 @@ impl Cx<'_> {
                         vec![(TextRange::empty(at), ": void".into())],
                     ));
                 }
-                let from_doc = doc_comment(func.syntax())
+                let doc = doc_comment(func.syntax());
+                let from_doc = doc
+                    .as_ref()
                     .and_then(|d| doc_tag_type(d.text(), "@return", None))
-                    .and_then(|t| native_doc_type(&t));
+                    .and_then(|t| native_doc_type(&t, self.options.level(), true));
                 if let Some(ty) = &from_doc {
                     out.push(edit(
                         format!("Add declared return type '{ty}' from PHPDoc"),
                         vec![(TextRange::empty(at), format!(": {ty}"))],
                     ));
+                    if let Some(removal) = doc
+                        .as_ref()
+                        .and_then(|d| declarations::remove_doc_tag(self.text, d, "@return", None))
+                    {
+                        out.push(edit(
+                            format!("Add declared return type '{ty}' from PHPDoc and remove the tag"),
+                            vec![removal, (TextRange::empty(at), format!(": {ty}"))],
+                        ));
+                    }
                 }
                 if !generator && from_doc.is_none() {
                     if let Some(ty) = inferred {
@@ -1957,7 +2074,9 @@ impl Cx<'_> {
                                 && m.visibility != Visibility::Private
                         })
                 });
-            if overrides && !has_override && !name.name().starts_with("__") {
+            if overrides && !has_override && !name.name().starts_with("__")
+                && self.options.level() >= (8, 3)
+            {
                 out.push(edit(
                     "Add #[\\Override]",
                     vec![(
@@ -1994,6 +2113,9 @@ impl Cx<'_> {
         let is_static = modifiers
             .as_ref()
             .is_some_and(|m| m.has(ast::Modifier::Static));
+        if is_static {
+            self.make_non_static(method, out);
+        }
         if !is_static {
             let uses_this = body
                 .syntax()
@@ -2148,23 +2270,31 @@ impl Cx<'_> {
             ));
         }
         if prop.ty().is_none() {
-            if doc_comment(prop.syntax())
+            let doc = doc_comment(prop.syntax());
+            let from_doc = doc
+                .as_ref()
                 .and_then(|d| doc_tag_type(d.text(), "@var", None))
-                .is_none()
-            {
+                .and_then(|t| native_doc_type(&t, self.options.level(), false));
+            // Inference also serves a `@var` that has no native spelling
+            // (`int[]`, `list<string>`): the tag keeps the detail.
+            if from_doc.is_none() {
                 self.inferred_property(prop, out);
             }
-            if let Some(ty) = doc_comment(prop.syntax())
-                .and_then(|d| doc_tag_type(d.text(), "@var", None))
-                .and_then(|t| native_doc_type(&t))
-            {
+            if let Some(ty) = from_doc {
+                let at = TextRange::empty(modifiers.syntax().text_range().end());
                 out.push(edit(
                     format!("Add declared type '{ty}' from PHPDoc"),
-                    vec![(
-                        TextRange::empty(modifiers.syntax().text_range().end()),
-                        format!(" {ty}"),
-                    )],
+                    vec![(at, format!(" {ty}"))],
                 ));
+                if let Some(removal) = doc
+                    .as_ref()
+                    .and_then(|d| declarations::remove_doc_tag(self.text, d, "@var", None))
+                {
+                    out.push(edit(
+                        format!("Add declared type '{ty}' from PHPDoc and remove the tag"),
+                        vec![removal, (at, format!(" {ty}"))],
+                    ));
+                }
             }
         }
     }
@@ -2228,6 +2358,7 @@ impl Cx<'_> {
                     if let Some(action) = match_switch::convert(self, &node) {
                         out.push(action);
                     }
+                    self.enum_match_arms(&node, out);
                 }
                 Some(N::Closure) => self.closure_conversions(&node, out),
                 Some(N::ArrowFunction) => self.arrow_to_closure(&node, out),
