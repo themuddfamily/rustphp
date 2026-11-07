@@ -144,7 +144,7 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     .unwrap();
     let routes = root.join("routes/web.php");
     let mut web = std::fs::read_to_string(&routes).unwrap();
-    web.push_str("\nRoute::get('/js-probe', fn () => view('js-probe'));\nRoute::get('/js-probe-done', fn () => response('ok'));\n");
+    web.push_str("\nRoute::get('/js-probe', fn () => view('js-probe'));\nRoute::get('/js-probe-done', function () { file_put_contents(storage_path('js-probe-done.txt'), request('total')); return 'ok'; });\n");
     std::fs::write(&routes, web).unwrap();
 
     // Production build: minified, hashed bundle with an external source map.
@@ -174,14 +174,16 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
 
     let web_port = free_port();
     let log = directory.path().join("php-server.log");
+    // `php artisan serve`'s router: static files (the Vite build) are served
+    // as files, everything else goes to the front controller.
     let _server = Owned(
         std::process::Command::new(&php)
-            .args(["-S", &format!("127.0.0.1:{web_port}"), "-t", "public"])
-            .arg("public/index.php")
-            .current_dir(&root)
+            .args(["-S", &format!("127.0.0.1:{web_port}")])
+            .arg(root.join("vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php"))
+            .current_dir(root.join("public"))
             .stdin(std::process::Stdio::null())
             .stdout(std::fs::File::create(&log).unwrap())
-            .stderr(std::fs::File::create(directory.path().join("php-server.err")).unwrap())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap(),
     );
@@ -190,11 +192,8 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
         assert!(Instant::now() < deadline, "php -S did not listen");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let server_log = || {
-        std::fs::read_to_string(&log).unwrap_or_default()
-            + &std::fs::read_to_string(directory.path().join("php-server.err")).unwrap_or_default()
-    };
-
+    let done = root.join("storage/js-probe-done.txt");
+    let server_log = || std::fs::read_to_string(&log).unwrap_or_default();
     let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
     app.settings.trust_project(&root);
     app.safe_mode = false;
@@ -202,6 +201,12 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     app.open_file(&probe);
     assert!(app.breakpoints.toggle(&probe, PROBE_LINE));
 
+    // PHP Web Page + JavaScript Debug compound: the IDE arms its PHP listener
+    // and launches one browser session on the Xdebug-triggered page URL, with
+    // js-debug's webRoot derived from the served directory (`public/`).
+    let mut web = ConfigurationSpec::new(ConfigurationType::PhpWebPage);
+    web.php.server_url = format!("http://127.0.0.1:{web_port}");
+    web.target = "/js-probe".into();
     let mut spec = ConfigurationSpec::new(ConfigurationType::JavaScriptDebug);
     spec.executable = node.clone();
     spec.adapter_arguments = vec![
@@ -212,28 +217,45 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     spec.debug_request = "launch".into();
     spec.debug_options = serde_json::json!({
         "type": "pwa-chrome",
-        "url": format!("http://127.0.0.1:{web_port}/js-probe"),
-        "webRoot": root,
         "runtimeExecutable": browser,
         "runtimeArgs": ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run"],
         "userDataDir": directory.path().join("browser-profile"),
         "sourceMaps": true,
     });
-    let cfg = RunConfig {
-        name: "Vite page".into(),
-        type_options: Some(spec),
-        ..Default::default()
-    };
-    // Stored like the Run/Debug Configurations dialog does (selected), with
-    // the breakpoint in the workspace, so a kept project reopens ready to debug.
+    let mut compound = ConfigurationSpec::new(ConfigurationType::Compound);
+    compound.configurations = vec!["Vite page".into(), "Laravel page".into()];
+    let configs = [
+        RunConfig {
+            name: "Vite page".into(),
+            type_options: Some(spec),
+            ..Default::default()
+        },
+        RunConfig {
+            name: "Laravel page".into(),
+            type_options: Some(web),
+            ..Default::default()
+        },
+        RunConfig {
+            name: "Laravel + Vite debug".into(),
+            type_options: Some(compound),
+            ..Default::default()
+        },
+    ];
+    // Stored like the Run/Debug Configurations dialog does (the compound
+    // selected), with the breakpoint in the workspace, so a kept project
+    // reopens ready to debug.
     {
         let project = app.project.as_mut().unwrap();
-        project.run_configs.upsert(cfg.clone());
+        for cfg in &configs {
+            project.run_configs.upsert(cfg.clone());
+        }
         project.run_configs.save(&root).unwrap();
     }
     app.save_workspace();
-    assert!(app.launch_configuration_type(&cfg, crate::run_context::RunMode::Debug));
-
+    app.settings_ui.php.ensure_loaded(Some(&root));
+    app.settings_ui.php.project.debug.xdebug_ports = vec![0];
+    assert!(app.launch_configuration_type(&configs[2], crate::run_context::RunMode::Debug));
+    assert!(app.php_debug.is_listening(), "{:?}", app.status);
     let context = egui::Context::default();
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
@@ -260,10 +282,16 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     assert_eq!(frame.line, PROBE_LINE, "{}", describe(&app));
     assert_eq!(frame.name, "probeTotal", "{}", describe(&app));
     assert_eq!(debug.is_verified(&probe, PROBE_LINE), Some(true));
+    let launched = debug.config.type_options.as_ref().unwrap();
+    assert_eq!(launched.kind, ConfigurationType::JavaScriptDebug);
     assert_eq!(
-        debug.config.type_options.as_ref().unwrap().kind,
-        ConfigurationType::JavaScriptDebug
+        launched.debug_options["webRoot"],
+        serde_json::json!(root.join("public"))
     );
+    assert!(launched.debug_options["url"]
+        .as_str()
+        .unwrap()
+        .contains("/js-probe?XDEBUG_SESSION_START="));
 
     // Locals of the original source (`total` before the first addition).
     let mut requested = std::collections::HashSet::new();
@@ -303,7 +331,7 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     let mut stops = 1;
     app.debug.as_mut().unwrap().continue_();
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !server_log().contains("/js-probe-done?total=42") {
+    while std::fs::read_to_string(&done).ok().as_deref() != Some("42") {
         tick(&mut app, &context);
         if let Some(debug) = app.debug.as_mut() {
             if debug.is_stopped() {
@@ -322,6 +350,9 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     }
     assert_eq!(stops, 2, "one stop per loop iteration");
 
+    if app.php_debug.is_listening() {
+        app.toggle_php_listening();
+    }
     app.cancel_run_workflows();
     if let Some(debug) = &mut app.debug {
         debug.stop();
@@ -346,7 +377,8 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
         std::thread::sleep(Duration::from_millis(10));
     }
     if std::env::var_os("RUSTPHP_BROWSER_DAP_KEEP").is_some() {
-        // For an Xvfb screenshot: `php -S` on the kept `app` and `--action Debug`.
+        // For an Xvfb screenshot: serve the kept `app` on the stored port and
+        // start the selected compound with `--action Debug`.
         eprintln!("kept project: {}", directory.keep().display());
     }
 }
