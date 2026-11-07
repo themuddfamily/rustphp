@@ -25,6 +25,8 @@ pub(super) struct OrmUi {
     doctrine: Option<Arc<Doctrine>>,
     meta: Option<Arc<LaravelMeta>>,
     pest: Option<Arc<rustphp_semantic::php::pest::Pest>>,
+    /// CakePHP / Yii / Laminas / CodeIgniter factory typing (§8.3).
+    frameworks: Option<Arc<rustphp_semantic::php::cms::frameworks::FrameworkPlugins>>,
     pub(super) schema: php_eloquent_schema_ui::State,
 }
 
@@ -51,6 +53,8 @@ impl IdeApp {
                 doctrine: uses_doctrine(&root).then(|| Arc::new(Doctrine::new(&root))),
                 meta: laravel.then(|| Arc::new(LaravelMeta::load(&root))),
                 pest: Some(Arc::new(rustphp_semantic::php::pest::Pest::new(&root))),
+                frameworks: rustphp_semantic::php::cms::frameworks::FrameworkPlugins::load(&root)
+                    .map(Arc::new),
                 schema: Default::default(),
             };
             self.php_native.reset();
@@ -76,6 +80,9 @@ impl IdeApp {
         }
         if let Some(container) = self.symfony_semantic_extension() {
             out.push(container);
+        }
+        if let Some(frameworks) = &self.orm_ui.frameworks {
+            out.push(frameworks.clone());
         }
         if let Some(project) = self.drupal_project() {
             out.push(Arc::new(

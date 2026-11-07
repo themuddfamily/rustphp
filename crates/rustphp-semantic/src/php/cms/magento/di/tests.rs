@@ -180,3 +180,116 @@ fn xml_arguments_bom_entities_comments_and_plain_text_do_not_hide_di_records() {
     let site = &s.relations[0].subject_site;
     assert_eq!(&s.sources[&site.path][site.range.clone()], "App&#92;Api");
 }
+/// Shaped like Magento_Catalog's etc/di.xml: XML prolog, schema location,
+/// comments, preferences, plugins with sortOrder and a virtual type.
+#[test]
+fn magento_catalog_shaped_di_xml_yields_preference_and_plugin_markers() {
+    let di = r#"<?xml version="1.0"?>
+<!--
+/**
+ * Copyright © Magento, Inc. All rights reserved.
+ * See COPYING.txt for license details.
+ */
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+    <preference for="Acme\Catalog\Api\ProductRepositoryInterface" type="Acme\Catalog\Model\ProductRepository" />
+    <type name="Acme\Catalog\Model\Product">
+        <plugin name="acme_catalog_product_price" type="Acme\Catalog\Plugin\ProductPricePlugin" sortOrder="10" />
+        <arguments>
+            <argument name="data" xsi:type="array">
+                <item name="cache" xsi:type="boolean">true</item>
+            </argument>
+        </arguments>
+    </type>
+    <virtualType name="Acme\Catalog\Model\VirtualLogger" type="Monolog\Logger">
+        <arguments>
+            <argument name="name" xsi:type="string">acme</argument>
+        </arguments>
+    </virtualType>
+</config>
+"#;
+    let s = snapshot(&[
+        (
+            "app/etc/config.php",
+            "<?php\nreturn [\n    'modules' => [\n        'Acme_Catalog' => 1,\n    ],\n];\n",
+        ),
+        (
+            "app/code/Acme/Catalog/etc/module.xml",
+            r#"<?xml version="1.0"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:Module/etc/module.xsd">
+    <module name="Acme_Catalog">
+        <sequence><module name="Magento_Catalog"/></sequence>
+    </module>
+</config>
+"#,
+        ),
+        ("app/code/Acme/Catalog/etc/di.xml", di),
+    ]);
+    assert!(s.errors.is_empty(), "{:?}", s.errors);
+    let preference = s
+        .for_class("Acme\\Catalog\\Api\\ProductRepositoryInterface", &[])
+        .into_iter()
+        .find(|r| r.kind == Kind::Preference)
+        .expect("preference on the interface");
+    assert_eq!(
+        preference.implementation,
+        "Acme\\Catalog\\Model\\ProductRepository"
+    );
+    assert_eq!(preference.module.as_deref(), Some("Acme_Catalog"));
+    let plugin = s
+        .for_class("Acme\\Catalog\\Model\\Product", &[])
+        .into_iter()
+        .find(|r| matches!(r.kind, Kind::Plugin { .. }))
+        .expect("plugin on the subject class");
+    assert_eq!(
+        plugin.implementation,
+        "Acme\\Catalog\\Plugin\\ProductPricePlugin"
+    );
+    assert!(matches!(
+        plugin.kind,
+        Kind::Plugin {
+            disabled: false,
+            sort_order: Some(10),
+            ..
+        }
+    ));
+    let site = plugin.implementation_site.as_ref().unwrap();
+    assert_eq!(
+        &s.sources[&site.path][site.range.clone()],
+        "Acme\\Catalog\\Plugin\\ProductPricePlugin"
+    );
+    // The plugin class itself sees the relation it implements.
+    assert!(!s
+        .for_class("Acme\\Catalog\\Plugin\\ProductPricePlugin", &[])
+        .is_empty());
+}
+/// A captured app/code project lists each declaration once.
+#[test]
+fn captured_app_code_module_lists_each_plugin_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "composer.json",
+        r#"{"require":{"magento/framework":"103.0.*"},"autoload":{"psr-4":{"Acme\\Catalog\\":"app/code/Acme/Catalog/"}}}"#,
+    );
+    write(
+        "app/etc/config.php",
+        "<?php\nreturn ['modules' => ['Acme_Catalog' => 1]];\n",
+    );
+    write(
+        "app/code/Acme/Catalog/etc/module.xml",
+        "<?xml version=\"1.0\"?>\n<config><module name=\"Acme_Catalog\"/></config>\n",
+    );
+    write(
+        "app/code/Acme/Catalog/etc/di.xml",
+        "<?xml version=\"1.0\"?>\n<config>\n    <type name=\"Acme\\Catalog\\Model\\Product\">\n        <plugin name=\"acme_catalog_product_price\" type=\"Acme\\Catalog\\Plugin\\ProductPricePlugin\" sortOrder=\"10\" />\n    </type>\n</config>\n",
+    );
+    let s = capture(root, &[]);
+    let found = s.for_class("Acme\\Catalog\\Model\\Product", &[]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+}

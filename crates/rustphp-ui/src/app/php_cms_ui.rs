@@ -1876,6 +1876,151 @@ mod tests {
         assert!(app.cms_navigation(TextSize::new(at as u32)));
     }
 
+    /// The real checkout (RUSTPHP_DRUPAL_ROOT with modules/custom/acme/acme.module).
+    #[test]
+    #[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+    fn real_drupal_untyped_hook_argument_completes_members() {
+        let root = PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let module = root.join("modules/custom/acme/acme.module");
+        let code = std::fs::read_to_string(&module).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        app.php_index.sync(Some(&root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(std::time::Instant::now() < deadline, "PHP index");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drupal_project();
+        wait(&mut app, |a| a.cms.drupal.is_some());
+        let project = app.drupal_project().unwrap();
+        eprintln!(
+            "hooks {} extensions {} form_alter {:?} acme {:?}",
+            project.hooks.len(),
+            project.extensions.len(),
+            project
+                .hooks
+                .iter()
+                .filter(|h| h.name == "form_alter")
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
+            project
+                .extensions
+                .iter()
+                .filter(|e| e.name == "acme")
+                .map(|e| e.dir.clone())
+                .collect::<Vec<_>>(),
+        );
+        let db = app.php_db();
+        eprintln!(
+            "indexed hook_form_alter: {:?}",
+            db.source().function_files("hook_form_alter")
+        );
+        app.open_file(&module);
+        let at = code.find("$form_state->").unwrap() + "$form_state->".len();
+        caret(&mut app, at);
+        let path = app.tabs[app.active.unwrap()].state.path.clone().unwrap();
+        let db = app.php_db();
+        eprintln!(
+            "type {:?}",
+            rustphp_semantic::php::query::type_at(&db, &path, TextSize::new((at - 3) as u32))
+        );
+        app.open_completion(true);
+        let l = labels(&app);
+        assert!(l.contains(&"getValue".to_string()), "{l:?}");
+    }
+
+    /// The real checkout (RUSTPHP_DRUPAL_ROOT with modules/custom/acme/acme.services.yml
+    /// ending in `class: Drupal\acme\Gr` and src/Greeter.php).
+    #[test]
+    #[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+    fn real_drupal_services_yaml_completes_module_class() {
+        let root = PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let services = root.join("modules/custom/acme/acme.services.yml");
+        let code = std::fs::read_to_string(&services).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(&root);
+        let mut app = IdeApp::new(settings, Some(root.clone()));
+        app.php_index.sync(Some(&root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(std::time::Instant::now() < deadline, "PHP index");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drupal_project();
+        wait(&mut app, |a| a.cms.drupal.is_some());
+        let project = app.drupal_project().unwrap();
+        app.open_file(&services);
+        let at = code.trim_end().len();
+        caret(&mut app, at);
+        let context =
+            rustphp_semantic::php::cms::drupal_native::yaml_context(&project, &services, &code, at);
+        eprintln!("context {:?}", context.as_ref().map(|c| c.prefix.clone()));
+        let db = app.php_db();
+        eprintln!(
+            "declared {:?} namespace files {:?}",
+            db.declared_class("Drupal\\acme\\Greeter")
+                .map(|c| c.fqn.clone()),
+            db.source().namespace_files("Drupal\\acme").map(|n| n.files)
+        );
+        app.open_completion(true);
+        let l = labels(&app);
+        assert!(l.contains(&"Drupal\\acme\\Greeter".to_string()), "{l:?}");
+    }
+
+    #[test]
+    fn drupal_untyped_hook_argument_completes_api_contract_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("composer.json", "{\"name\": \"acme/site\"}");
+        write(
+            "core/lib/Drupal.php",
+            "<?php\nclass Drupal {\n  const VERSION = '11.2.5';\n}\n",
+        );
+        write(
+            "core/lib/Drupal/Core/Form/FormStateInterface.php",
+            "<?php\nnamespace Drupal\\Core\\Form;\ninterface FormStateInterface {\n  public function getValue($key, $default = NULL);\n}\n",
+        );
+        write(
+            "core/lib/Drupal/Core/Form/form.api.php",
+            "<?php\n/**\n * Perform alterations before a form is rendered.\n */\nfunction hook_form_alter(&$form, \\Drupal\\Core\\Form\\FormStateInterface $form_state, $form_id): void {\n}\n",
+        );
+        write(
+            "modules/custom/acme/acme.info.yml",
+            "name: Acme\ntype: module\n",
+        );
+        let code = "<?php\nfunction acme_form_alter(&$form, $form_state, $form_id) {\n  $form_state->\n}\n";
+        write("modules/custom/acme/acme.module", code);
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        let mut app = IdeApp::new(settings, Some(root.to_path_buf()));
+        app.php_index.sync(Some(root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(std::time::Instant::now() < deadline, "PHP index");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drupal_project();
+        wait(&mut app, |a| a.cms.drupal.is_some());
+        app.open_file(&root.join("modules/custom/acme/acme.module"));
+        caret(&mut app, code.find("->").unwrap() + 2);
+        app.open_completion(true);
+        let l = labels(&app);
+        assert!(l.contains(&"getValue".to_string()), "{l:?}");
+    }
+
     #[test]
     fn drupal_hooks_yaml_and_completion() {
         let dir = tempfile::tempdir().unwrap();

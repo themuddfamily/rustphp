@@ -251,3 +251,138 @@ fn yaml_alias_host_ranges_callbacks_services_and_cycles() {
         "demo.page:\n  options:\n    _controller: 'Drupal\\demo\\Controller\\Page::hello'\n";
     assert!(yaml_context(&project, routes, wrong, wrong.find("hello").unwrap() + 2).is_none());
 }
+/// Real Drupal checkout (RUSTPHP_DRUPAL_ROOT): the core `hook_form_alter()`
+/// contract types an untyped custom-module implementation.
+#[test]
+#[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+fn real_drupal_form_alter_implementation_is_typed() {
+    let root = std::path::PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+    let project = Arc::new(drupal::load(&root, Some(&root)));
+    let source = Arc::new(MemorySource::new());
+    let api = root.join("core/lib/Drupal/Core/Form/form.api.php");
+    source.insert(api.clone(), &std::fs::read_to_string(&api).unwrap());
+    let module = root.join("modules/custom/acme/acme.module");
+    let text =
+        "<?php\nfunction acme_form_alter(&$form, $form_state, $form_id) {\n  $form_state;\n}\n";
+    source.insert(module.clone(), text);
+    let db = PhpDb::new(source);
+    db.add_extension(Arc::new(DrupalContext::new(project.clone())));
+    eprintln!(
+        "hooks named form_alter: {:?}; acme extension: {:?}",
+        project
+            .hooks
+            .iter()
+            .filter(|h| h.name == "form_alter")
+            .map(|h| h.path.clone())
+            .collect::<Vec<_>>(),
+        project
+            .extensions
+            .iter()
+            .filter(|e| e.name == "acme")
+            .map(|e| e.dir.clone())
+            .collect::<Vec<_>>()
+    );
+    let at = text.find("$form_state;").unwrap() + 2;
+    assert_eq!(
+        crate::php::query::type_at(&db, &module, rustphp_core::TextSize::new(at as u32)),
+        Some(PhpType::named(r"Drupal\Core\Form\FormStateInterface"))
+    );
+}
+/// The same real contract through member completion on the untyped argument.
+#[test]
+#[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+fn real_drupal_form_alter_argument_completes_members() {
+    let root = std::path::PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+    let project = Arc::new(drupal::load(&root, Some(&root)));
+    let source = Arc::new(MemorySource::new());
+    for file in [
+        "core/lib/Drupal/Core/Form/form.api.php",
+        "core/lib/Drupal/Core/Form/FormStateInterface.php",
+    ] {
+        let path = root.join(file);
+        source.insert(path.clone(), &std::fs::read_to_string(&path).unwrap());
+    }
+    let module = root.join("modules/custom/acme/acme.module");
+    let text =
+        "<?php\nfunction acme_form_alter(&$form, $form_state, $form_id) {\n  $form_state->\n}\n";
+    source.insert(module.clone(), text);
+    let db = PhpDb::new(source);
+    db.add_extension(Arc::new(DrupalContext::new(project)));
+    let at = text.find("->").unwrap() + 2;
+    let result = crate::php::completion::complete(
+        &db,
+        &module,
+        text,
+        at,
+        &crate::php::completion::CompletionOptions::default(),
+    );
+    let labels: Vec<String> = result.items.iter().map(|i| i.label.to_string()).collect();
+    assert!(labels.iter().any(|l| l == "getValue"), "{labels:?}");
+}
+/// drupal/drupal checkouts symlink vendor/drupal/core to ../../core: the
+/// indexed copy is the same contract, while a different one stays ambiguous.
+#[test]
+fn path_repository_copy_of_an_api_file_is_not_a_second_contract() {
+    let api = "<?php\n/** @param \\Drupal\\Core\\Form\\FormStateInterface $state */\nfunction hook_form_alter(array &$form, $state, $id) {}\n";
+    let build = |vendor_api: &str| {
+        let source = Arc::new(MemorySource::new());
+        source.insert("/site/core/form.api.php", api);
+        source.insert("/site/vendor/drupal/core/form.api.php", vendor_api);
+        source.insert(
+            "/site/modules/demo/demo.module",
+            "<?php\nfunction demo_form_alter($form, $state, $id) {$state;}\n",
+        );
+        let project = DrupalProject {
+            root: PathBuf::from("/site"),
+            hooks: drupal::scan_api(Path::new("/site/core/form.api.php"), api),
+            extensions: vec![Extension {
+                name: "demo".into(),
+                kind: "module".into(),
+                dir: "/site/modules/demo".into(),
+            }],
+            ..Default::default()
+        };
+        let db = PhpDb::new(source);
+        db.add_extension(Arc::new(DrupalContext::new(Arc::new(project))));
+        hints(&db, "/site/modules/demo/demo.module", "demo_form_alter").parameters
+    };
+    assert_eq!(
+        build(api).get(1).cloned().flatten(),
+        Some(PhpType::named(r"Drupal\Core\Form\FormStateInterface"))
+    );
+    let different = api.replace("FormStateInterface $state", "FormState $state");
+    assert!(build(&different).is_empty());
+}
+/// A full site has thousands of classes sharing a short prefix (`Gr…`): the
+/// module's own namespace is still offered for a qualified prefix.
+#[test]
+fn yaml_qualified_class_prefix_survives_many_same_prefix_classes() {
+    let source = Arc::new(MemorySource::new());
+    let mut crowd = String::from("<?php namespace Vendor\\Crowd;\n");
+    for i in 0..2100 {
+        crowd.push_str(&format!("class Gr{i:04} {{}}\n"));
+    }
+    source.insert("/site/vendor/crowd/Crowd.php", &crowd);
+    source.insert(
+        "/site/modules/acme/src/Greeter.php",
+        "<?php\nnamespace Drupal\\acme;\nclass Greeter {}\n",
+    );
+    let project = DrupalProject {
+        root: PathBuf::from("/site"),
+        extensions: vec![Extension {
+            name: "acme".into(),
+            kind: "module".into(),
+            dir: "/site/modules/acme".into(),
+        }],
+        ..Default::default()
+    };
+    let db = PhpDb::new(source);
+    let path = Path::new("/site/modules/acme/acme.services.yml");
+    let src = "services:\n  acme.greeter:\n    class: Drupal\\acme\\Gr\n";
+    let ctx = yaml_context(&project, path, src, src.len() - 1).unwrap();
+    let labels: Vec<_> = candidates(&db, &project, &ctx)
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
+    assert_eq!(labels, [r"Drupal\acme\Greeter"]);
+}

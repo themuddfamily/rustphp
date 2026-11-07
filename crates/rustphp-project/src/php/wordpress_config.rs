@@ -90,26 +90,28 @@ impl Config {
 /// Follow WordPress wp-load.php: installation first, then exactly one parent
 /// only when that parent is not itself another installation (wp-settings.php).
 /// Overlay None means absent; Some includes a newly created unsaved document.
-pub fn load(
-    install: &Path,
-    overlays: &BTreeMap<PathBuf, Option<String>>,
-) -> Result<Option<Config>, String> {
+/// The wp-config.php WordPress would load for `install` (see [`load`]),
+/// without reading it. The index adds it when it lies outside the project so
+/// its `define()` constants are known to inspections and completion.
+pub fn locate(install: &Path, overlays: &BTreeMap<PathBuf, Option<String>>) -> Option<PathBuf> {
     let exists = |path: &Path| {
         overlays
             .get(path)
             .map_or_else(|| path.is_file(), Option::is_some)
     };
     let own = install.join("wp-config.php");
-    let path = if exists(&own) {
-        own
-    } else if let Some(parent) = install.parent() {
-        let parent_config = parent.join("wp-config.php");
-        if exists(&parent_config) && !exists(&parent.join("wp-settings.php")) {
-            parent_config
-        } else {
-            return Ok(None);
-        }
-    } else {
+    if exists(&own) {
+        return Some(own);
+    }
+    let parent = install.parent()?;
+    let parent_config = parent.join("wp-config.php");
+    (exists(&parent_config) && !exists(&parent.join("wp-settings.php"))).then_some(parent_config)
+}
+pub fn load(
+    install: &Path,
+    overlays: &BTreeMap<PathBuf, Option<String>>,
+) -> Result<Option<Config>, String> {
+    let Some(path) = locate(install, overlays) else {
         return Ok(None);
     };
     let text = if let Some(Some(text)) = overlays.get(&path) {

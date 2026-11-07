@@ -57,6 +57,25 @@ fn version_of(level: rustphp_project::php::PhpLanguageLevel) -> (u8, u8) {
 /// Roots, filter and rules for `root` (reads composer.json, installed.json,
 /// generated autoload maps and `.rustphp/php.xml`; unpacks the stubs into
 /// `stub_cache` once).
+/// The wp-config.php of an enabled WordPress integration when no root
+/// already covers it (installation outside the project, or the config in the
+/// parent directory of a project that is the installation).
+fn wordpress_config_root(root: &Path, roots: &[PhpRoot]) -> Option<PhpRoot> {
+    let cms = rustphp_semantic::php::cms::CmsSettings::load(root);
+    if !cms.wordpress_enabled(root) {
+        return None;
+    }
+    let install = cms.wordpress_install(root)?;
+    let config = rustphp_project::php::wordpress_config::locate(
+        &install,
+        &std::collections::BTreeMap::new(),
+    )?;
+    (!roots.iter().any(|r| config.starts_with(&r.path))).then_some(PhpRoot {
+        path: config,
+        origin: PhpOrigin::IncludePath,
+    })
+}
+
 pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPlan {
     let settings = PhpProjectSettings::load(root);
     let autoload = ProjectAutoload::load(root);
@@ -134,6 +153,13 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
             PhpOrigin::IncludePath
         };
         roots.push(PhpRoot { path: dir, origin });
+    }
+    // WordPress loads wp-config.php from the installation or the directory
+    // above it: index it when it is outside every root so its `define()`
+    // constants (DB_*, WP_DEBUG, …) are declared for completion, navigation
+    // and the undefined-constant inspection.
+    if let Some(config) = wordpress_config_root(root, &roots) {
+        roots.push(config);
     }
     // Phar archives shipped in the project (tools/, bin/, the root).
     for dir in ["", "tools", "bin", "build"] {
@@ -664,6 +690,50 @@ mod tests {
         warm.sync(None, std::iter::empty());
         assert!(warm.current().is_none());
         assert!(!warm.is_dumb());
+    }
+
+    #[test]
+    fn plan_indexes_wp_config_outside_a_wordpress_plugin_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("wp");
+        write(
+            &install.join("wp-includes/version.php"),
+            "<?php\n$wp_version = '7.1';\n",
+        );
+        // WordPress also reads wp-config.php one directory above the core.
+        write(
+            &dir.path().join("wp-config.php"),
+            "<?php\ndefine( 'DB_NAME', 'site' );\ndefine( 'WP_DEBUG', true );\n$table_prefix = 'wp_';\n",
+        );
+        let root = install.join("wp-content/plugins/demo");
+        write(
+            &root.join("demo.php"),
+            "<?php\n/*\n * Plugin Name: Demo\n */\necho DB_NAME;\n",
+        );
+        let cache = dir.path().join("cache");
+        let constants = |build: &PhpIndexBuild| {
+            build
+                .index
+                .constants("DB_NAME", &build.plan.filter)
+                .iter()
+                .map(|hit| hit.file.origin.clone())
+                .collect::<Vec<_>>()
+        };
+        let enabled = build(&root, &[], &cache, None);
+        assert_eq!(constants(&enabled), vec![PhpOrigin::IncludePath]);
+        assert_eq!(
+            enabled
+                .index
+                .constants("WP_DEBUG", &enabled.plan.filter)
+                .len(),
+            1
+        );
+        // A disabled integration does not reach outside the project.
+        let mut cms = rustphp_semantic::php::cms::CmsSettings::default();
+        cms.wordpress.enabled = Some(false);
+        cms.save(&root).unwrap();
+        let disabled = build(&root, &[], &cache, None);
+        assert!(constants(&disabled).is_empty());
     }
 
     #[test]

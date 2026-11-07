@@ -485,8 +485,39 @@ pub fn candidates(db: &PhpDb, project: &DrupalProject, context: &YamlContext) ->
         }
         Mode::Class => {
             let first = context.prefix.rsplit('\\').next().unwrap_or("");
+            let mut seen = BTreeSet::new();
+            // A qualified prefix (`Drupal\mymodule\Gr`) lists its namespace
+            // first: the short-name scan below is capped and a full site has
+            // thousands of classes sharing a two-letter prefix.
+            if let Some((namespace, _)) = context.prefix.trim_start_matches('\\').rsplit_once('\\')
+            {
+                for path in db
+                    .source()
+                    .namespace_files(namespace)
+                    .map(|n| n.files)
+                    .unwrap_or_default()
+                    .iter()
+                    .take(512)
+                {
+                    for class in db.file_model(path).iter().flat_map(|m| m.classes.iter()) {
+                        if class.kind == ClassKind::Class
+                            && class.fqn.to_ascii_lowercase().starts_with(&lower)
+                            && db.declared_class(&class.fqn).is_some()
+                            && seen.insert(class.fqn.to_ascii_lowercase())
+                        {
+                            out.push(Candidate {
+                                kind: CandidateKind::Class,
+                                label: class.fqn.clone(),
+                                insert: encode(&class.fqn, context.quote),
+                                detail: String::new(),
+                            });
+                        }
+                    }
+                }
+            }
             for symbol in db.source().symbols(first, 2048) {
                 if symbol.fqn.to_ascii_lowercase().starts_with(&lower)
+                    && !seen.contains(&symbol.fqn.to_ascii_lowercase())
                     && db
                         .declared_class(&symbol.fqn)
                         .is_some_and(|c| c.kind == ClassKind::Class)
