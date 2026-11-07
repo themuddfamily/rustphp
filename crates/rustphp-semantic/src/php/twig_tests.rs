@@ -191,6 +191,72 @@ fn extension_registration_callable_signatures_filter_offsets_docs_and_navigation
     );
 }
 #[test]
+fn attribute_extensions_register_filters_and_functions_with_injected_parameters() {
+    let php = r#"<?php
+namespace Twig { class Environment {} }
+namespace Twig\Attribute { class AsTwigFilter {} class AsTwigFunction {} }
+namespace App {
+use Twig\Attribute\AsTwigFilter;
+use Twig\Attribute\AsTwigFunction;
+class User { public string $name; }
+final class Markers {
+ /** Reverse the words. */
+ #[AsTwigFilter('reverse_words')]
+ public function reverseWords(string $value, string $separator = ' '): string { return ''; }
+ #[AsTwigFunction('site_user', needsEnvironment: true)]
+ public function siteUser(\Twig\Environment $env, int $id): User { return new User; }
+ #[AsTwigFunction(name: 'hidden')]
+ private function hidden(): string { return ''; }
+ #[AsTwigFunction($dynamic)]
+ public function dynamic(): string { return ''; }
+ #[AsTwigFilter('ctx', needsContext: $unknown)]
+ public function ctx(array $context, string $value): string { return ''; }
+}
+}
+"#;
+    with_project(
+        php,
+        &[(
+            "page.twig",
+            "{{ site_ }}{{ site_user(1). }}{{ 'a b'|rev }}{{ hid }}",
+        )],
+        |p| {
+            let f = at(p, "page.twig", "{{ site_")
+                .into_iter()
+                .find(|s| s.name == "site_user")
+                .expect("site_user");
+            assert!(f.callable);
+            assert!(
+                f.detail.contains("id: int") && !f.detail.contains("env:"),
+                "{}",
+                f.detail
+            );
+            assert!(f.locations[0].path.ends_with("app.php"));
+            assert!(at(p, "page.twig", "{{ site_user(1).")
+                .iter()
+                .any(|s| s.name == "name"));
+            let filter = at(p, "page.twig", "|rev").pop().expect("reverse_words");
+            assert_eq!(filter.name, "reverse_words");
+            assert!(
+                filter.detail.contains("separator: string"),
+                "{}",
+                filter.detail
+            );
+            assert!(!filter.detail.contains("value:"));
+            assert!(filter.documentation.contains("Reverse the words"));
+            let all = at(p, "page.twig", "{{ hid");
+            assert!(
+                all.is_empty(),
+                "{:?}",
+                all.iter().map(|s| &s.name).collect::<Vec<_>>()
+            );
+            assert!(!at(p, "page.twig", "{{ site_")
+                .iter()
+                .any(|s| matches!(s.name.as_str(), "dynamic" | "ctx")));
+        },
+    );
+}
+#[test]
 fn dynamic_unused_and_conflicting_extensions_are_not_guessed() {
     let php=format!("{}\nnamespace App {{ function unused() {{ new \\Twig\\TwigFunction('unused',[Runtime::class,'find']); }} class Other extends \\Twig\\Extension\\AbstractExtension {{ function getFunctions(): array {{return [new \\Twig\\TwigFunction('person',fn(): string => ''),new \\Twig\\TwigFunction($dynamic,[Runtime::class,'find'])];}} }} }}",EXTENSIONS);
     with_project(&php, &[("page.twig", "{{  }}")], |p| {

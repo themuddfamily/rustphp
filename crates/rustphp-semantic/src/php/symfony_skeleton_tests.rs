@@ -75,7 +75,7 @@ fn twig_render_variables_entity_attributes_and_extension_symbols() {
     let (db, files) = project(&root);
     let templates_dir = root.join("templates");
     let index = templates_dir.join("post/index.html.twig");
-    let probe = "{% extends 'base.html.twig' %}{% block body %}{{ gr }} {{ greeting| }} {{ app_ }}{% for post in posts %}{{ post. }}{% endfor %}{% endblock %}";
+    let probe = "{% extends 'base.html.twig' %}{% block body %}{{ gr }} {{ greeting| }} {{ app_ }} {{ site_ }}{% for post in posts %}{{ post. }}{% endfor %}{% endblock %}";
     let templates = vec![
         (
             templates_dir.join("base.html.twig"),
@@ -114,7 +114,9 @@ fn twig_render_variables_entity_attributes_and_extension_symbols() {
     assert!(filters.iter().any(|f| f == "shout"), "{filters:?}");
     let functions = at("{{ app_");
     assert!(
-        functions.iter().any(|s| s.name == "app_version" && s.callable),
+        functions
+            .iter()
+            .any(|s| s.name == "app_version" && s.callable),
         "{:?}",
         names(&functions)
     );
@@ -122,15 +124,28 @@ fn twig_render_variables_entity_attributes_and_extension_symbols() {
         .locations
         .iter()
         .any(|l| l.path.ends_with("src/Twig/AppExtension.php"))));
+    // Twig 3.21 attribute extensions (`#[AsTwigFilter]`/`#[AsTwigFunction]`).
+    assert!(filters.iter().any(|f| f == "reverse_words"), "{filters:?}");
+    let site = at("{{ site_");
+    assert!(
+        site.iter()
+            .any(|s| s.name == "site_name" && s.detail.contains("suffix: string")),
+        "{:?}",
+        site.iter().map(|s| &s.detail).collect::<Vec<_>>()
+    );
     // `post` from `{% for post in posts %}` with `list<Post>` from the repository docblock.
     let attributes = names(&at("{{ post."));
     for name in ["id", "title", "body", "author", "comments"] {
-        assert!(attributes.iter().any(|a| a == name), "{name}: {attributes:?}");
+        assert!(
+            attributes.iter().any(|a| a == name),
+            "{name}: {attributes:?}"
+        );
     }
     // Render sites prove the controller ↔ template link.
     let sites = twig::render_sites(&p);
-    assert!(sites.iter().any(|s| s.template == index
-        && s.caller.path.ends_with("src/Controller/PostController.php")));
+    assert!(sites.iter().any(
+        |s| s.template == index && s.caller.path.ends_with("src/Controller/PostController.php")
+    ));
 }
 
 fn orm_at(db: &PhpDb, doctrine: &Doctrine, path: &Path, needle: &str) -> Vec<String> {
@@ -152,8 +167,13 @@ fn dql_select_join_and_query_builder_alias_fields() {
     let Some(root) = skeleton_root() else { return };
     let (db, _) = project(&root);
     let doctrine = Doctrine::new(&root);
-    let post = doctrine.entity(&db, "App\\Entity\\Post").expect("Post mapping");
-    assert_eq!(post.repository.as_deref(), Some("App\\Repository\\PostRepository"));
+    let post = doctrine
+        .entity(&db, "App\\Entity\\Post")
+        .expect("Post mapping");
+    assert_eq!(
+        post.repository.as_deref(),
+        Some("App\\Repository\\PostRepository")
+    );
     assert_eq!(post.table.as_deref(), Some("post"));
     let repository = root.join("src/Repository/PostRepository.php");
     // `JOIN p.author a WHERE a.` → Author fields.
@@ -168,7 +188,10 @@ fn dql_select_join_and_query_builder_alias_fields() {
     db.set_overlay(repository.clone(), &edited);
     let offset = edited.find("SELECT p.title").unwrap() + "SELECT p.".len();
     let ctx = orm_context(&db, &repository, offset, None, Some(&doctrine)).expect("SELECT p.");
-    assert_eq!(ctx.target, OrmTarget::DoctrineField("App\\Entity\\Post".into()));
+    assert_eq!(
+        ctx.target,
+        OrmTarget::DoctrineField("App\\Entity\\Post".into())
+    );
     // Entity names after FROM.
     let offset = edited.find("FROM App\\Entity\\Post p").unwrap() + "FROM App\\En".len();
     let ctx = orm_context(&db, &repository, offset, None, Some(&doctrine)).expect("FROM entity");
@@ -200,20 +223,35 @@ fn type_specific_form_options_for_core_types() {
     };
     let text = option_names("TextType");
     for name in ["label", "required", "attr", "empty_data", "trim"] {
-        assert!(text.contains(&name.to_string()), "TextType {name}: {text:?}");
+        assert!(
+            text.contains(&name.to_string()),
+            "TextType {name}: {text:?}"
+        );
     }
     assert!(!text.contains(&"choices".to_string()));
     let choice = option_names("ChoiceType");
-    for name in ["choices", "expanded", "multiple", "choice_label", "placeholder", "label"] {
-        assert!(choice.contains(&name.to_string()), "ChoiceType {name}: {choice:?}");
+    for name in [
+        "choices",
+        "expanded",
+        "multiple",
+        "choice_label",
+        "placeholder",
+        "label",
+    ] {
+        assert!(
+            choice.contains(&name.to_string()),
+            "ChoiceType {name}: {choice:?}"
+        );
     }
     let date = option_names("DateType");
     for name in ["widget", "format", "input", "years", "label"] {
-        assert!(date.contains(&name.to_string()), "DateType {name}: {date:?}");
+        assert!(
+            date.contains(&name.to_string()),
+            "DateType {name}: {date:?}"
+        );
     }
     assert!(!date.contains(&"choices".to_string()));
-    let entity = option_names("Symfony\\Bridge\\Doctrine\\Form\\Type\\EntityType")
-        .is_empty();
+    let entity = option_names("Symfony\\Bridge\\Doctrine\\Form\\Type\\EntityType").is_empty();
     let _ = entity;
     // Context inside the skeleton's PostType: `->add('status', ChoiceType::class, ['ex|'])`.
     let form = root.join("src/Form/PostType.php");
@@ -236,7 +274,9 @@ fn container_get_typing_through_di_bindings_on_real_container_interfaces() {
     )));
     let ty = db.extension_call_type(
         &db::Callee::Method {
-            receiver: &PhpType::named("Symfony\\Component\\DependencyInjection\\ContainerInterface"),
+            receiver: &PhpType::named(
+                "Symfony\\Component\\DependencyInjection\\ContainerInterface",
+            ),
             name: "get",
         },
         Some("app.newsletter"),
