@@ -436,3 +436,68 @@ return function(ContainerConfigurator $c) {$s=$c->services();$s->set('mail',Mail
     assert!(model.errors.iter().any(|error| error.contains("cycle")));
     assert!(model.type_bindings().is_empty());
 }
+#[test]
+fn marker_attributes_tag_autoconfigured_classes_and_methods_only() {
+    let root = fixture(&[
+        (
+            "src/Markers.php",
+            r#"<?php
+namespace App;
+use Symfony\Component\Console\Attribute\AsCommand;
+use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
+use Twig\Attribute\AsTwigFilter;
+#[AsCommand(name: 'app:greet')]
+class GreetCommand {}
+class Listener {
+    #[AsEventListener(event: 'kernel.request')]
+    public function onRequest(): void {}
+    #[AsEventListener(event: 'kernel.response')]
+    public function onResponse(): void {}
+}
+#[AsEventListener(event: 'kernel.request')]
+class ClassListener {}
+class Filters { #[AsTwigFilter('shout')] public function shout(): string { return ''; } }
+"#,
+        ),
+        (
+            "config/services.yaml",
+            r#"services:
+  _defaults:
+    autowire: true
+    autoconfigure: true
+  App\:
+    resource: '../src/'
+  App\ClassListener:
+    autoconfigure: false
+"#,
+        ),
+    ]);
+    let model = load(root.path(), &settings(), &[]);
+    assert!(!model.incomplete, "{:?}", model.errors);
+    assert_eq!(
+        definition(&model, "App\\GreetCommand").service.tags,
+        vec!["console.command".to_string()]
+    );
+    assert_eq!(
+        definition(&model, "App\\Listener").service.tags,
+        vec!["kernel.event_listener".to_string()]
+    );
+    assert_eq!(
+        definition(&model, "App\\Filters").service.tags,
+        vec!["twig.attribute_extension".to_string()]
+    );
+    // Explicitly non-autoconfigured definitions never receive marker tags.
+    assert!(definition(&model, "App\\ClassListener")
+        .service
+        .tags
+        .is_empty());
+    let tags = context::candidates(
+        &symfony::SymfonyProject {
+            container: model.clone(),
+            services: model.services(),
+            ..Default::default()
+        },
+        RefKind::Tag,
+    );
+    assert!(tags.iter().any(|(t, _)| t == "console.command"));
+}

@@ -34,10 +34,15 @@ fn skeleton_is_detected_and_enabled() {
     assert!(detect(&root));
     let (settings, _) = source_project(&root);
     assert!(enabled(&root, &settings));
-    let container = settings.container_path(&root).expect("compiled container XML");
+    let container = settings
+        .container_path(&root)
+        .expect("compiled container XML");
     assert!(container.ends_with("App_KernelDevDebugContainer.xml"));
     assert!(settings.console_path(&root).is_file());
-    assert!(settings.templates_dir(&root).join("base.html.twig").is_file());
+    assert!(settings
+        .templates_dir(&root)
+        .join("base.html.twig")
+        .is_file());
 }
 
 #[test]
@@ -51,7 +56,10 @@ fn routes_from_attributes_annotations_yaml_xml_and_php() {
             .unwrap_or_else(|| panic!("route {name} missing from {:?}", project.routes))
     };
     let index = by_name("post_index");
-    assert_eq!((index.path.as_str(), index.methods.as_str()), ("/post/", "GET"));
+    assert_eq!(
+        (index.path.as_str(), index.methods.as_str()),
+        ("/post/", "GET")
+    );
     assert!(index
         .location
         .as_ref()
@@ -71,7 +79,10 @@ fn routes_from_attributes_annotations_yaml_xml_and_php() {
     let text = std::fs::read_to_string(&controller).unwrap();
     let at = text.find("'post_show'").unwrap() + 1;
     let reference = context::reference_at(&controller, &text, at + 3).unwrap();
-    assert_eq!((reference.kind, reference.name.as_str()), (RefKind::Route, "post_show"));
+    assert_eq!(
+        (reference.kind, reference.name.as_str()),
+        (RefKind::Route, "post_show")
+    );
     let declaration = context::declaration(&project, &root.join("templates"), &reference).unwrap();
     assert!(declaration.path.ends_with("PostController.php"));
 }
@@ -112,7 +123,10 @@ fn services_from_yaml_xml_php_attributes_and_compiled_container() {
         .iter()
         .any(|(id, class)| id == "app.legacy_newsletter" && class == "App\\Service\\Newsletter"));
     // Compiled container services survive the merge.
-    assert!(project.service("router").is_some(), "compiled container services");
+    assert!(
+        project.service("router").is_some(),
+        "compiled container services"
+    );
     assert!(project.parameters.contains_key("kernel.project_dir"));
     // Class-name completion in YAML `class:` values.
     let yaml = root.join("config/services.yaml");
@@ -127,11 +141,17 @@ fn services_from_yaml_xml_php_attributes_and_compiled_container() {
     // `@service` completion in YAML.
     let at = text.find("'@app.newsletter'").unwrap() + 3;
     let reference = context::reference_at(&yaml, &text, at).unwrap();
-    assert_eq!((reference.kind, reference.name.as_str()), (RefKind::Service, "app.newsletter"));
+    assert_eq!(
+        (reference.kind, reference.name.as_str()),
+        (RefKind::Service, "app.newsletter")
+    );
     let services = context::candidates(&project, RefKind::Service);
     assert!(has(&services, "app.newsletter") && has(&services, "app.php_newsletter"));
     let declaration = context::declaration(&project, &root.join("templates"), &reference).unwrap();
-    assert!(declaration.path.ends_with("config/services.yaml"), "{declaration:?}");
+    assert!(
+        declaration.path.ends_with("config/services.yaml"),
+        "{declaration:?}"
+    );
 }
 
 #[test]
@@ -144,7 +164,11 @@ fn autowiring_resolves_constructor_arguments_and_di_attributes() {
         .iter()
         .filter(|w| w.service == "App\\Service\\Greeter")
         .collect();
-    assert!(!greeter.is_empty(), "no wiring for Greeter: {:?}", model.wiring.len());
+    assert!(
+        !greeter.is_empty(),
+        "no wiring for Greeter: {:?}",
+        model.wiring.len()
+    );
     let argument = |name: &str| {
         greeter
             .iter()
@@ -191,7 +215,11 @@ fn autowiring_resolves_constructor_arguments_and_di_attributes() {
 fn templates_commands_and_console_runtime() {
     let Some(root) = skeleton_root() else { return };
     let (_, project) = source_project(&root);
-    for name in ["base.html.twig", "post/index.html.twig", "post/show.html.twig"] {
+    for name in [
+        "base.html.twig",
+        "post/index.html.twig",
+        "post/show.html.twig",
+    ] {
         assert!(project.templates.iter().any(|t| t == name), "{name}");
     }
     let controller = root.join("src/Controller/PostController.php");
@@ -209,7 +237,11 @@ fn templates_commands_and_console_runtime() {
     };
     let php = which_php();
     let runtime = load_with_overlays(&root, &settings, &php, &[]);
-    assert!(runtime.command("debug:router").is_some(), "{:?}", runtime.errors);
+    assert!(
+        runtime.command("debug:router").is_some(),
+        "{:?}",
+        runtime.errors
+    );
     assert!(runtime.command("doctrine:migrations:migrate").is_some());
     assert!(runtime.route("post_index").is_some());
     assert!(runtime.route("_profiler").is_some(), "runtime-only routes");
