@@ -277,6 +277,12 @@ fn html_to_markdown(line: &str) -> String {
     let mut rest = line;
     while let Some(i) = rest.find('<') {
         out.push_str(&rest[..i]);
+        // A bare `<` (e.g. `a < b`) is not markup.
+        if !rest[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') {
+            out.push('<');
+            rest = &rest[i + 1..];
+            continue;
+        }
         let Some(end) = rest[i..].find('>') else {
             out.push_str(&rest[i..]);
             rest = "";
@@ -311,15 +317,7 @@ fn html_to_markdown(line: &str) -> String {
                     out.push_str(&format!("[{label}]({href})"));
                 }
             }
-            "/a" => {}
-            _ if !lower.is_empty()
-                && lower.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') => {}
-            _ => {
-                // A bare `<` (e.g. `a < b`): not markup.
-                out.push('<');
-                out.push_str(tag);
-                out.push('>');
-            }
+            _ => {}
         }
     }
     out.push_str(rest);
@@ -876,13 +874,14 @@ mod tests {
     #[test]
     fn stub_html_descriptions_render_as_markdown() {
         let md = super::render_doc(
-            "/**\n * Applies the <b>callback</b> to the elements.\n * <p>\n * Returns <code>a &lt; b</code> when 1 < 2.<br>\n * See <a href=\"https://php.net/x\">the manual</a>.\n * </p>\n * @param callable|null $callback <p>Callback to run.</p>\n */",
+            "/**\n * Applies the <b>callback</b> to the elements.\n * <p>\n * Returns <code>a &lt; b</code> when 1 < 2.<br>\n * Also 1 <2 and <3.\n * See <a href=\"https://php.net/x\">the manual</a>.\n * </p>\n * @param callable|null $callback <p>Callback to run.</p>\n */",
         );
         assert!(
             md.contains("Applies the **callback** to the elements."),
             "{md}"
         );
-        assert!(md.contains("Returns `a < b` when 1 < 2."), "{md}");
+        assert!(md.contains("Returns `a < b` when 1 < 2.  \n"), "{md}");
+        assert!(md.contains("1 <2 and <3"), "{md}");
         assert!(md.contains("[the manual](https://php.net/x)"), "{md}");
         assert!(md.contains("$callback` Callback to run."), "{md}");
         assert!(!md.contains("<p>") && !md.contains("</p>"), "{md}");
