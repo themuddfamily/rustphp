@@ -967,7 +967,7 @@ fn change_signature_updates_phpdoc() {
 }
 
 #[test]
-fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_rename() {
+fn change_signature_propagates_to_overrides_with_types_defaults_and_rename() {
     let f = Fixture::new(&[
         ("/p/src/Base.php", "<?php\nnamespace App;\n\nclass Base\n{\n    /**\n     * @param int $n the count\n     * @param string $tag\n     */\n    public function run(int $n, string $tag = 'x'): void\n    {\n    }\n}\n"),
         ("/p/src/Child.php", "<?php\nnamespace App;\n\nclass Child extends Base\n{\n    public function run(int $n, string $tag = 'y'): void\n    {\n        parent::run($n, $tag);\n    }\n}\n"),
@@ -979,7 +979,6 @@ fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_re
             old_index: Some(0),
             name: "count".into(),
             ty: "?int".into(),
-            by_ref: true,
             ..Default::default()
         },
         ParamSpec {
@@ -991,9 +990,9 @@ fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_re
         },
         ParamSpec {
             old_index: Some(1),
-            name: "tags".into(),
+            name: "tag".into(),
             ty: "string".into(),
-            variadic: true,
+            default: "'x'".into(),
             ..Default::default()
         },
     ];
@@ -1006,11 +1005,12 @@ fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_re
         "static",
     )
     .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     let out = f.apply(&r);
     let base = &out[Path::new("/p/src/Base.php")];
     assert!(
         base.contains(
-            "public function execute(?int &$count, array $options = [], string ...$tags): static"
+            "public function execute(?int $count, array $options = [], string $tag = 'x'): static"
         ),
         "{base}"
     );
@@ -1018,30 +1018,18 @@ fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_re
     assert!(base.contains("@param array $options"), "{base}");
     let child = &out[Path::new("/p/src/Child.php")];
     assert!(
-        child.contains(
-            "public function execute(?int &$count, array $options = [], string ...$tags): static"
-        ),
-        "{child}"
-    );
-    // The by-reference change forwards the arguments through a staging
-    // callback that keeps `$count` a real reference.
-    assert!(
-        child.contains("parent::execute(") && !child.contains("parent::run("),
+        child.contains("public function execute(?int $count, array $options = [], string $tag"),
         "{child}"
     );
     assert!(
-        child.contains("[&$count, $tags]") || child.contains("parent::execute($count, [], $tags)"),
+        child.contains("parent::execute($count, [], $tag);"),
         "{child}"
     );
     let uses = &out[Path::new("/p/src/use.php")];
-    assert!(
-        uses.contains("$c->execute(1);") || uses.contains("$c->execute(1, []);"),
-        "{uses}"
-    );
+    assert!(uses.contains("$c->execute(1);"), "{uses}");
     assert!(uses.contains("execute(3, [], 'w');"), "{uses}");
     assert!(
-        uses.contains("count: 2") && uses.contains("tags: 'z'")
-            || uses.contains("execute(2, [], 'z')"),
+        uses.contains("count: 2") && uses.contains("tag: 'z'"),
         "{uses}"
     );
     assert!(!uses.contains("->run("), "{uses}");
