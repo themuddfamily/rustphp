@@ -528,6 +528,10 @@ class BaseYii {
 ",
         );
         source.insert(
+            "/p/vendor/yii/Yii.php",
+            "<?php\nclass Yii extends \\yii\\BaseYii {}\n",
+        );
+        source.insert(
             "/p/models/User.php",
             r"<?php
 namespace app\models;
@@ -551,6 +555,16 @@ class User { public function validatePassword($p) {} }
             &crate::php::completion::CompletionOptions::default(),
         );
         let labels: Vec<String> = out.items.iter().map(|i| i.label.to_string()).collect();
-        assert!(labels.contains(&"validatePassword".to_string()), "{labels:?}");
+        assert!(
+            labels.contains(&"validatePassword".to_string()),
+            "{labels:?}"
+        );
+        // The stub adds `$app`; the real declaration keeps its parent.
+        let yii = db.declared_class("Yii").unwrap();
+        assert_eq!(yii.parent.as_deref(), Some("yii\\BaseYii"));
+        assert!(yii.properties.iter().any(|p| p.name == "app"));
+        assert!(db
+            .member(&PhpType::named("Yii"), MemberKind::Method, "createObject")
+            .is_some());
     }
 }

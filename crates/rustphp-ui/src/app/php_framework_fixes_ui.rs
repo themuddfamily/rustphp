@@ -350,8 +350,12 @@ mod tests {
     fn real_framework_projects_complete_plugin_typed_members() {
         let base = PathBuf::from(std::env::var("RUSTPHP_FW_PROJECTS").unwrap());
         for (project, file, expected) in [
-            ("cakephp", "src/Controller/SmokeController.php", "findPublished"),
-            ("yii2", "controllers/SmokeController.php", "validatePassword"),
+            (
+                "cakephp",
+                "src/Controller/SmokeController.php",
+                "findPublished",
+            ),
+            ("yii2", "controllers/SmokeController.php", "validateAuthKey"),
             ("mezzio", "src/App/src/Handler/SmokeFactory.php", "addPath"),
             ("codeigniter", "app/Controllers/Smoke.php", "activeUsers"),
         ] {
@@ -389,6 +393,22 @@ mod tests {
                 "{project}: receiver {:?}",
                 rustphp_semantic::php::query::type_at(&db, &path, TextSize::new(arrow as u32 - 1))
             );
+            let direct = rustphp_semantic::php::completion::complete(
+                &db,
+                &path,
+                &code,
+                line_end,
+                &Default::default(),
+            );
+            eprintln!(
+                "{project}: direct {:?}",
+                direct
+                    .items
+                    .iter()
+                    .map(|i| i.label.to_string())
+                    .take(10)
+                    .collect::<Vec<_>>()
+            );
             app.open_completion(true);
             let labels: Vec<String> = app
                 .completion
@@ -396,7 +416,10 @@ mod tests {
                 .iter()
                 .map(|i| i.label.to_string())
                 .collect();
-            assert!(labels.contains(&expected.to_string()), "{project}: {labels:?}");
+            assert!(
+                labels.contains(&expected.to_string()),
+                "{project}: {labels:?}"
+            );
         }
     }
 }

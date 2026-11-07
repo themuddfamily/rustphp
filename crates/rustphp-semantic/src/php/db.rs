@@ -1309,6 +1309,11 @@ impl PhpDb {
         } else {
             self.source.class_files(fqn)
         };
+        let files: Vec<_> = files.into_iter().collect();
+        // A stub only matters next to another declaration.
+        let multiple = files.len() > 1;
+        let mut stub: Option<Arc<ClassInfo>> = None;
+        let mut real: Option<Arc<ClassInfo>> = None;
         for path in files {
             if self.is_generated_model_metadata(&path) {
                 continue;
@@ -1318,9 +1323,23 @@ impl PhpDb {
                     c.fqn.eq_ignore_ascii_case(fqn)
                         && !self.is_generated_model_metadata(&c.location.path)
                 }) {
-                    return Some(c.clone());
+                    if is_autocomplete_stub(&path) {
+                        stub.get_or_insert_with(|| c.clone());
+                        continue;
+                    }
+                    if real.is_none() {
+                        real = Some(c.clone());
+                        if !multiple {
+                            break;
+                        }
+                    }
                 }
             }
+        }
+        match (real, stub) {
+            (Some(real), Some(stub)) => return Some(merge_autocomplete_stub(&real, &stub)),
+            (Some(found), None) | (None, Some(found)) => return Some(found),
+            (None, None) => {}
         }
         // Open editors' declarations not in the source (unsaved files).
         let found = self.overlay_models().into_iter().find_map(|m| {
@@ -2623,4 +2642,39 @@ class OverrideExample {
             Some(PhpType::IntLiteral(1))
         );
     }
+}
+
+/// IDE autocompletion stubs such as yii2-app's `config/__autocomplete.php`
+/// redeclare a framework class (`class Yii { @var … $app }`) only to add
+/// member types; the real declaration stays authoritative.
+fn is_autocomplete_stub(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("__autocomplete.php"))
+}
+
+/// `real` with the stub's members it does not declare itself (the stub's
+/// typed `$app` next to `Yii::createObject()` from `BaseYii`).
+fn merge_autocomplete_stub(real: &Arc<ClassInfo>, stub: &ClassInfo) -> Arc<ClassInfo> {
+    let mut merged = ClassInfo::clone(real);
+    for property in &stub.properties {
+        match merged
+            .properties
+            .iter_mut()
+            .find(|p| p.name == property.name)
+        {
+            Some(existing) => *existing = property.clone(),
+            None => merged.properties.push(property.clone()),
+        }
+    }
+    for method in &stub.methods {
+        if !merged
+            .methods
+            .iter()
+            .any(|m| m.name.eq_ignore_ascii_case(&method.name))
+        {
+            merged.methods.push(method.clone());
+        }
+    }
+    merged.mixins.extend(stub.mixins.iter().cloned());
+    Arc::new(merged)
 }
