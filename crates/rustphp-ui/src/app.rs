@@ -10375,6 +10375,7 @@ impl IdeApp {
             return;
         }
         self.draw_source_intentions(ui, i);
+        self.poll_php_completion(ui.ctx());
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
             self.php_parameter_info_frame(ui, i, &typed, caret_rect);
