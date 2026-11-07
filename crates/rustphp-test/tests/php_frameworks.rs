@@ -397,11 +397,11 @@ fn phpspec_discovery_examples_rerun_and_template() {
     let subject = root.join("src/Calc.php");
     assert_eq!(
         rustphp_test::php::related::test_candidates(&root, &subject),
-        [spec.clone()]
+        std::slice::from_ref(&spec)
     );
     assert_eq!(
         rustphp_test::php::related::subject_candidates(&root, &spec),
-        [subject.clone()]
+        std::slice::from_ref(&subject)
     );
     let source = std::fs::read_to_string(&subject).unwrap();
     let new = NewTest::for_subject(&root, &subject, &source, TestFlavour::Spec);
