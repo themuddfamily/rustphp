@@ -393,7 +393,7 @@ pub fn completion_items(sql: &str, caret: usize, objects: &[Object]) -> Vec<SqlC
     let matches = |s: &str| s.to_ascii_lowercase().starts_with(&lower);
     let referenced = referenced_tables(sql, objects);
     let mut out: Vec<SqlCompletion> = Vec::new();
-    let mut push = |out: &mut Vec<SqlCompletion>, label: &str, kind: SqlCompletionKind, rank| {
+    let push = |out: &mut Vec<SqlCompletion>, label: &str, kind: SqlCompletionKind, rank| {
         if matches(label) && !out.iter().any(|c| c.label == label) {
             out.push(SqlCompletion {
                 label: label.to_string(),
