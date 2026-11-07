@@ -135,10 +135,8 @@ pub fn baseline_command(
     let file =
         baseline_file(tool, root).ok_or_else(|| format!("{} has no baseline", tool.label()))?;
     // Without a configuration file PHPStan needs paths: `src`, else the project.
-    let configured = ["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"]
-        .iter()
-        .any(|name| root.join(name).is_file())
-        || !config.config.trim().is_empty();
+    let configured =
+        super::detected_config(root, tool).is_some() || !config.config.trim().is_empty();
     let paths: Vec<PathBuf> = if tool == QualityTool::Phpstan && !configured {
         vec![if root.join("src").is_dir() {
             root.join("src")

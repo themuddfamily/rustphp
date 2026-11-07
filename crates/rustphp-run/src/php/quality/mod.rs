@@ -10,6 +10,7 @@ pub mod command;
 mod execution;
 pub mod fixes;
 pub mod parse;
+mod rector;
 mod remote_format;
 
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ pub use command::{
 pub use execution::run_tool_cancellable;
 pub use fixes::{baseline_command, baseline_file, suppression_fix, Suppression};
 pub use parse::{parse_output, rector_diffs, RectorDiff};
+pub use rector::{apply_rector_diff, apply_unified_diff, rector_preview, RectorPreview};
 pub use remote_format::{format_command as remote_format_command, formatted_output};
 
 /// A PHP quality tool.
@@ -308,6 +310,36 @@ pub fn tool_executable(root: &Path, name: &str, explicit: &str, trusted: bool) -
         return Some(vendor);
     }
     which::which(name).ok().filter(|path| allowed(path))
+}
+
+impl QualityTool {
+    /// Project configuration files the tool reads by itself (first match wins).
+    pub fn config_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Phpcs => &[
+                ".phpcs.xml",
+                "phpcs.xml",
+                ".phpcs.xml.dist",
+                "phpcs.xml.dist",
+            ],
+            Self::PhpCsFixer => &[".php-cs-fixer.php", ".php-cs-fixer.dist.php"],
+            Self::Phpstan => &["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"],
+            Self::Psalm => &["psalm.xml", "psalm.xml.dist"],
+            Self::Phpmd => &["phpmd.xml", "phpmd.xml.dist", ".phpmd.xml"],
+            Self::Pint => &["pint.json"],
+            Self::Rector => &["rector.php"],
+            Self::Deptrac => &["deptrac.yaml", "deptrac.yml", "depfile.yaml"],
+        }
+    }
+}
+
+/// The project configuration file of `tool` found in `root`
+/// (`phpcs.xml`, `phpstan.neon`, `psalm.xml`, `rector.php`, …).
+pub fn detected_config(root: &Path, tool: QualityTool) -> Option<PathBuf> {
+    tool.config_files()
+        .iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file())
 }
 
 /// Is the tool installed in the project (`vendor/bin`)?

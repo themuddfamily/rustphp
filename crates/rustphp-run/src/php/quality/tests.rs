@@ -306,7 +306,8 @@ fn rector_and_deptrac_json() {
             .collect::<Vec<_>>(),
         vec![(
             PathBuf::from("/project/src/Controller/UserController.php"),
-            8,
+            // The `-` line of `@@ -8,7 +8,7 @@` after three context lines.
+            11,
             "LongArrayToShortArrayRector",
             true
         )]

@@ -100,10 +100,6 @@ pub struct ToolOutput {
     pub code: Option<i32>,
 }
 
-fn any_exists(root: &Path, names: &[&str]) -> bool {
-    names.iter().any(|name| root.join(name).is_file())
-}
-
 fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -131,15 +127,7 @@ pub fn tool_args(
             }
             if !custom.is_empty() {
                 args.push(format!("--standard={custom}"));
-            } else if !any_exists(
-                root,
-                &[
-                    "phpcs.xml",
-                    ".phpcs.xml",
-                    "phpcs.xml.dist",
-                    ".phpcs.xml.dist",
-                ],
-            ) {
+            } else if super::detected_config(root, tool).is_none() {
                 let standard = if config.ruleset.trim().is_empty() {
                     "PSR12"
                 } else {
@@ -168,7 +156,7 @@ pub fn tool_args(
             ]);
             if !custom.is_empty() {
                 args.push(format!("--config={custom}"));
-            } else if !any_exists(root, &[".php-cs-fixer.php", ".php-cs-fixer.dist.php"]) {
+            } else if super::detected_config(root, tool).is_none() {
                 let rules = if config.ruleset.trim().is_empty() {
                     "@PSR12"
                 } else {
@@ -189,11 +177,7 @@ pub fn tool_args(
                 "--no-progress".into(),
                 "--no-interaction".into(),
             ]);
-            let has_config = !custom.is_empty()
-                || any_exists(
-                    root,
-                    &["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"],
-                );
+            let has_config = !custom.is_empty() || super::detected_config(root, tool).is_some();
             if !custom.is_empty() {
                 args.push(format!("--configuration={custom}"));
             }
@@ -225,8 +209,13 @@ pub fn tool_args(
         QualityTool::Phpmd => {
             args.push(files.join(","));
             args.push("json".into());
+            // PHPMD has no configuration lookup: a project `phpmd.xml` is its ruleset.
+            let project = super::detected_config(root, tool)
+                .filter(|_| custom.is_empty() && config.ruleset.trim().is_empty());
             args.push(if !custom.is_empty() {
                 custom.to_string()
+            } else if let Some(project) = project {
+                path_arg(&project)
             } else if config.ruleset.trim().is_empty() {
                 "cleancode,codesize,unusedcode,naming".into()
             } else {
