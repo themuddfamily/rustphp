@@ -562,6 +562,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
     #[test]
+    fn capture_order_puts_project_supertype_files_before_other_vendor_files() {
+        let mut index = rustphp_index::php::PhpIndex::default();
+        let vendor = |name: &str| rustphp_index::php::PhpOrigin::Vendor(name.into());
+        index.insert(
+            "/p/vendor/a/Aaa.php".into(),
+            vendor("a/a"),
+            rustphp_index::php::scan("<?php namespace A; class Aaa {}"),
+        );
+        index.insert(
+            "/p/vendor/z/Model.php".into(),
+            vendor("z/z"),
+            rustphp_index::php::scan("<?php namespace Z; class Model {}"),
+        );
+        index.insert(
+            "/p/vendor/z/AuthUser.php".into(),
+            vendor("z/z"),
+            rustphp_index::php::scan("<?php namespace Z; class AuthUser extends Model {}"),
+        );
+        index.insert(
+            "/p/app/User.php".into(),
+            rustphp_index::php::PhpOrigin::Project,
+            rustphp_index::php::scan("<?php namespace App; class User extends \\Z\\AuthUser {}"),
+        );
+        let order = capture_order(&index, &Default::default());
+        assert_eq!(
+            order,
+            [
+                PathBuf::from("/p/app/User.php"),
+                PathBuf::from("/p/vendor/z/AuthUser.php"),
+                PathBuf::from("/p/vendor/z/Model.php"),
+                PathBuf::from("/p/vendor/a/Aaa.php"),
+            ]
+        );
+    }
+    #[test]
     fn newer_diagram_owner_retires_pending_eloquent_capture_even_when_hidden() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings::default();
