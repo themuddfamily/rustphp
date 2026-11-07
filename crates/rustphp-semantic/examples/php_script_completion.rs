@@ -14,11 +14,12 @@ use std::{path::Path, sync::Arc, time::Instant};
 
 fn main() {
     let samples: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(25);
+    let lines: usize = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4998);
     let mut text = String::from("<?php\n");
-    for i in 0..4998 {
+    for i in 0..lines {
         text.push_str(&format!("$value_{i:04} = {i};\n"));
     }
-    text.push_str("$result = $value_4997;\n");
+    text.push_str(&format!("$result = $value_{:04};\n", lines.saturating_sub(1)));
     let path = Path::new("/project/active.php");
     let source = Arc::new(MemorySource::new());
     source.insert(path, &text);

@@ -765,27 +765,57 @@ mod tests;
 /// `variables_at`), kept compactly: a long straight-line script (thousands
 /// of assignments at file level) would otherwise retain one full copy of an
 /// ever-growing environment per statement, quadratic in the file's length.
-/// A snapshot is either a shared full environment or its difference from
-/// the latest full one; a new full copy is taken once the difference grows
-/// past about the square root of the environment's size, so memory grows as
-/// `n·√n` instead of `n²`.
+/// A snapshot is either a shared full environment or the changes made since
+/// an earlier snapshot (its parent, shared). A new full copy is taken once
+/// the changes accumulated since the last full one reach that copy's size
+/// (or the chain gets long), so recording costs amortised O(1) per change
+/// and materialising one snapshot costs O(environment size).
 #[derive(Clone, Debug, Default)]
 pub struct Scopes {
     entries: Vec<(TextRange, Snapshot)>,
-    /// The latest full snapshot (base of new differences) and its epoch.
-    base: Option<Arc<Env>>,
-    epoch: u64,
+    /// The snapshot each live journal epoch was started at.
+    epochs: rustc_hash::FxHashMap<u64, Snapshot>,
 }
 
 #[derive(Clone, Debug)]
 enum Snapshot {
     Full(Arc<Env>),
-    Delta(Arc<Env>, Box<EnvDelta>),
+    Delta(Arc<DeltaNode>),
 }
 
-/// An environment as changes to a base: changed or added entries (`Some`)
-/// and removed ones (`None`) of the three per-variable maps, plus the small
-/// remaining fields copied as they are.
+#[derive(Debug)]
+struct DeltaNode {
+    parent: Snapshot,
+    delta: EnvDelta,
+    /// Changes accumulated since the full snapshot this chain starts at.
+    accumulated: usize,
+    /// Links back to that full snapshot.
+    depth: usize,
+    /// That full snapshot's size.
+    size: usize,
+}
+
+impl Drop for DeltaNode {
+    /// Unlinks uniquely owned parents iteratively (no recursion per link).
+    fn drop(&mut self) {
+        let mut next = std::mem::replace(&mut self.parent, Snapshot::Full(Arc::default()));
+        while let Snapshot::Delta(node) = next {
+            match Arc::try_unwrap(node) {
+                Ok(mut node) => {
+                    next = std::mem::replace(&mut node.parent, Snapshot::Full(Arc::default()));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// Longest delta chain before a full copy is taken.
+const MAX_CHAIN: usize = 256;
+
+/// An environment as changes to its parent snapshot: changed or added
+/// entries (`Some`) and removed ones (`None`) of the three per-variable maps,
+/// plus the small remaining fields copied as they are.
 #[derive(Clone, Debug)]
 struct EnvDelta {
     values: Vec<(String, Option<PhpType>)>,
@@ -829,21 +859,16 @@ fn journal_delta<V: Clone>(
 }
 
 /// Snapshot epochs are unique per process, so an environment's journal is
-/// never read against another body's base.
+/// never read against another body's snapshot.
 static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl EnvDelta {
-    /// The changes of `env` since the full snapshot of `epoch`, when its
-    /// journals are complete and short.
-    fn from_journal(base: &Env, env: &Env, epoch: u64) -> Option<EnvDelta> {
-        let size = base.values.len() + base.definitions.len();
-        let limit = 16 + (size as f64).sqrt() as usize;
-        let logged = env.values.changed_since(epoch)?.len()
-            + env.definitions.changed_since(epoch)?.len()
-            + env.callable_origins.changed_since(epoch)?.len();
-        if logged > 4 * limit {
-            return None;
-        }
+    /// The changes of `env` since the snapshot of `epoch`, when its journals
+    /// are complete.
+    fn from_journal(env: &Env, epoch: u64) -> Option<EnvDelta> {
+        env.values.changed_since(epoch)?;
+        env.definitions.changed_since(epoch)?;
+        env.callable_origins.changed_since(epoch)?;
         let mut delta = EnvDelta {
             values: Vec::new(),
             definitions: Vec::new(),
@@ -864,12 +889,14 @@ impl EnvDelta {
             &mut delta.callable_origins,
             &mut seen,
         )?;
-        (delta.values.len() + delta.definitions.len() + delta.callable_origins.len() <= limit)
-            .then_some(delta)
+        Some(delta)
     }
 
-    fn apply(&self, base: &Env) -> Env {
-        let mut env = base.clone();
+    fn len(&self) -> usize {
+        self.values.len() + self.definitions.len() + self.callable_origins.len()
+    }
+
+    fn apply_to(&self, env: &mut Env) {
         apply_delta(&mut env.values, &self.values);
         apply_delta(&mut env.definitions, &self.definitions);
         apply_delta(&mut env.callable_origins, &self.callable_origins);
@@ -879,46 +906,76 @@ impl EnvDelta {
         env.unknown = self.unknown;
         env.unknown_symbols = self.unknown_symbols;
         env.preserve_definitions = self.preserve_definitions;
-        env
-    }
-
-    fn contains_key(&self, base: &Env, name: &str) -> bool {
-        match self.values.iter().rev().find(|(key, _)| key == name) {
-            Some((_, value)) => value.is_some(),
-            None => base.contains_key(name),
-        }
     }
 }
 
 impl Snapshot {
     fn env(&self) -> Env {
+        let mut deltas = Vec::new();
+        let mut at = self;
+        let full = loop {
+            match at {
+                Snapshot::Full(env) => break env,
+                Snapshot::Delta(node) => {
+                    deltas.push(&node.delta);
+                    at = &node.parent;
+                }
+            }
+        };
+        let mut env = (**full).clone();
+        for delta in deltas.into_iter().rev() {
+            delta.apply_to(&mut env);
+        }
+        env
+    }
+
+    /// `(accumulated changes, chain depth, full size)` of this snapshot.
+    fn cost(&self) -> (usize, usize, usize) {
         match self {
-            Snapshot::Full(env) => (**env).clone(),
-            Snapshot::Delta(base, delta) => delta.apply(base),
+            Snapshot::Full(env) => (0, 0, env.values.len() + env.definitions.len()),
+            Snapshot::Delta(node) => (node.accumulated, node.depth, node.size),
+        }
+    }
+
+    fn sets(&self, name: &str) -> bool {
+        match self {
+            Snapshot::Full(env) => env.contains_key(name),
+            Snapshot::Delta(node) => node
+                .delta
+                .values
+                .iter()
+                .any(|(key, value)| key == name && value.is_some()),
         }
     }
 }
 
 impl Scopes {
     /// Records the environment after the statement at `range`; returns its
-    /// index (for [`Scopes::join_at`]). Starts a new journal on `env` when
-    /// it becomes the base of the following snapshots.
+    /// index (for [`Scopes::join_at`]). Starts a new journal on `env`, so the
+    /// next snapshot of it (or of its clones) records only later changes.
     pub fn push(&mut self, range: TextRange, env: &mut Env) -> usize {
-        let delta = self
-            .base
-            .as_ref()
-            .and_then(|base| Some((base.clone(), EnvDelta::from_journal(base, env, self.epoch)?)));
-        let snapshot = match delta {
-            Some((base, delta)) => Snapshot::Delta(base, Box::new(delta)),
-            None => {
-                let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                env.start_journal(epoch);
-                let full = Arc::new(env.clone());
-                self.base = Some(full.clone());
-                self.epoch = epoch;
-                Snapshot::Full(full)
-            }
-        };
+        let parent = (env.values.epoch != 0)
+            .then(|| self.epochs.get(&env.values.epoch))
+            .flatten()
+            .cloned();
+        let delta = parent.and_then(|parent| {
+            let delta = EnvDelta::from_journal(env, env.values.epoch)?;
+            let (accumulated, depth, size) = parent.cost();
+            let accumulated = accumulated + delta.len();
+            (accumulated <= size.max(64) && depth < MAX_CHAIN).then(|| {
+                Snapshot::Delta(Arc::new(DeltaNode {
+                    parent,
+                    delta,
+                    accumulated,
+                    depth: depth + 1,
+                    size,
+                }))
+            })
+        });
+        let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        env.start_journal(epoch);
+        let snapshot = delta.unwrap_or_else(|| Snapshot::Full(Arc::new(env.clone())));
+        self.epochs.insert(epoch, snapshot.clone());
         self.entries.push((range, snapshot));
         self.entries.len() - 1
     }
@@ -953,11 +1010,10 @@ impl Scopes {
     }
 
     /// Whether any snapshot has the variable `name` (`$this` in a method).
+    /// A snapshot holds a name only if its chain's full copy or one of its
+    /// deltas sets it, and each of those is itself a recorded snapshot.
     pub fn any_contains(&self, name: &str) -> bool {
-        self.entries.iter().any(|(_, snapshot)| match snapshot {
-            Snapshot::Full(env) => env.contains_key(name),
-            Snapshot::Delta(base, delta) => delta.contains_key(base, name),
-        })
+        self.entries.iter().any(|(_, snapshot)| snapshot.sets(name))
     }
 
     pub fn len(&self) -> usize {
