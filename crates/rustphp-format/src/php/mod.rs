@@ -95,7 +95,9 @@ pub fn php_on_type_edits(text: &str, style: &PhpStyle, offset: TextSize) -> Opti
             (token.kind().token() == Some(rustphp_syntax::php::PhpTokenKind::RBrace))
                 .then(|| {
                     token.parent_ancestors().find(|node| {
-                        rustphp_syntax::php::ast::Stmt::can_cast(node.kind())
+                        <rustphp_syntax::php::ast::Stmt as rustphp_syntax::php::ast::PhpAstNode>::can_cast(
+                                node.kind(),
+                            )
                             || matches!(
                                 node.kind().node(),
                                 Some(
