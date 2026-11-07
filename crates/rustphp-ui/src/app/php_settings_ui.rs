@@ -652,6 +652,11 @@ impl IdeApp {
                                 info.ini_scanned.len().to_string(),
                             );
                             row(ui, "Debugger:", info.debugger_label());
+                            if let Some(settings) =
+                                info.xdebug.as_ref().and_then(xdebug_settings_label)
+                            {
+                                row(ui, "Xdebug settings:", settings);
+                            }
                             row(
                                 ui,
                                 "Coverage:",
@@ -1952,9 +1957,75 @@ impl PhpSection {
     }
 }
 
+/// The probed Xdebug settings beyond its mode: where it connects
+/// (`client_host:client_port`, Xdebug 2 `remote_port`), when it starts and
+/// the IDE key — `None` when the probe reported none of them.
+fn xdebug_settings_label(x: &rustphp_project::php::probe::XdebugInfo) -> Option<String> {
+    let set = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let mut parts = Vec::new();
+    if x.major() >= 3 {
+        match (set(&x.client_host), set(&x.client_port)) {
+            (Some(host), Some(port)) => parts.push(format!("client {host}:{port}")),
+            (Some(host), None) => parts.push(format!("client {host}")),
+            (None, Some(port)) => parts.push(format!("client port {port}")),
+            (None, None) => {}
+        }
+        if let Some(start) = set(&x.start_with_request) {
+            parts.push(format!("start_with_request={start}"));
+        }
+    } else {
+        if let Some(enable) = set(&x.remote_enable) {
+            parts.push(format!("remote_enable={enable}"));
+        }
+        if let Some(port) = set(&x.remote_port) {
+            parts.push(format!("remote_port={port}"));
+        }
+    }
+    if let Some(key) = set(&x.idekey) {
+        parts.push(format!("idekey={key}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdebug_settings_label_lists_the_probed_connection_settings() {
+        use rustphp_project::php::probe::XdebugInfo;
+        let x3 = XdebugInfo {
+            version: "3.5.3".into(),
+            mode: Some("develop".into()),
+            client_host: Some("localhost".into()),
+            client_port: Some("9003".into()),
+            start_with_request: Some("default".into()),
+            idekey: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            xdebug_settings_label(&x3).as_deref(),
+            Some("client localhost:9003, start_with_request=default")
+        );
+        let x2 = XdebugInfo {
+            version: "2.9.8".into(),
+            remote_enable: Some("1".into()),
+            remote_port: Some("9000".into()),
+            idekey: Some("rustphp".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            xdebug_settings_label(&x2).as_deref(),
+            Some("remote_enable=1, remote_port=9000, idekey=rustphp")
+        );
+        assert_eq!(
+            xdebug_settings_label(&XdebugInfo {
+                version: "3.0.0".into(),
+                ..Default::default()
+            }),
+            None
+        );
+    }
 
     #[test]
     fn debugger_probe_access_rejects_changed_identity_and_project() {
