@@ -1170,9 +1170,20 @@ pub(crate) fn calls(
                 return false;
             };
             let mut queries = potential::Queries::new(ws.db, path, &root);
+            // The receiver certainty does not compare the member name: the
+            // resolved member must be this method, not a sibling.
             queries.node_certainty(call, MemberKind::Method, name, family)
                 == potential::Certainty::Confirmed
-                && matches!(target_at(&id), Some(Symbol::Member { declaring, .. }) if family.contains(&declaring.to_ascii_lowercase()))
+                && matches!(
+                    target_at(&id),
+                    Some(Symbol::Member {
+                        kind: MemberKind::Method,
+                        name: resolved,
+                        declaring,
+                        ..
+                    }) if resolved.eq_ignore_ascii_case(name)
+                        && family.contains(&declaring.to_ascii_lowercase())
+                )
         }
         (
             Some(N::NewExpr),
