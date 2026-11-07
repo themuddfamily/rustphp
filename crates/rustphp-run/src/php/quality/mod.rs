@@ -255,8 +255,30 @@ impl QualityToolsSettings {
     pub fn load(root: &Path) -> Self {
         std::fs::read(settings_path(root))
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| Self::from_json(&bytes))
             .unwrap_or_default()
+    }
+
+    /// Parses the settings file; fields a tool's entry omits take that
+    /// tool's defaults (not PHPStan's, which `ToolConfig::default` uses).
+    pub fn from_json(bytes: &[u8]) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        if let Some(tools) = value.get_mut("tools").and_then(|t| t.as_object_mut()) {
+            for (id, entry) in tools.iter_mut() {
+                let (Some(tool), Some(fields)) = (QualityTool::from_id(id), entry.as_object())
+                else {
+                    continue;
+                };
+                let mut merged = serde_json::to_value(ToolConfig::for_tool(tool)).ok()?;
+                if let Some(defaults) = merged.as_object_mut() {
+                    for (key, field) in fields {
+                        defaults.insert(key.clone(), field.clone());
+                    }
+                }
+                *entry = merged;
+            }
+        }
+        serde_json::from_value(value).ok()
     }
 
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
