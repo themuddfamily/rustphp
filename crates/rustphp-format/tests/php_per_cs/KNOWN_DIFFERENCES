@@ -1,5 +1,4 @@
 # Cases whose "PER Coding Style 2.0" preset output differs from the
 # .expected.php layout, with the reason. Remove a line once it agrees.
 05_switch_match_try  single-line match kept on one line (s5.4 does not require splitting); multi-catch '|' written without spaces (s5.6 shows 'A | B')
-11_heredoc_nowdoc    heredoc/nowdoc bodies and closing markers are kept verbatim (s10 asks for one extra indent level); re-indenting is not whitespace-only
 12_types_and_calls   'new Foo' gains no '()' (s4: parentheses MUST be present); token insertion is not done by the whitespace formatter

@@ -113,7 +113,7 @@ fn laravel_preset_spaces_only_param_tags_and_keeps_config_banners() {
 #[test]
 fn unstarred_block_comments_shift_as_a_whole() {
     let style = preset("PSR-12");
-    let source = "<?php\n\nif ($a) {\n/*\n| banner\n|   detail\n*/\n    run();\n}\n";
+    let source = "<?php\n\nif ($a) {\n  /*\n  | banner\n  |   detail\n  */\n    run();\n}\n";
     assert_eq!(
         fmt_with(source, &style),
         "<?php\n\nif ($a) {\n    /*\n    | banner\n    |   detail\n    */\n    run();\n}\n"

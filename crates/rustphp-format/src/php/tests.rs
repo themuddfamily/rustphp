@@ -1128,7 +1128,8 @@ fn phpdoc_name_text_alignment_spacing_and_blank_line_controls() {
     let first = out.lines().find(|line| line.contains("First")).unwrap();
     let second = out.lines().find(|line| line.contains("Second")).unwrap();
     assert_eq!(first.find("First"), second.find("Second"));
-    assert!(out.contains("Second\n *\n * @return  int"), "{out}");
+    // The Spaces options apply to @param tags only.
+    assert!(out.contains("Second\n *\n * @return int "), "{out}");
     assert!(!out.contains("*\n *\n * @param"), "{out}");
     let inline = stable_with(
         "<?php\n/** @param int $x Text */\nfunction f($x) {}\n",

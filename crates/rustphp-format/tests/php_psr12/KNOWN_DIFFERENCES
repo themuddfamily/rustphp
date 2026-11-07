@@ -13,7 +13,6 @@
 12_interfaces      blank lines around classes and members
 13_enums           blank line before a method; space in 'match (' (SPACE_BEFORE_SWITCH_PARENTHESES)
 15_blank_lines     blank-line caps (KEEP_BLANK_LINES_*), blank lines around classes/methods
-16_new_and_static  'new Foo' -> 'new Foo()' (new_with_parentheses, not whitespace)
 21_attributes      space after ':' of named arguments; @PSR12 keeps it as written
 22_named_args      space after ':' of named arguments; @PSR12 keeps it as written
 23_multiline_args  blank line before a top-level function

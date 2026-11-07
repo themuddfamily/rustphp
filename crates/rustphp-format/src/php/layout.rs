@@ -568,8 +568,10 @@ impl<'a> Layout<'a> {
         let mut previous_ends_line = true;
         for element in node.children_with_tokens().skip(1) {
             let (text, token) = match &element {
-                NodeOrToken::Token(token) => (token.text().to_string(), Some(token.clone())),
-                NodeOrToken::Node(inner) => (inner.text().to_string(), None),
+                rustphp_syntax::rowan::NodeOrToken::Token(token) => {
+                    (token.text().to_string(), Some(token.clone()))
+                }
+                rustphp_syntax::rowan::NodeOrToken::Node(inner) => (inner.text().to_string(), None),
             };
             let kind = token.as_ref().and_then(|t| t.kind().token());
             let rewritable = matches!(kind, Some(T::EncapsedAndWhitespace | T::EndHeredoc));
