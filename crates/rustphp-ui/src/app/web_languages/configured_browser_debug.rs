@@ -12,7 +12,9 @@
 //! RUSTPHP_LARAVEL_VITE_PROJECT=<Laravel skeleton with vendor/ and node_modules/> \
 //! cargo test -p rustphp-ui --lib configured_browser_debug -- --ignored --nocapture
 //! ```
-//! Needs `php` on `PATH`. The fixture is copied (its `node_modules` linked).
+//! Needs `php` on `PATH`. The fixture is copied (its `node_modules` linked);
+//! `RUSTPHP_BROWSER_DAP_KEEP=1` keeps the copy with its stored configuration
+//! and breakpoint (the URL names this run's port).
 use super::*;
 use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 use std::time::{Duration, Instant};
@@ -222,6 +224,14 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
         type_options: Some(spec),
         ..Default::default()
     };
+    // Stored like the Run/Debug Configurations dialog does (selected), with
+    // the breakpoint in the workspace, so a kept project reopens ready to debug.
+    {
+        let project = app.project.as_mut().unwrap();
+        project.run_configs.upsert(cfg.clone());
+        project.run_configs.save(&root).unwrap();
+    }
+    app.save_workspace();
     assert!(app.launch_configuration_type(&cfg, crate::run_context::RunMode::Debug));
 
     let context = egui::Context::default();
@@ -334,5 +344,9 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
             describe(&app)
         );
         std::thread::sleep(Duration::from_millis(10));
+    }
+    if std::env::var_os("RUSTPHP_BROWSER_DAP_KEEP").is_some() {
+        // For an Xvfb screenshot: `php -S` on the kept `app` and `--action Debug`.
+        eprintln!("kept project: {}", directory.keep().display());
     }
 }
