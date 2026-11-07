@@ -644,10 +644,11 @@ fn related_symbol_links_the_helper_duplicated_user_model_to_its_migration() {
     let offset = src.find("class User").unwrap() + "class ".len();
     let hits = graph.related(&project, &user, TextSize::new(offset as u32));
     assert!(
-        hits.iter().any(|h| h.kind == crate::php::related::Kind::Migration
-            && h.location
-                .path
-                .ends_with("database/migrations/0001_01_01_000000_create_users_table.php")),
+        hits.iter()
+            .any(|h| h.kind == crate::php::related::Kind::Migration
+                && h.location
+                    .path
+                    .ends_with("database/migrations/0001_01_01_000000_create_users_table.php")),
         "{hits:?}"
     );
 }
