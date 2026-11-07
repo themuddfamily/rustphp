@@ -116,7 +116,7 @@ _rustphp_commands() {
     'test:run tests for continuous integration'
     'diff:compare two or three files'
     'merge:three-way merge into an output file'
-    'format:reformat Python files without a window'
+    'format:reformat source files without a window'
     'inspect:run the inspections over a project'
     'lsp:run the language server over stdio'
     'remote-server:run the explicitly admitted Gateway engine over stdio'
@@ -232,7 +232,7 @@ complete -c rustphp -n "__fish_seen_subcommand_from http" -l request -x
 complete -c rustphp -n "__fish_seen_subcommand_from http" -l var -x
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a diff -d 'Compare two or three files'
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a merge -d 'Three-way merge into an output file'
-complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a format -d 'Reformat Python files without a window'
+complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a format -d 'Reformat source files without a window'
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a lsp -d 'Run the language server over stdio'
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a inspect -d 'Run the inspections over a project'
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -a remote-server -d 'Run the admitted Gateway engine over stdio'
@@ -333,13 +333,85 @@ Register-ArgumentCompleter -Native -CommandName rustphp, rustphp.exe, rustphp.cm
 }
 "#;
 
-/// The completion script for `shell`.
-pub fn script(shell: Shell) -> &'static str {
+/// The completion script for `shell`. The PHP-only CLI has no `test` command
+/// (it drives Python test frameworks), so its scripts leave it and its
+/// Python-only flags out.
+pub fn script(shell: Shell) -> String {
+    let full = full_script(shell);
+    if cfg!(feature = "python") {
+        return full.to_owned();
+    }
+    let mut text = full.to_owned();
+    for (old, new) in python_test_edits(shell) {
+        text = text.replace(old, new);
+    }
+    text
+}
+
+fn full_script(shell: Shell) -> &'static str {
     match shell {
         Shell::Bash => BASH,
         Shell::Zsh => ZSH,
         Shell::Fish => FISH,
         Shell::PowerShell => POWERSHELL,
+    }
+}
+
+/// Exact edits that remove the Python `test` command from a script (each one
+/// must match; a test checks that).
+fn python_test_edits(shell: Shell) -> &'static [(&'static str, &'static str)] {
+    match shell {
+        Shell::Bash => &[
+            ("\"http test diff", "\"http diff"),
+            (
+                "        --framework)\n            COMPREPLY=($(compgen -W \"auto pytest unittest doctest nose nose2 trial tox behave lettuce\" -- \"$cur\")); return ;;\n",
+                "",
+            ),
+            (
+                "        --project|--cwd)\n            COMPREPLY=($(compgen -d -- \"$cur\")); return ;;\n",
+                "",
+            ),
+            (
+                "        --interpreter|--junit)\n            COMPREPLY=($(compgen -f -- \"$cur\")); return ;;\n",
+                "",
+            ),
+            ("|--python-option)", ")"),
+            (
+                "        test)\n            if [[ $cur == -* ]]; then\n                COMPREPLY=($(compgen -W \"--project --framework --interpreter --cwd --python-option --env --no-inherit-env --timeout --json --junit -- -h $global\" -- \"$cur\"))\n            else\n                COMPREPLY=($(compgen -f -- \"$cur\"))\n            fi ;;\n",
+                "",
+            ),
+        ],
+        Shell::Zsh => &[
+            ("    'test:run tests for continuous integration'\n", ""),
+            (
+                "        test)\n          _arguments '--project[project root]:directory:_directories' \\\n            '--framework[test framework]:framework:(auto pytest unittest doctest nose nose2 trial tox behave lettuce)' \\\n            '--interpreter[Python executable]:file:_files' '--cwd[working directory]:directory:_directories' \\\n            '*--python-option[interpreter argv]:argument:' '*--env[environment override]:NAME=value:' \\\n            '--no-inherit-env[empty initial environment]' '--timeout[deadline]:seconds:' \\\n            '--json[JSON results]' '--junit[JUnit report]:file:_files' '*:target:_files' && ret=0 ;;\n",
+                "",
+            ),
+            ("(http test diff", "(http diff"),
+        ],
+        Shell::Fish => &[
+            ("http test diff", "http diff"),
+            (
+                "complete -c rustphp -n \"not __fish_seen_subcommand_from $commands\" -a test -d 'Run tests for CI'\n",
+                "",
+            ),
+            (
+                "complete -c rustphp -n \"__fish_seen_subcommand_from test\" -l project -r -a '(__fish_complete_directories)'\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -l cwd -r -a '(__fish_complete_directories)'\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -l framework -x -a 'auto pytest unittest doctest nose nose2 trial tox behave lettuce'\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -l interpreter -r -F\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -l junit -r -F\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -l python-option -x\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -l no-inherit-env\ncomplete -c rustphp -n \"__fish_seen_subcommand_from test\" -F\n",
+                "",
+            ),
+            ("__fish_seen_subcommand_from http test\"", "__fish_seen_subcommand_from http\""),
+        ],
+        Shell::PowerShell => &[
+            ("'http', 'test', 'diff'", "'http', 'diff'"),
+            (
+                "        'test' = @('--project', '--framework', '--interpreter', '--cwd', '--python-option', '--env', '--no-inherit-env', '--timeout', '--json', '--junit', '--', '-h')\n",
+                "",
+            ),
+            (
+                "        '--framework' = @('auto', 'pytest', 'unittest', 'doctest', 'nose', 'nose2', 'trial', 'tox', 'behave', 'lettuce')\n",
+                "",
+            ),
+        ],
     }
 }
 
@@ -357,8 +429,6 @@ mod tests {
             for opt in [
                 "config-dir",
                 "headless",
-                "framework",
-                "junit",
                 "system-dir",
                 "log-dir",
                 "disable-plugins",
@@ -372,6 +442,32 @@ mod tests {
             }
         }
         assert!(script(Shell::Zsh).starts_with("#compdef rustphp"));
+    }
+
+    #[test]
+    fn php_only_scripts_leave_out_the_python_test_command() {
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+            let full = full_script(shell);
+            for (old, _) in python_test_edits(shell) {
+                assert!(full.contains(old), "{shell:?}: stale edit {old:?}");
+            }
+            let s = script(shell);
+            for python in [
+                "pytest",
+                "framework",
+                "python-option",
+                "interpreter",
+                "junit",
+            ] {
+                assert_eq!(
+                    s.contains(python),
+                    cfg!(feature = "python"),
+                    "{shell:?}: {python}"
+                );
+            }
+            assert!(full.contains("http test"));
+            assert_eq!(s.contains("http test"), cfg!(feature = "python"));
+        }
     }
 
     /// Syntax-checks the scripts with the shells that are installed.
