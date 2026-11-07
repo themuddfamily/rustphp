@@ -277,10 +277,9 @@ pub fn php_style_preview(style: &PhpStyle, tab: Tab) -> String {
         out: String::new(),
         depth: 0,
     };
+    // The code starts on the line after `<?php` either way (the sample is
+    // a file, not an inline tag); the option only adds the blank lines.
     p.out.push_str("<?php\n");
-    if style.flag("NEW_LINE_AFTER_PHP_OPENING_TAG") {
-        p.out.push('\n');
-    }
     p.blank(style.number("BLANK_LINES_AFTER_OPENING_TAG"));
     p.line("namespace App\\Billing;");
     p.blank(
@@ -627,7 +626,9 @@ mod tests {
         // The Other tab shows Optimize Imports: sorted, unused removed, slash stripped.
         let other = php_style_preview_formatted(&PhpStyle::preset("PSR-12").unwrap(), Tab::Other);
         assert!(!other.contains("Models\\Order"), "{other}");
-        assert!(other.contains("use App\\Contracts\\Payable;\nuse App\\Models\\Document;\n\nuse function App\\Support\\money;"), "{other}");
+        assert!(!other.contains("money"), "unused function import: {other}");
+        assert!(other.contains("use App\\Contracts\\Payable;\nuse App\\Models\\Document;\n\nfinal class"), "{other}");
+        assert!(other.starts_with("<?php\n\nnamespace"), "{other}");
     }
 
     #[test]

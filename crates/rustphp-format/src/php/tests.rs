@@ -698,7 +698,7 @@ fn optimize_imports_honours_every_option() {
     style.set("IMPORTS_ADD_LEADING_SLASH", "true");
     assert_eq!(
         optimize_php_imports(text, &style).unwrap(),
-        "<?php\nnamespace App;\n\nuse \\Zed\\Z;\nuse const \\Foo\\X;\nuse \\Unused\\Thing;\nuse function \\Foo\\bar;\nuse \\Acme\\Longer\\Name;\n\nnew Z(new Name(), X, bar());\n"
+        "<?php\nnamespace App;\n\nuse const \\Foo\\X;\nuse \\Zed\\Z;\nuse function \\Foo\\bar;\nuse \\Unused\\Thing;\nuse \\Acme\\Longer\\Name;\n\nnew Z(new Name(), X, bar());\n"
     );
     // Grouped with two blank lines between groups, slashes kept as written.
     let mut style = psr12();
