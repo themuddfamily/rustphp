@@ -363,6 +363,34 @@ fn named_arguments_doc_comments_and_array_keys() {
     assert_eq!(find(&c, "column:").unwrap().1.insert, "column: ");
     let c = basic(&db, "<?php\n/**\n * @pa|\n */\nfunction f($a) {}\n");
     assert!(labels(&c).contains(&"param".into()));
+    let c = basic(&db, "<?php\n/**\n * @psalm-sup|\n */\nfunction f($a) {}\n");
+    assert!(
+        labels(&c).contains(&"psalm-suppress".into()),
+        "{:?}",
+        labels(&c)
+    );
+    let c = basic(
+        &db,
+        "<?php\n/**\n * @phpstan-ign|\n */\nfunction f($a) {}\n",
+    );
+    assert!(
+        labels(&c).contains(&"phpstan-ignore-next-line".into()),
+        "{:?}",
+        labels(&c)
+    );
+    let c = basic(&db, "<?php\n/**\n * @dataProv|\n */\nfunction f($a) {}\n");
+    assert_eq!(labels(&c), vec!["dataProvider"]);
+    let c = basic(&db, "<?php\n/**\n * {@inh|\n */\nfunction f($a) {}\n");
+    assert!(
+        labels(&c).contains(&"inheritDoc".into()),
+        "{:?}",
+        labels(&c)
+    );
+    let c = basic(
+        &db,
+        "<?php\n/**\n * @phpstan-assert Stri|\n */\nfunction f($a) {}\n",
+    );
+    assert!(labels(&c).contains(&"string".into()), "{:?}", labels(&c));
     let c = basic(&db, "<?php\n/**\n * @param Stri|\n */\nfunction f($a) {}\n");
     assert!(labels(&c).contains(&"string".into()), "{:?}", labels(&c));
     let c = basic(

@@ -2061,6 +2061,100 @@ const DOC_TAGS: &[&str] = &[
     "source",
     "filesource",
     "ignore",
+    "generated",
+    "experimental",
+    // Psalm / PHPStan.
+    "psalm-suppress",
+    "psalm-assert",
+    "psalm-assert-if-true",
+    "psalm-assert-if-false",
+    "psalm-template",
+    "psalm-template-covariant",
+    "psalm-import-type",
+    "psalm-immutable",
+    "psalm-pure",
+    "psalm-mutation-free",
+    "psalm-external-mutation-free",
+    "psalm-readonly",
+    "psalm-internal",
+    "psalm-consistent-constructor",
+    "psalm-param-out",
+    "psalm-self-out",
+    "psalm-this-out",
+    "psalm-if-this-is",
+    "psalm-require-extends",
+    "psalm-require-implements",
+    "psalm-seal-properties",
+    "psalm-no-seal-properties",
+    "psalm-method",
+    "psalm-property",
+    "psalm-property-read",
+    "psalm-property-write",
+    "psalm-trace",
+    "psalm-ignore-nullable-return",
+    "psalm-ignore-falsable-return",
+    "phpstan-ignore",
+    "phpstan-ignore-line",
+    "phpstan-ignore-next-line",
+    "phpstan-assert",
+    "phpstan-assert-if-true",
+    "phpstan-assert-if-false",
+    "phpstan-template",
+    "phpstan-template-covariant",
+    "phpstan-template-contravariant",
+    "phpstan-import-type",
+    "phpstan-extends",
+    "phpstan-implements",
+    "phpstan-use",
+    "phpstan-method",
+    "phpstan-property",
+    "phpstan-property-read",
+    "phpstan-property-write",
+    "phpstan-param-out",
+    "phpstan-self-out",
+    "phpstan-this-out",
+    "phpstan-pure",
+    "phpstan-impure",
+    "phpstan-immutable",
+    "phpstan-readonly",
+    "phpstan-consistent-constructor",
+    "phpstan-require-extends",
+    "phpstan-require-implements",
+    "phpstan-sealed",
+    "phpstan-internal",
+    // PHPUnit / testing frameworks.
+    "test",
+    "testdox",
+    "testWith",
+    "dataProvider",
+    "depends",
+    "group",
+    "covers",
+    "coversNothing",
+    "coversDefaultClass",
+    "before",
+    "after",
+    "beforeClass",
+    "afterClass",
+    "requires",
+    "runInSeparateProcess",
+    "runTestsInSeparateProcesses",
+    "preserveGlobalState",
+    "backupGlobals",
+    "backupStaticAttributes",
+    "doesNotPerformAssertions",
+    "small",
+    "medium",
+    "large",
+    "ticket",
+    "codeCoverageIgnore",
+    "codeCoverageIgnoreStart",
+    "codeCoverageIgnoreEnd",
+    // Tooling and frameworks.
+    "SuppressWarnings",
+    "phpcsSuppress",
+    "no-named-arguments",
+    "serial",
 ];
 const TYPE_TAGS: &[&str] = &[
     "param",
@@ -2083,6 +2177,27 @@ const TYPE_TAGS: &[&str] = &[
     "phpstan-param",
     "phpstan-return",
     "phpstan-var",
+    "phpstan-param-out",
+    "phpstan-assert",
+    "phpstan-assert-if-true",
+    "phpstan-assert-if-false",
+    "phpstan-extends",
+    "phpstan-implements",
+    "phpstan-use",
+    "phpstan-method",
+    "phpstan-property",
+    "phpstan-self-out",
+    "psalm-param-out",
+    "psalm-assert",
+    "psalm-assert-if-true",
+    "psalm-assert-if-false",
+    "psalm-method",
+    "psalm-property",
+    "psalm-self-out",
+    "psalm-require-extends",
+    "psalm-require-implements",
+    "phpstan-require-extends",
+    "phpstan-require-implements",
     "uses",
 ];
 
@@ -2102,8 +2217,13 @@ fn doc_completion(
         .max(doc_start);
     let line = &text[line_start..offset];
     let word = word_at(text, offset);
-    // `@ta|`.
-    let tag_start = word.start;
+    // `@ta|`, `@psalm-su|` (tag names may contain `-`).
+    let tag_start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '-' || *c == '_')
+        .last()
+        .map_or(offset, |(i, _)| i);
     if text[..tag_start].ends_with('@') && !word.dollar {
         out.prefix_start = TextSize::new(tag_start as u32);
         for tag in DOC_TAGS {
@@ -2116,7 +2236,7 @@ fn doc_completion(
             it.priority = 20;
             out.push(it, None);
         }
-        filter(out, word.ident, false);
+        filter(out, &text[tag_start..offset], false);
         return;
     }
     let trimmed = line.trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '/');

@@ -792,8 +792,9 @@ impl IdeApp {
                         follow = Some(url);
                     }
                 }
+                // PHP documentation is Markdown (`php::docs::render_doc`).
                 #[cfg(not(feature = "python"))]
-                ui.label(egui::RichText::new(doc).size(font));
+                crate::markdown_view::render_markdown(ui, &self.theme, doc, font);
             } else {
                 ui.label(egui::RichText::new(doc).monospace().size(font));
             }

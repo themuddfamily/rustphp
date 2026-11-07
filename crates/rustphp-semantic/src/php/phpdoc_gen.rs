@@ -668,6 +668,23 @@ mod tests {
     const CODE: &str = "<?php\nnamespace App;\n\nclass Service\n{\n    private $count = 0;\n\n    public function load(Repo $repo, $id = 1, string ...$tags)\n    {\n        try {\n            Repo::check();\n        } catch (Denied $e) {\n        }\n        if (!$id) {\n            throw new \\InvalidArgumentException();\n        }\n        return $repo->find($id);\n    }\n\n    public function __construct(int $a) {}\n}\n";
 
     #[test]
+    fn this_method_calls_propagate_documented_throws() {
+        let code = "<?php\nnamespace App;\nclass Store\n{\n    /**\n     * @throws \\RuntimeException\n     */\n    public function find(int $id): ?User\n    {\n        if ($id < 0) {\n            throw new \\RuntimeException('negative');\n        }\n        return null;\n    }\n\n    public function names(array $rows, $limit = 10)\n    {\n        return $this->find($limit);\n    }\n}\n";
+        let db = db(code);
+        let at = TextSize::new(code.find("function names").unwrap() as u32);
+        let tags = doc_tags(&db, Path::new("/p/main.php"), at, DocOptions::default()).unwrap();
+        assert_eq!(
+            tags,
+            vec![
+                "@param array $rows",
+                "@param int $limit",
+                "@return ?User",
+                "@throws \\RuntimeException",
+            ]
+        );
+    }
+
+    #[test]
     fn tags_from_types_inference_and_throws() {
         let db = db(CODE);
         let path = Path::new("/p/main.php");
