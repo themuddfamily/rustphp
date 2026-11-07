@@ -147,6 +147,40 @@ fn sqlite_tables(schemas: &[rustphp_db::laravel_schema::SqliteSchema]) -> Vec<Ca
     out
 }
 
+/// The cached schema the Eloquent provider binds to, or `None` to keep the
+/// migration-derived columns. Explicit connection bindings (when enabled) are
+/// authoritative, even when they capture nothing; the default-on SQLite source
+/// only adds tables the bindings lack and, alone, applies only when the
+/// project's SQLite files actually hold tables.
+fn compose_cached(
+    options: &Options,
+    catalogs: &Catalogs<'_>,
+    revision: u64,
+    sqlite: impl FnOnce() -> Vec<CachedTable>,
+) -> Option<CachedSchema> {
+    let mut captured = if options.enabled {
+        snapshot(options, catalogs, revision)
+    } else {
+        CachedSchema {
+            revision,
+            tables: Vec::new(),
+        }
+    };
+    if options.sqlite {
+        // Explicitly bound catalogs stay authoritative over the SQLite file.
+        for table in sqlite() {
+            if !captured
+                .tables
+                .iter()
+                .any(|t| t.name == table.name && t.connection == table.connection)
+            {
+                captured.tables.push(table);
+            }
+        }
+    }
+    (options.enabled || !captured.tables.is_empty()).then_some(captured)
+}
+
 type Catalogs<'a> = Vec<(&'a Source, Vec<&'a [Object]>)>;
 type TableSignature = (String, Vec<(String, String, bool)>);
 
@@ -282,21 +316,13 @@ impl IdeApp {
         if self.orm_ui.schema.key == Some(key) {
             return;
         }
-        let mut captured = ((options.enabled || options.sqlite) && admitted)
-            .then(|| snapshot(&options, &catalogs, key));
-        if let Some(captured) = captured.as_mut().filter(|_| options.sqlite) {
-            // Explicitly bound catalogs stay authoritative over the SQLite file.
-            let schemas = rustphp_db::laravel_schema::sqlite_schemas(&root);
-            for table in sqlite_tables(&schemas) {
-                if !captured
-                    .tables
-                    .iter()
-                    .any(|t| t.name == table.name && t.connection == table.connection)
-                {
-                    captured.tables.push(table);
-                }
-            }
-        }
+        let captured = if admitted {
+            compose_cached(&options, &catalogs, key, || {
+                sqlite_tables(&rustphp_db::laravel_schema::sqlite_schemas(&root))
+            })
+        } else {
+            None
+        };
         provider.set_cached_schema(captured);
         self.orm_ui.schema.key = Some(key);
         self.php_native.reset();
@@ -510,6 +536,45 @@ mod tests {
         assert_eq!(tables[1].connection.as_deref(), Some("archive"));
         let json: Options = serde_json::from_str("{}").unwrap();
         assert!(json.sqlite && !json.enabled);
+    }
+    #[test]
+    fn sqlite_source_without_tables_keeps_migration_columns() {
+        let table = |name: &str| CachedTable {
+            connection: None,
+            name: name.into(),
+            columns: Vec::new(),
+        };
+        let defaults = Options::default();
+        // Regression: the default-on SQLite source with no database file must
+        // not install an empty cached schema that hides migration columns.
+        assert!(compose_cached(&defaults, &Vec::new(), 1, Vec::new).is_none());
+        let found = compose_cached(&defaults, &Vec::new(), 2, || vec![table("users")]).unwrap();
+        assert_eq!(found.tables.len(), 1);
+        assert_eq!(found.revision, 2);
+        // Disabled explicit bindings never contribute tables.
+        let source = Source {
+            id: 1,
+            ..Default::default()
+        };
+        let objects = vec![object("public", "bigint")];
+        let rows = vec![(&source, vec![objects.as_slice()])];
+        let disabled = Options {
+            enabled: false,
+            bindings: vec![Binding {
+                source: 1,
+                ..Default::default()
+            }],
+            sqlite: true,
+        };
+        assert!(compose_cached(&disabled, &rows, 3, Vec::new).is_none());
+        // Enabled bindings stay authoritative even when they capture nothing.
+        let enabled = Options {
+            enabled: true,
+            bindings: Vec::new(),
+            sqlite: false,
+        };
+        let empty = compose_cached(&enabled, &Vec::new(), 4, || unreachable!()).unwrap();
+        assert!(empty.tables.is_empty());
     }
     fn object(namespace: &str, data_type: &str) -> Object {
         Object {
