@@ -988,6 +988,8 @@ impl IdeApp {
                         });
                     }
                     PhpRefactorKind::PullUp => {
+                        ui.label(crate::i18n::tr_static("Members to pull up (comma separated):"));
+                        ui.text_edit_singleline(&mut st.params);
                         ui.checkbox(&mut st.flag, crate::i18n::tr_static("Make abstract (keep the implementation here)"));
                     }
                     PhpRefactorKind::PushDown => {
