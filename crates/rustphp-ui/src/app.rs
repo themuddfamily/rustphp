@@ -2199,7 +2199,7 @@ impl IdeApp {
     fn refresh_git(&mut self, now: f64) {
         if !self.builtin_plugin_enabled("git") {
             if let Some(project) = self.project.as_mut() {
-                project.tree.vcs_status.clear();
+                project.tree.vcs_status = Default::default();
                 project.git_branch = None;
             }
             self.vcs_status_feeds.clear();

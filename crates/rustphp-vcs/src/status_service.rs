@@ -44,7 +44,7 @@ pub struct StatusSnapshot {
     /// Changed files, sorted by path.
     pub entries: Vec<StatusEntry>,
     /// Per-path status including propagated directory status.
-    pub map: HashMap<PathBuf, FileStatus>,
+    pub map: Arc<HashMap<PathBuf, FileStatus>>,
     /// Current branch (status bar), read with the same refresh.
     pub branch: Option<String>,
     /// Increases with every published snapshot.
@@ -451,7 +451,7 @@ fn run(shared: Arc<Shared>) {
         }
         let (mut entries, branch) = computed.unwrap_or_default();
         entries.sort_by(|a, b| a.path.cmp(&b.path));
-        let map = status_map_of(&shared.root, &entries);
+        let map = Arc::new(status_map_of(&shared.root, &entries));
         match job {
             Job::Full => {
                 state.stats.full_runs += 1;

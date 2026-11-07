@@ -34,7 +34,11 @@ impl VcsStatusFeeds {
 
     /// Handles for the project repository (first) and the other mapped Git
     /// roots; workers of roots no longer in use stop.
-    fn sync(&mut self, main: &Path, mapped: &[PathBuf]) -> Vec<StatusHandle> {
+    fn sync<'a>(
+        &mut self,
+        main: &Path,
+        mapped: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Vec<StatusHandle> {
         let mut roots = vec![main.to_path_buf()];
         for root in mapped {
             if root == main {
@@ -140,7 +144,7 @@ impl IdeApp {
         }
         let handles = self
             .vcs_status_feeds
-            .sync(git.root(), &self.vcs_workspace.mappings.roots);
+            .sync(git.root(), self.vcs_workspace.mappings.roots.iter());
         if forced {
             for handle in &handles {
                 handle.invalidate();
@@ -162,16 +166,26 @@ impl IdeApp {
         }
         self.vcs_status_feeds.applied = current;
         let snapshots: Vec<_> = handles.iter().map(StatusHandle::snapshot).collect();
-        let mut status = snapshots[0].map.clone();
-        for snapshot in &snapshots[1..] {
-            status.extend(snapshot.map.iter().map(|(k, v)| (k.clone(), *v)));
-        }
-        status.retain(|path, _| {
-            self.vcs_workspace
-                .mappings
-                .provider_for(path)
-                .is_none_or(|(_, provider)| provider == rustphp_vcs::provider::Provider::Git)
-        });
+        let mappings = &self.vcs_workspace.mappings;
+        let only_git = mappings
+            .providers
+            .values()
+            .all(|provider| *provider == rustphp_vcs::provider::Provider::Git);
+        let status = if snapshots.len() == 1 && only_git {
+            // The common case shares the snapshot's map: no per-refresh copy.
+            snapshots[0].map.clone()
+        } else {
+            let mut status = (*snapshots[0].map).clone();
+            for snapshot in &snapshots[1..] {
+                status.extend(snapshot.map.iter().map(|(k, v)| (k.clone(), *v)));
+            }
+            status.retain(|path, _| {
+                mappings
+                    .provider_for(path)
+                    .is_none_or(|(_, provider)| provider == rustphp_vcs::provider::Provider::Git)
+            });
+            std::sync::Arc::new(status)
+        };
         p.tree.vcs_status = status;
         if handles[0].has_snapshot() {
             p.git_branch = snapshots[0].branch.clone();

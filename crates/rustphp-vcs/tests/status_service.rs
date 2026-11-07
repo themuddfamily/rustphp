@@ -67,7 +67,7 @@ fn background_status_matches_synchronous_status() {
     let mut expected = repo.status().unwrap();
     expected.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(snapshot.entries, expected);
-    assert_eq!(snapshot.map, repo.status_map());
+    assert_eq!(*snapshot.map, repo.status_map());
     assert_eq!(snapshot.branch, repo.current_branch());
     assert_eq!(
         snapshot.map.get(&root.join("new")),
@@ -235,7 +235,7 @@ fn frame_side_calls_are_fast_on_a_large_repository() {
     }
     assert!(service.wait_idle_after(0, WAIT));
     assert!(saw_busy);
-    assert_eq!(service.snapshot().map, expected);
+    assert_eq!(*service.snapshot().map, expected);
 
     std::fs::write(file(&root, 12_345), "edited").unwrap();
     let generation = service.generation();
