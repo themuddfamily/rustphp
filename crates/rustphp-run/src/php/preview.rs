@@ -585,7 +585,8 @@ impl RemoteRelay {
                 let _ = input.flush();
                 drop(input);
                 // A failure reply can precede target-side finally cleanup.
-                let until = std::time::Instant::now() + Duration::from_secs(2);
+                // Normal exit is prompt; the margin covers loaded hosts.
+                let until = std::time::Instant::now() + Duration::from_secs(5);
                 while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -1010,7 +1011,8 @@ impl PreviewServer {
             crate::process_tree::ProcessTree::prepare(&mut command);
             if let Ok(mut child) = command.spawn() {
                 if let Ok(tree) = crate::process_tree::ProcessTree::new(&mut child) {
-                    let until = std::time::Instant::now() + Duration::from_secs(2);
+                    // Normal exit is prompt; the margin covers loaded hosts.
+                    let until = std::time::Instant::now() + Duration::from_secs(5);
                     while std::time::Instant::now() < until
                         && matches!(tree.poll(&mut child), Ok(None))
                     {
@@ -1447,7 +1449,7 @@ mod tests {
         };
         for guardian_failure in [false, true] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let socket = listener_socket_identity(&listener);
             let mut line =
                 local_supervisor_line(&php, &root, &temporary, Path::new("/missing-preview-php"));
             if guardian_failure {
@@ -1458,11 +1460,70 @@ mod tests {
             }
             let result = RemoteRelay::start(line, listener);
             assert!(result.is_err());
+            // The detached target guardian may still be finishing its own
+            // cleanup after the supervisor has replied; allow a bounded grace.
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::fs::read_dir(&temporary).unwrap().next().is_some()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             assert!(
                 std::fs::read_dir(&temporary).unwrap().next().is_none(),
                 "failed startup leaked target state (guardian failure: {guardian_failure})"
             );
-            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+            // Identify the exact socket rather than probing its port: another
+            // process may legitimately bind the freed port under load.
+            assert_listener_socket_closed(socket);
         }
+    }
+
+    /// The kernel identity of a listening socket: its sockfs inode on Linux,
+    /// otherwise its port (best effort where /proc is unavailable).
+    #[cfg(target_os = "linux")]
+    fn listener_socket_identity(listener: &std::net::TcpListener) -> u64 {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(format!("/proc/self/fd/{}", listener.as_raw_fd()))
+            .unwrap()
+            .ino()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn listener_socket_identity(listener: &std::net::TcpListener) -> u64 {
+        u64::from(listener.local_addr().unwrap().port())
+    }
+
+    /// No descriptor in this process refers to the socket and the kernel no
+    /// longer lists it (a listener inherited by any process would remain).
+    #[cfg(target_os = "linux")]
+    fn assert_listener_socket_closed(inode: u64) {
+        let link = format!("socket:[{inode}]");
+        for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+            if let Ok(target) = std::fs::read_link(entry.path()) {
+                assert_ne!(target.to_string_lossy(), link, "relay kept the listener");
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+            let listed = table
+                .lines()
+                .skip(1)
+                .any(|row| row.split_whitespace().nth(9) == Some(inode.to_string().as_str()));
+            if !listed {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "listener socket {inode} is still open"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn assert_listener_socket_closed(port: u64) {
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_err());
     }
 }

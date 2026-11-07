@@ -314,14 +314,10 @@ mod tests {
     #[cfg(unix)]
     fn fake_ssh(root: &Path) -> (super::super::remote::CommandLine, std::path::PathBuf) {
         use super::super::remote::{PhpTarget, SshAuth, SshTarget};
-        use std::os::unix::fs::PermissionsExt;
         let helper = root.join("fake-askpass");
-        std::fs::write(&helper, "#!/bin/sh\nexport RUSTPHP_PHP_ASKPASS_FIXTURE_PROMPT=\"$1\"\n\"$RUSTPHP_PHP_ASKPASS_FIXTURE_EXE\" --exact php::credentials::tests::askpass_fixture_process --format terse --nocapture | tail -n 1\n").unwrap();
+        crate::test_executable::write(&helper, "#!/bin/sh\nexport RUSTPHP_PHP_ASKPASS_FIXTURE_PROMPT=\"$1\"\n\"$RUSTPHP_PHP_ASKPASS_FIXTURE_EXE\" --exact php::credentials::tests::askpass_fixture_process --format terse --nocapture | tail -n 1\n", 0o755);
         let ssh = root.join("fake-ssh");
-        std::fs::write(&ssh, "#!/bin/sh\ncase \" $* \" in *' StrictHostKeyChecking=yes '*) ;; *) exit 9;; esac\nanswer=$(\"$SSH_ASKPASS\" \"dev@php-fixture.invalid's password:\")\n[ \"$answer\" = 'fixture-ssh-secret' ] || exit 10\nif [ -n \"$RUSTPHP_PHP_ASKPASS_FIXTURE_HANG\" ]; then sleep 30; fi\nprintf 'PHP 8.4.1 (cli)\\n'\n").unwrap();
-        for path in [&helper, &ssh] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_executable::write(&ssh, "#!/bin/sh\ncase \" $* \" in *' StrictHostKeyChecking=yes '*) ;; *) exit 9;; esac\nanswer=$(\"$SSH_ASKPASS\" \"dev@php-fixture.invalid's password:\")\n[ \"$answer\" = 'fixture-ssh-secret' ] || exit 10\nif [ -n \"$RUSTPHP_PHP_ASKPASS_FIXTURE_HANG\" ]; then sleep 30; fi\nprintf 'PHP 8.4.1 (cli)\\n'\n", 0o755);
         let interpreter = super::super::PhpInterpreter::remote(
             "Fixture SSH",
             PhpTarget::Ssh(SshTarget {

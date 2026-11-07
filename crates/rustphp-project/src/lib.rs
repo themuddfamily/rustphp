@@ -26,6 +26,8 @@ pub mod run_workflow;
 pub mod schema_store;
 pub mod scope;
 pub mod setup;
+#[cfg(all(test, unix))]
+mod test_executable;
 pub mod workspace;
 
 pub use config::{RunConfig, RunConfigKind, RunConfigStore};

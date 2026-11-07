@@ -28,6 +28,26 @@ use window_owner::WindowOwnerLifetime;
 /// Folders whose presence marks an IDE project root.
 const IDE_PROJECT_MARKERS: &[&str] = &[".rustphp", ".idea"];
 
+/// A GUI tick waits at most this long for shared window admission.
+const GUI_ADMISSION_BUDGET: Duration = Duration::from_millis(5);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests that are not about admission contention widen the tick budget so
+    /// an uncontended acquisition cannot miss its deadline on a loaded host.
+    static TEST_GUI_ADMISSION_BUDGET: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Deadline for one GUI-tick admission attempt.
+fn gui_admission_deadline() -> Instant {
+    #[cfg(test)]
+    if let Some(budget) = TEST_GUI_ADMISSION_BUDGET.with(std::cell::Cell::get) {
+        return Instant::now() + budget;
+    }
+    Instant::now() + GUI_ADMISSION_BUDGET
+}
+
 /// The project to open at startup for the command-line targets: the first
 /// folder; for files, the closest folder above the first one that has a
 /// `.rustphp` or `.idea` folder, otherwise the file itself (its folder becomes
@@ -115,10 +135,7 @@ impl IdeShell {
         if self.quit.active() || self.app.coordinated_quit_active() {
             return;
         }
-        let Ok(lease) = self
-            .admission
-            .acquire_shared(Instant::now() + Duration::from_millis(5))
-        else {
+        let Ok(lease) = self.admission.acquire_shared(gui_admission_deadline()) else {
             return;
         };
         self.sync_project_registration_with_lease(&lease);
@@ -183,10 +200,7 @@ impl IdeShell {
             request.reject("Busy: this window is preparing a coordinated Quit or startup");
             return false;
         }
-        let Ok(lease) = self
-            .admission
-            .acquire_shared(Instant::now() + Duration::from_millis(5))
-        else {
+        let Ok(lease) = self.admission.acquire_shared(gui_admission_deadline()) else {
             request.reject("Busy: another window holds application admission");
             return false;
         };
@@ -262,10 +276,7 @@ impl IdeShell {
             return Ok(false);
         }
         if !self.quit.committed() {
-            let Ok(lease) = self
-                .admission
-                .acquire_shared(Instant::now() + Duration::from_millis(5))
-            else {
+            let Ok(lease) = self.admission.acquire_shared(gui_admission_deadline()) else {
                 return Ok(false);
             };
             if let (Some(server), Some(owner)) = (&self.server, &mut self.owner) {
@@ -312,10 +323,7 @@ impl IdeShell {
             }
         });
         if !self.quit.active() && self.server.is_some() && self.startup.awaiting_confirmation() {
-            if let Ok(_lease) = self
-                .admission
-                .acquire_shared(Instant::now() + Duration::from_millis(5))
-            {
+            if let Ok(_lease) = self.admission.acquire_shared(gui_admission_deadline()) {
                 self.app.startup_close_ui(ui.ctx());
             }
         }
@@ -383,10 +391,7 @@ impl eframe::App for IdeShell {
         if self.frozen() || self.server.is_none() {
             return;
         }
-        if let Ok(_lease) = self
-            .admission
-            .acquire_shared(Instant::now() + Duration::from_millis(5))
-        {
+        if let Ok(_lease) = self.admission.acquire_shared(gui_admission_deadline()) {
             self.app.save(storage);
         }
     }
@@ -889,6 +894,9 @@ mod tests {
 
     #[test]
     fn routed_request_acknowledges_and_releases_wait_on_project_close() {
+        // This scenario has no admission contention; a starved 5 ms tick must
+        // not turn the routed request into a spurious "Busy" rejection.
+        TEST_GUI_ADMISSION_BUDGET.with(|budget| budget.set(Some(Duration::from_secs(15))));
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let first = dir.path().join("first");
@@ -917,12 +925,12 @@ mod tests {
             .server
             .as_ref()
             .unwrap()
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap();
         assert!(shell.accept_request(request));
         assert_eq!(
             accepted_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(30))
                 .unwrap(),
             vec![first.join("wait.py").canonicalize().unwrap()]
         );

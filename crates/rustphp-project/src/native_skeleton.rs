@@ -318,13 +318,11 @@ pub fn produce(request: &Request, cancel: &CancellationToken) -> Result<Artifact
 #[cfg(all(test, target_os = "linux", feature = "python"))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
     fn child(script: &str) -> (tempfile::TempDir, Command, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("child");
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_executable::write(&path, format!("#!/bin/sh\n{script}\n"), 0o700);
         let pid = dir.path().join("pid");
         let mut command = Command::new(path);
         command.arg(&pid);

@@ -844,11 +844,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn generated_remote_quote_preserves_shell_argv_and_blocks_injection() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("owned 'π' argv.sh");
-        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_executable::write(&executable, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n", 0o700);
         let values = [
             "",
             "'",
@@ -892,26 +890,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn docker_and_compose_wrappers_map_project_paths_and_working_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let cli = directory.path().join("fake docker");
-        std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_executable::write(&cli, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n", 0o700);
         let project = directory.path().join("proj 'π'");
         std::fs::create_dir_all(project.join("sub")).unwrap();
         let run = |candidate: &RemoteCandidate, cwd: &Path| -> Vec<String> {
             let wrapper = install_wrapper(candidate, &directory.path().join("adapters")).unwrap();
-            let output = std::process::Command::new(wrapper)
-                .args([
-                    project.join("sub/main.py").to_str().unwrap(),
-                    project.to_str().unwrap(),
-                    &format!("{}-other/x", project.display()),
-                    "two\nlines\n",
-                ])
-                .current_dir(cwd)
-                .env("PYTHONUNBUFFERED", "1")
-                .output()
-                .unwrap();
+            // The wrapper is written by production code moments earlier.
+            let output = crate::test_executable::output(
+                std::process::Command::new(wrapper)
+                    .args([
+                        project.join("sub/main.py").to_str().unwrap(),
+                        project.to_str().unwrap(),
+                        &format!("{}-other/x", project.display()),
+                        "two\nlines\n",
+                    ])
+                    .current_dir(cwd)
+                    .env("PYTHONUNBUFFERED", "1"),
+            );
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout)
                 .unwrap()
