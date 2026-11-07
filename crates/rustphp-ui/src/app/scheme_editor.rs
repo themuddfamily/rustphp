@@ -486,16 +486,17 @@ mod tests {
         let path = directory.path().join("Exported.icls");
         std::fs::write(
             &path,
-            r#"<scheme name="Exported" version="142" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="cc7832"/></value></option><option name="RUBY_SYMBOL"><value><option name="FOREGROUND" value="123456"/></value></option></attributes></scheme>"#,
+            r#"<scheme name="Exported" version="142" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/><option name="WARNING_ATTRIBUTES"><value><option name="BACKGROUND" value="5e5339"/></value></option><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="cc7832"/></value></option><option name="RUBY_SYMBOL"><value><option name="FOREGROUND" value="123456"/></value></option></attributes></scheme>"#,
         )
         .unwrap();
         let report = import_report(&path).unwrap();
         assert_eq!(report.name, "Exported");
         assert!(report.dark);
-        assert_eq!(report.attribute_keys, 4);
+        assert_eq!(report.attribute_keys, 5);
         assert_eq!(report.php_keys, ["PHP_VAR", "PHP_THIS_VAR"]);
         assert_eq!(report.general_keys, 1);
-        assert_eq!(report.ignored_keys, ["RUBY_SYMBOL"]);
+        // Language defaults (`DEFAULT_*`) have no RustPHP attribute yet.
+        assert_eq!(report.ignored_keys, ["DEFAULT_KEYWORD", "RUBY_SYMBOL"]);
         assert!(report.php_round_trip);
         let json = directory.path().join("scheme.json");
         save(&json, &ColorScheme::darcula()).unwrap();
