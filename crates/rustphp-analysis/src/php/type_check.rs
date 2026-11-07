@@ -1176,9 +1176,8 @@ fn drop_overflow_float(ty: PhpType) -> PhpType {
     }
     let clamped = members.iter().find(|m| {
         !matches!(m, PhpType::Float)
-            && m.integer_bounds().is_some_and(|(min, max)| {
-                min == Some(i64::MIN) || max == Some(i64::MAX)
-            })
+            && m.integer_bounds()
+                .is_some_and(|(min, max)| min == Some(i64::MIN) || max == Some(i64::MAX))
     });
     match clamped {
         Some(int) => (*int).clone(),
