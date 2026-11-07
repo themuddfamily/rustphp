@@ -90,7 +90,7 @@ impl IdeApp {
                         .cloned()
                         .collect();
                     let signature = self.php_commit_signature();
-                    self.start_php_commit_quality(files, signature);
+                    self.start_php_commit_quality(files, signature, true);
                     return;
                 }
                 if matches!(kind, CheckKind::Tests)

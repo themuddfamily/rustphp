@@ -439,7 +439,7 @@ impl IdeApp {
         }
     }
 
-    fn php_policy(&self) -> Option<Policy> {
+    pub(super) fn php_policy(&self) -> Option<Policy> {
         Policy::from_settings(
             &self.settings.inspections.profiles,
             self.project.as_ref().map(|p| p.root.as_path()),
