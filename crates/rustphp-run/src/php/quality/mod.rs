@@ -23,7 +23,9 @@ pub use command::{
     format_text_cancellable, run_tool, tool_args, tool_command, Purpose, ToolCommand, ToolOutput,
 };
 pub use execution::run_tool_cancellable;
-pub use fixes::{baseline_command, baseline_file, suppression_fix, Suppression};
+pub use fixes::{
+    baseline_command, baseline_command_cancellable, baseline_file, suppression_fix, Suppression,
+};
 pub use parse::{parse_output, rector_diffs, RectorDiff};
 pub use rector::{apply_rector_diff, apply_unified_diff, rector_preview, RectorPreview};
 pub use remote_format::{format_command as remote_format_command, formatted_output};

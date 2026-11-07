@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::command::{run_tool, tool_command, Purpose};
+use super::command::{tool_command, Purpose};
 use super::{Finding, QualityTool, ToolConfig};
 use crate::php::PhpInterpreterLookup;
 
@@ -132,6 +132,25 @@ pub fn baseline_command(
     lookup: &dyn PhpInterpreterLookup,
     trusted: bool,
 ) -> Result<PathBuf, String> {
+    baseline_command_cancellable(
+        tool,
+        config,
+        root,
+        lookup,
+        trusted,
+        &rustphp_core::CancellationToken::new(),
+    )
+}
+
+/// [`baseline_command`] whose process tree is killed when `cancel` is cancelled.
+pub fn baseline_command_cancellable(
+    tool: QualityTool,
+    config: &ToolConfig,
+    root: &Path,
+    lookup: &dyn PhpInterpreterLookup,
+    trusted: bool,
+    cancel: &rustphp_core::CancellationToken,
+) -> Result<PathBuf, String> {
     let file =
         baseline_file(tool, root).ok_or_else(|| format!("{} has no baseline", tool.label()))?;
     // Without a configuration file PHPStan needs paths: `src`, else the project.
@@ -159,7 +178,11 @@ pub fn baseline_command(
         QualityTool::Phpstan => command.args.push(format!("--generate-baseline={name}")),
         _ => command.args.push(format!("--set-baseline={name}")),
     }
-    let output = run_tool(&command, Duration::from_secs(config.timeout_secs.max(120)))?;
+    let output = super::execution::run_tool_cancellable(
+        &command,
+        Duration::from_secs(config.timeout_secs.max(120)),
+        cancel,
+    )?;
     if file.is_file() {
         Ok(file)
     } else {
