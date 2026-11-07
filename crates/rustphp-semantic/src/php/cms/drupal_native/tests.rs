@@ -353,3 +353,36 @@ fn path_repository_copy_of_an_api_file_is_not_a_second_contract() {
     let different = api.replace("FormStateInterface $state", "FormState $state");
     assert!(build(&different).is_empty());
 }
+/// A full site has thousands of classes sharing a short prefix (`Gr…`): the
+/// module's own namespace is still offered for a qualified prefix.
+#[test]
+fn yaml_qualified_class_prefix_survives_many_same_prefix_classes() {
+    let source = Arc::new(MemorySource::new());
+    let mut crowd = String::from("<?php namespace Vendor\\Crowd;\n");
+    for i in 0..2100 {
+        crowd.push_str(&format!("class Gr{i:04} {{}}\n"));
+    }
+    source.insert("/site/vendor/crowd/Crowd.php", &crowd);
+    source.insert(
+        "/site/modules/acme/src/Greeter.php",
+        "<?php\nnamespace Drupal\\acme;\nclass Greeter {}\n",
+    );
+    let project = DrupalProject {
+        root: PathBuf::from("/site"),
+        extensions: vec![Extension {
+            name: "acme".into(),
+            kind: "module".into(),
+            dir: "/site/modules/acme".into(),
+        }],
+        ..Default::default()
+    };
+    let db = PhpDb::new(source);
+    let path = Path::new("/site/modules/acme/acme.services.yml");
+    let src = "services:\n  acme.greeter:\n    class: Drupal\\acme\\Gr\n";
+    let ctx = yaml_context(&project, path, src, src.len() - 1).unwrap();
+    let labels: Vec<_> = candidates(&db, &project, &ctx)
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
+    assert_eq!(labels, [r"Drupal\acme\Greeter"]);
+}
