@@ -1167,13 +1167,14 @@ mod tests {
         assert_eq!(keys.len(), OPTIONS.len());
         for option in OPTIONS {
             let mut one = PhpStyle::default();
+            let value = option.editorconfig_value(&option.default_value());
             assert!(
-                one.import_editorconfig_property(&option.editorconfig_key(), "0"),
+                one.import_editorconfig_property(&option.editorconfig_key(), &value),
                 "{}",
                 option.name
             );
             assert!(
-                one.import_editorconfig_property(&option.legacy_editorconfig_key(), "0"),
+                one.import_editorconfig_property(&option.legacy_editorconfig_key(), &value),
                 "legacy {}",
                 option.name
             );
