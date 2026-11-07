@@ -133,15 +133,18 @@ impl IdeApp {
                     &mut self.settings.code_style.optimize_imports_on_fly,
                     "Optimize imports on the fly",
                 );
-                ui.checkbox(
-                    &mut e.prefer_from_imports,
-                    "Prefer from module import name (otherwise import module and qualify)",
-                );
-                lines(
-                    ui,
-                    "Exclude from import and completion (qualified prefixes or wildcard masks)",
-                    &mut e.excluded_imports,
-                );
+                // Python import style; the PHP-only build has no Python imports.
+                if cfg!(feature = "python") {
+                    ui.checkbox(
+                        &mut e.prefer_from_imports,
+                        "Prefer from module import name (otherwise import module and qualify)",
+                    );
+                    lines(
+                        ui,
+                        "Exclude from import and completion (qualified prefixes or wildcard masks)",
+                        &mut e.excluded_imports,
+                    );
+                }
                 ui.separator();
                 ui.strong("PHP");
                 let php = &mut e.php_auto_import;
