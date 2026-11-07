@@ -891,7 +891,13 @@ mod disabled_python_template_tests {
             None
         )
         .is_empty());
-        let ini = parse("[broken", Language::Ini, Some(Path::new("php.ini")), None);
+        let ini = parse(
+            "[broken",
+            Language::Ini,
+            Some(Path::new("php.ini")),
+            false,
+            None,
+        );
         assert_eq!(ini.len(), 1);
         assert_eq!(ini[0].code.as_str(), "php-ini");
         assert_eq!(
