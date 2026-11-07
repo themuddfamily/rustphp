@@ -10,6 +10,7 @@ pub mod artisan;
 pub mod context;
 pub mod eloquent;
 pub mod facades;
+pub mod fixes;
 pub mod keys;
 pub mod livewire;
 pub mod meta;

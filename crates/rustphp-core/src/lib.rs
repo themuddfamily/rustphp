@@ -14,6 +14,7 @@ pub use text_size::{TextLen, TextRange, TextSize};
 
 pub mod cancel;
 pub mod events;
+pub mod file_fix;
 pub mod identity;
 pub mod interpreter_launch;
 pub mod memory;

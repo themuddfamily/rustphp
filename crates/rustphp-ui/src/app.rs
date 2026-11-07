@@ -302,6 +302,7 @@ mod php_eloquent_diagram_ui;
 mod php_eloquent_schema_ui;
 mod php_file_sync_ui;
 mod php_format_ui;
+mod php_framework_fixes_ui;
 mod php_inspections_ui;
 mod php_language_injections_ui;
 mod php_livewire_ui;
@@ -6294,6 +6295,12 @@ impl IdeApp {
                 }
             }
         }
+        // Framework fixes for the unresolved key under the caret.
+        for fix in self.php_framework_fixes(i) {
+            if !fixes.iter().any(|f| f.title == fix.title) {
+                fixes.push(fix);
+            }
+        }
         let quick_titles = fixes.iter().map(|fix| fix.title.clone()).collect();
         #[cfg(feature = "python")]
         if let Some((analysis, file)) = self.analysis_file(i) {
@@ -6380,6 +6387,9 @@ impl IdeApp {
             return;
         }
         if self.injected_intention_action(&fix.title) {
+            return;
+        }
+        if fix.edits.is_empty() && self.apply_framework_fix(&fix.title) {
             return;
         }
         if fix.edits.is_empty() && self.apply_php_intention(&fix.title) {

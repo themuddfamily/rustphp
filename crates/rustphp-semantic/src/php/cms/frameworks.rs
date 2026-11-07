@@ -501,4 +501,70 @@ class ArticlesController extends \Cake\Controller\Controller {
         );
         assert_eq!(at("$m;"), Some(PhpType::named("App\\Mailer")));
     }
+
+    /// yii2-app-basic ships `config/__autocomplete.php` with a parentless
+    /// `class Yii` stub; `Yii::createObject(User::class)->` still completes.
+    #[test]
+    fn yii_static_factory_chain_completes_created_object_members() {
+        let source = MemorySource::new();
+        source.insert(
+            "/p/config/__autocomplete.php",
+            r"<?php
+class Yii { /** @var \yii\web\Application */ public static $app; }
+",
+        );
+        source.insert(
+            "/p/vendor/yii/BaseYii.php",
+            r"<?php
+namespace yii;
+class BaseYii {
+    /**
+     * @template T
+     * @param class-string<T>|array{class?: class-string<T>, __class?: class-string<T>, ...}|callable(): T $type
+     * @return T the created object
+     */
+    public static function createObject($type, array $params = []) {}
+}
+",
+        );
+        source.insert(
+            "/p/vendor/yii/Yii.php",
+            "<?php\nclass Yii extends \\yii\\BaseYii {}\n",
+        );
+        source.insert(
+            "/p/models/User.php",
+            r"<?php
+namespace app\models;
+class User { public function validatePassword($p) {} }
+",
+        );
+        let text = "<?php\nnamespace app\\controllers;\nuse app\\models\\User;\nfunction a() {\n    \\Yii::createObject(User::class)->validatePa\n}\n";
+        source.insert("/p/controllers/C.php", text);
+        let db = PhpDb::new(Arc::new(source));
+        db.add_extension(Arc::new(FrameworkPlugins {
+            yii: true,
+            ..Default::default()
+        }));
+        let path = Path::new("/p/controllers/C.php");
+        let offset = text.find("validatePa").unwrap() + "validatePa".len();
+        let out = crate::php::completion::complete(
+            &db,
+            path,
+            text,
+            offset,
+            &crate::php::completion::CompletionOptions::default(),
+        );
+        let labels: Vec<String> = out.items.iter().map(|i| i.label.to_string()).collect();
+        assert!(
+            labels.contains(&"validatePassword".to_string()),
+            "{labels:?}"
+        );
+        // The stub adds `$app`; the real declaration keeps its parent.
+        let yii = db.declared_class("Yii").unwrap();
+        assert_eq!(yii.parent.as_deref(), Some("yii\\BaseYii"));
+        assert!(yii.properties.iter().any(|p| p.name == "app"));
+        assert!(db
+            .member(&PhpType::named("Yii"), MemberKind::Method, "createObject")
+            .is_some());
+    }
 }

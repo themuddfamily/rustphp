@@ -69,7 +69,7 @@ impl IdeApp {
         ))
     }
 
-    fn symfony_settings(&mut self) -> Option<(PathBuf, SymfonySettings)> {
+    pub(super) fn symfony_settings(&mut self) -> Option<(PathBuf, SymfonySettings)> {
         let root = self.project.as_ref().map(|p| p.root.clone())?;
         if self
             .symfony
@@ -206,6 +206,17 @@ impl IdeApp {
     }
     /// One shared source snapshot feeds routes in completion, navigation,
     /// unknown-reference inspections and Endpoints. No automatic console execution.
+    /// Project files were changed outside the editor buffers (a quick fix):
+    /// reload the model in the background and inspect again.
+    pub(super) fn symfony_sources_changed(&mut self) {
+        if let Some((_, _, loaded)) = &mut self.symfony.model {
+            if let Some(stale) = std::time::Instant::now().checked_sub(STALE) {
+                *loaded = stale;
+            }
+        }
+        self.symfony.inspected = None;
+    }
+
     pub(super) fn symfony_project(&mut self) -> Option<SymfonyProject> {
         let (root, settings) = self.symfony_settings()?;
         if !symfony::enabled(&root, &settings) || self.project_safe_mode() {
