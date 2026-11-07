@@ -1,0 +1,136 @@
+//! Heredoc re-indentation, `new Foo()`, anonymous-class braces, Laravel
+//! PHPDoc/comment layout and multiline assignment alignment.
+use super::*;
+use rustphp_settings::php_style::PhpStyle;
+
+fn preset(name: &str) -> PhpStyle {
+    PhpStyle::preset(name).expect("preset")
+}
+
+fn fmt_with(text: &str, style: &PhpStyle) -> String {
+    let once = format_php(text, style).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let twice = format_php(&once, style).unwrap_or_else(|e| panic!("second pass: {e}\n{once}"));
+    assert_eq!(once, twice, "not idempotent");
+    once
+}
+
+#[test]
+fn flexible_heredoc_body_and_marker_move_one_level_deeper_than_the_opener() {
+    let per = preset("PER Coding Style 2.0");
+    let source = "<?php\n\nfunction f()\n{\n    $a = <<<EOT\n      Hello $name\n        nested {$x->y}\n\n      EOT;\n    $b = <<<'N'\n    raw $x\n    N;\n    return $a . $b;\n}\n";
+    assert_eq!(
+        fmt_with(source, &per),
+        "<?php\n\nfunction f()\n{\n    $a = <<<EOT\n        Hello $name\n          nested {$x->y}\n\n        EOT;\n    $b = <<<'N'\n        raw $x\n        N;\n    return $a . $b;\n}\n"
+    );
+    // A heredoc argument of a chopped call is indented from its own line.
+    let call = "<?php\n\nfoo(\n    1,\n    <<<EOT\n    x\n    EOT,\n);\n";
+    assert_eq!(
+        fmt_with(call, &per),
+        "<?php\n\nfoo(\n    1,\n    <<<EOT\n        x\n        EOT,\n);\n"
+    );
+}
+
+#[test]
+fn heredocs_that_cannot_be_reindented_safely_stay_verbatim() {
+    let per = preset("PER Coding Style 2.0");
+    for source in [
+        // Pre-7.3 heredoc: the closing marker at column 0 is part of the syntax.
+        "<?php\n\nfunction f()\n{\n    return <<<EOT\n  body\nEOT;\n}\n",
+        // Mixed tab/space indentation of the closing marker.
+        "<?php\n\nfunction f()\n{\n    return <<<EOT\n \t body\n \t EOT;\n}\n",
+        // A body line that is less indented than the marker (not valid PHP
+        // for flexible heredocs, but never rewritten).
+        "<?php\n\nfunction f()\n{\n    return <<<EOT\n      a\n     b\n      EOT;\n}\n",
+        // A CRLF heredoc body.
+        "<?php\r\n\r\nfunction f()\r\n{\r\n    return <<<EOT\r\n      a\r\n      EOT;\r\n}\r\n",
+    ] {
+        let out = fmt_with(source, &per);
+        let body = |s: &str| s[s.find("<<<").unwrap()..s.find("EOT;").unwrap()].to_string();
+        assert_eq!(body(&out), body(source), "{out}");
+    }
+    // PSR-12 does not re-indent heredocs.
+    let source = "<?php\n\nfunction f()\n{\n    return <<<EOT\n      a\n      EOT;\n}\n";
+    assert_eq!(fmt_with(source, &preset("PSR-12")), source);
+}
+
+#[test]
+fn heredoc_reindent_respects_ranges_and_formatter_off() {
+    let mut per = preset("PER Coding Style 2.0");
+    assert!(per.set("FORMATTER_TAGS_ENABLED", "true"));
+    let source = "<?php\n\nfunction f()\n{\n    // @formatter:off\n    $a = <<<EOT\n      a\n      EOT;\n    // @formatter:on\n    return $a;\n}\n";
+    assert_eq!(fmt_with(source, &per), source);
+    let source = "<?php\n\n$a = <<<EOT\n  a\n  EOT;\n$b = <<<EOT\n  b\n  EOT;\n";
+    let first = TextRange::new(TextSize::from(7), TextSize::from(30));
+    let out = format_php_range(source, &per, first).unwrap();
+    assert_eq!(out, "<?php\n\n$a = <<<EOT\n    a\n    EOT;\n$b = <<<EOT\n  b\n  EOT;\n");
+}
+
+#[test]
+fn new_without_arguments_gets_parentheses() {
+    let psr12 = preset("PSR-12");
+    assert_eq!(
+        fmt_with(
+            "<?php\n\n$a = new Foo;\n$b = new \\App\\Bar;\n$c = new static;\n$d = new $class;\n$e = new Foo(1);\n$f = new class {\n};\n$g = new $a->b;\n$h = new (trim(' A '));\n",
+            &psr12
+        ),
+        "<?php\n\n$a = new Foo();\n$b = new \\App\\Bar();\n$c = new static();\n$d = new $class();\n$e = new Foo(1);\n$f = new class {\n};\n$g = new $a->b;\n$h = new (trim(' A '));\n"
+    );
+    // PSR-2 predates the rule; the option is off there.
+    let source = "<?php\n$a = new Foo;\n";
+    assert_eq!(fmt_with(source, &preset("PSR-1/PSR-2")), source);
+    // Strings and formatter-off spans are left alone.
+    let mut style = preset("PSR-12");
+    assert!(style.set("FORMATTER_TAGS_ENABLED", "true"));
+    let source = "<?php\n\n$s = \"new Foo\";\n// @formatter:off\n$a = new Foo;\n// @formatter:on\n";
+    assert_eq!(fmt_with(source, &style), source);
+}
+
+#[test]
+fn anonymous_class_braces_follow_their_own_option() {
+    let source = "<?php\n\nreturn new class extends Migration\n{\n    public function up(): void\n    {\n        $f = function () {\n            return 1;\n        };\n    }\n};\n";
+    assert_eq!(fmt_with(source, &preset("Laravel")), source);
+    assert_eq!(
+        fmt_with(source, &preset("PER Coding Style 2.0")),
+        source.replace("Migration\n{", "Migration {")
+    );
+}
+
+#[test]
+fn laravel_preset_spaces_only_param_tags_and_keeps_config_banners() {
+    let laravel = preset("Laravel");
+    let source = "<?php\n\nclass User\n{\n    /**\n     * The attributes.\n     *\n     * @var list<string>\n     */\n    protected $fillable = [];\n\n    /**\n     * Get it.\n     *\n     * @param  string  $key\n     * @return array<string, string>\n     *\n     * @throws \\RuntimeException\n     */\n    public function get($key): array\n    {\n        /** @var Application $app */\n        $app = app();\n\n        return [];\n    }\n}\n";
+    assert_eq!(fmt_with(source, &laravel), source);
+    // Single-spaced @param tags gain Laravel's two spaces; other tags do not.
+    let source = "<?php\n\n/**\n * @param string $key\n * @return void\n */\nfunction f($key)\n{\n}\n";
+    assert_eq!(
+        fmt_with(source, &laravel),
+        "<?php\n\n/**\n * @param  string  $key\n * @return void\n */\nfunction f($key)\n{\n}\n"
+    );
+    let config = "<?php\n\nreturn [\n\n    /*\n    |----------------------------------------------------------------------\n    | Application Name\n    |----------------------------------------------------------------------\n    |\n    | This value is the name of your application.\n    |\n    */\n\n    'name' => env('APP_NAME', 'Laravel'),\n\n];\n";
+    assert_eq!(fmt_with(config, &laravel), config);
+}
+
+#[test]
+fn unstarred_block_comments_shift_as_a_whole() {
+    let style = preset("PSR-12");
+    let source = "<?php\n\nif ($a) {\n/*\n| banner\n|   detail\n*/\n    run();\n}\n";
+    assert_eq!(
+        fmt_with(source, &style),
+        "<?php\n\nif ($a) {\n    /*\n    | banner\n    |   detail\n    */\n    run();\n}\n"
+    );
+}
+
+#[test]
+fn consecutive_assignments_align_across_multiline_values() {
+    let mut style = preset("PSR-12");
+    assert!(style.set("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"));
+    let source = "<?php\n\n$a = 1;\n$long = [\n    'x' => 1,\n];\n$bb = foo(\n    2\n);\n";
+    assert_eq!(
+        fmt_with(source, &style),
+        "<?php\n\n$a    = 1;\n$long = [\n    'x' => 1,\n];\n$bb   = foo(\n    2\n);\n"
+    );
+    // A target spanning lines still ends the group.
+    let source = "<?php\n\n$a = 1;\n$b[\n    0\n] = 2;\n$ccc = 3;\n";
+    let out = fmt_with(source, &style);
+    assert!(out.contains("$a = 1;\n"), "{out}");
+}
