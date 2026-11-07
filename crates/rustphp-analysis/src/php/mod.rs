@@ -33,7 +33,9 @@ pub mod registry;
 mod security;
 mod signature;
 mod smells;
+mod static_dynamic_calls;
 mod style;
+mod template_bounds;
 mod type_check;
 pub mod unwrap;
 mod variable_definitions;
@@ -468,6 +470,8 @@ impl<'a> Cx<'a> {
             self.type_checks(node);
             self.smells(node);
             self.probable_bugs(node);
+            self.static_dynamic_calls(node);
+            self.template_bounds(node);
             self.language_level(node);
             self.doc_checks(node);
             self.generic_variance_checks(node);

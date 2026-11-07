@@ -1,0 +1,4 @@
+26:16 PhpDynamicAsStaticMethodCallInspection: Non-static method 'Base::instance' cannot be called statically
+39:24 PhpStaticAsDynamicMethodCallInspection: Static method 'Base::create' should be called statically [fix: Replace with static call]
+40:16 PhpDynamicAsStaticMethodCallInspection: Non-static method 'Base::instance' cannot be called statically
+46:12 PhpDynamicAsStaticMethodCallInspection: Non-static method 'Base::instance' cannot be called statically

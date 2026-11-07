@@ -66,6 +66,8 @@ pub const ASSIGNMENT_IN_CONDITION: &str = "PhpAssignmentInConditionInspection";
 pub const LOOSE_COMPARISON: &str = "PhpLooseComparisonInspection";
 pub const DIVISION_BY_ZERO: &str = "PhpDivisionByZeroInspection";
 pub const THIS_IN_STATIC: &str = "PhpThisInStaticContextInspection";
+pub const DYNAMIC_AS_STATIC_CALL: &str = "PhpDynamicAsStaticMethodCallInspection";
+pub const STATIC_AS_DYNAMIC_CALL: &str = "PhpStaticAsDynamicMethodCallInspection";
 pub const NON_EXHAUSTIVE_MATCH: &str = "PhpNonExhaustiveMatchInspection";
 pub const PRINTF_ARGUMENTS: &str = "PhpPrintfArgumentCountInspection";
 pub const NEW_RESULT_UNUSED: &str = "PhpNewResultUnusedInspection";
@@ -242,6 +244,10 @@ pub static PHP_REGISTRY: &[Inspection] = &[
         "<p>Reports <code>/ 0</code>, <code>% 0</code> and <code>intdiv(…, 0)</code> with a literal zero.</p>"),
     php!("PhpThisInStaticContextInspection", "'$this' in a static context", "PHP|Control flow and probable bugs", Error,
         "<p>Reports <code>$this</code> in a static method or outside a class.</p>"),
+    php!("PhpDynamicAsStaticMethodCallInspection", "Non-static method called statically", "PHP|Control flow and probable bugs", Error,
+        "<p>Reports <code>X::m()</code> where <code>m</code> is an instance method and no compatible <code>$this</code> is available (a static method, a static closure, outside a class, or an unrelated class). PHP 8 throws an <code>Error</code>; earlier levels report a deprecation (warning). <code>self::</code>/<code>parent::</code>/<code>static::</code> and calls from a subclass's instance methods are ordinary instance calls.</p>"),
+    php!("PhpStaticAsDynamicMethodCallInspection", "Static method called via instance", "PHP|Control flow and probable bugs", WeakWarning,
+        "<p>Reports <code>$x-&gt;m()</code> where <code>m</code> is a static method; the fix replaces the receiver with <code>Class::</code>. <code>$this-&gt;m()</code> (late static binding, PHPUnit assertions), receivers of unknown type, magic <code>__call</code> classes and first-class callables are not judged.</p>"),
     php!("PhpNonExhaustiveMatchInspection", "Non-exhaustive match on an enum", "PHP|Control flow and probable bugs", Warning,
         "<p>Reports a <code>match</code> over an enum value without a <code>default</code> arm that does not list every case. An unmatched value throws <code>UnhandledMatchError</code>. Quick-fix: add the missing arms.</p>"),
     php!("PhpPrintfArgumentCountInspection", "printf()/sprintf() argument count", "PHP|Control flow and probable bugs", Warning,

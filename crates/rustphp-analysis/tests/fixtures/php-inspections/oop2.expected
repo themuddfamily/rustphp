@@ -1,0 +1,7 @@
+11:18 PhpClassConstantOverrideInspection: Constant 'PREFIX' cannot override the final, visibility or type contract inherited from 'HasId'
+27:19 PhpEnumCaseValueInspection: An enum case value must match the declared backing type
+28:5 PhpEnumCaseValueInspection: Every backed enum case requires an explicit value
+47:1 PhpTraitMethodCollisionInspection: Trait method 'hello' has multiple concrete implementations; select one with insteadof or declare an override
+69:5 PhpAsymmetricVisibilityInspection: Set visibility requires a typed property and cannot be wider than read visibility
+79:5 PhpAsymmetricVisibilityInspection: This scope cannot modify the property's set visibility
+80:5 PhpReadonlyPropertyInspection: Readonly property initialization is not allowed from this scope
