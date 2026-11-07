@@ -1151,8 +1151,10 @@ fn configurations(
     for (key, entry) in top {
         if let Some(key) = key {
             if matches!(key.as_str(), "services" | "parameters" | "imports") {
-                // An empty block (`parameters:` with no entries) is null.
-                if !matches!(entry, ConfigValue::Array(_) | ConfigValue::Null) {
+                // An empty block (`parameters:` with no entries) is null/empty.
+                if !matches!(entry, ConfigValue::Array(_) | ConfigValue::Null)
+                    && entry.string() != Some("")
+                {
                     model.incomplete = true;
                 }
             } else if !key.starts_with("when@") {

@@ -501,3 +501,51 @@ class Filters { #[AsTwigFilter('shout')] public function shout(): string { retur
     );
     assert!(tags.iter().any(|(t, _)| t == "console.command"));
 }
+
+#[test]
+fn empty_yaml_blocks_keep_the_model_complete() {
+    // The Symfony skeleton ships `parameters:` with no entries.
+    let root = fixture(&[
+        ("src/Services.php", CLASSES),
+        (
+            "config/services.yaml",
+            "parameters:\n\nimports:\n\nservices:\n  app.mailer:\n    class: App\\MailA\n",
+        ),
+    ]);
+    let model = load(root.path(), &settings(), &[]);
+    assert!(!model.incomplete, "{:?}", model.errors);
+    assert!(model
+        .type_bindings()
+        .iter()
+        .any(|(id, class)| id == "app.mailer" && class == "App\\MailA"));
+}
+
+#[test]
+fn type_named_alias_autowires_vendor_targets() {
+    // `Psr\Log\LoggerInterface` aliases a vendor class whose hierarchy is not scanned.
+    let root = fixture(&[
+        (
+            "src/Greeter.php",
+            "<?php\nnamespace App;\nuse Psr\\Log\\LoggerInterface;\nclass Greeter { public function __construct(LoggerInterface $logger) {} }\n",
+        ),
+        (
+            "config/services.yaml",
+            "services:\n  _defaults:\n    autowire: true\n  monolog.logger:\n    class: Monolog\\Logger\n  Psr\\Log\\LoggerInterface: '@monolog.logger'\n  App\\Greeter: ~\n",
+        ),
+    ]);
+    let model = load(root.path(), &settings(), &[]);
+    let logger = model
+        .wiring
+        .iter()
+        .find(|w| w.service == "App\\Greeter" && w.argument == "logger")
+        .expect("logger wired");
+    assert_eq!(
+        logger.value,
+        ConfigValue::Reference {
+            id: "monolog.logger".into(),
+            optional: false
+        },
+        "{logger:?}"
+    );
+    assert!(logger.problem.is_none());
+}
