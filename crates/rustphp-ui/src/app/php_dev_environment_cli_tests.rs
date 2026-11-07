@@ -105,7 +105,12 @@ fn accept(kind: DevEnvironmentKind, variable: &str) {
         .iter()
         .find(|candidate| candidate.environment == kind)
         .cloned()
-        .unwrap_or_else(|| panic!("no running {kind:?} PHP service: {:?}", app.dev_environment_candidates()));
+        .unwrap_or_else(|| {
+            panic!(
+                "no running {kind:?} PHP service: {:?}",
+                app.dev_environment_candidates()
+            )
+        });
     let PhpTarget::ContainerExec(target) = &candidate.interpreter.target else {
         panic!("{candidate:?}");
     };
@@ -118,7 +123,9 @@ fn accept(kind: DevEnvironmentKind, variable: &str) {
         candidate.interpreter.path_mappings
     );
     let user = target.declared_user().unwrap_or_default().to_string();
-    let status = app.install_dev_interpreter(candidate.clone(), user).unwrap();
+    let status = app
+        .install_dev_interpreter(candidate.clone(), user)
+        .unwrap();
     let name = rustphp_project::php::PhpProjectSettings::load(&root)
         .interpreter
         .expect("the imported interpreter is selected");
@@ -139,7 +146,10 @@ fn accept(kind: DevEnvironmentKind, variable: &str) {
         composer.console.text()
     );
     assert!(
-        composer.console.text().contains("Generating autoload files"),
+        composer
+            .console
+            .text()
+            .contains("Generating autoload files"),
         "{}",
         composer.console.text()
     );

@@ -176,17 +176,20 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     let log = directory.path().join("php-server.log");
     // `php artisan serve`'s router: static files (the Vite build) are served
     // as files, everything else goes to the front controller.
-    let _server = Owned(
-        std::process::Command::new(&php)
-            .args(["-S", &format!("127.0.0.1:{web_port}")])
-            .arg(root.join("vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php"))
-            .current_dir(root.join("public"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::fs::File::create(&log).unwrap())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+    let _server =
+        Owned(
+            std::process::Command::new(&php)
+                .args(["-S", &format!("127.0.0.1:{web_port}")])
+                .arg(root.join(
+                    "vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php",
+                ))
+                .current_dir(root.join("public"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::fs::File::create(&log).unwrap())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
     let deadline = Instant::now() + Duration::from_secs(30);
     while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
         assert!(Instant::now() < deadline, "php -S did not listen");
@@ -281,7 +284,12 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
     let frame = debug.current_frame().unwrap();
     assert_eq!(frame.line, PROBE_LINE, "{}", describe(&app));
     // The function name is the minified one (the map carries no names).
-    eprintln!("stopped in {} ({}:{})", frame.name, probe.display(), frame.line);
+    eprintln!(
+        "stopped in {} ({}:{})",
+        frame.name,
+        probe.display(),
+        frame.line
+    );
     assert_eq!(debug.is_verified(&probe, PROBE_LINE), Some(true));
     let launched = debug.config.type_options.as_ref().unwrap();
     assert_eq!(launched.kind, ConfigurationType::JavaScriptDebug);
