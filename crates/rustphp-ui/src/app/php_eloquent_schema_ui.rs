@@ -16,11 +16,23 @@ struct Binding {
     source: u64,
     namespace: String,
 }
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Options {
     enabled: bool,
     bindings: Vec<Binding>,
+    /// Read the tables of the project's SQLite connections (`.env` /
+    /// `config/database.php`) directly from the database file, read-only.
+    sqlite: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            enabled: false,
+            bindings: Vec::new(),
+            sqlite: true,
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -29,6 +41,9 @@ pub(super) struct State {
     file_stamp: Option<(SystemTime, u64)>,
     key: Option<u64>,
     error: Option<String>,
+    /// The SQLite files of the project's connections, polled every few seconds.
+    sqlite_checked: Option<std::time::Instant>,
+    sqlite_stamp: Vec<(PathBuf, Option<SystemTime>, u64)>,
 }
 fn path(root: &Path) -> PathBuf {
     root.join(".rustphp/eloquent-schema.json")
@@ -72,11 +87,64 @@ impl State {
                 Options {
                     enabled: true,
                     bindings: Vec::new(),
+                    sqlite: false,
                 }
             }
         };
         self.key = None;
     }
+}
+
+impl State {
+    /// Refreshes the SQLite file stamp at most every two seconds; true when it changed.
+    fn poll_sqlite(&mut self, root: &Path) -> bool {
+        let now = std::time::Instant::now();
+        if self
+            .sqlite_checked
+            .is_some_and(|at| now.duration_since(at) < std::time::Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.sqlite_checked = Some(now);
+        let stamp = rustphp_db::laravel_schema::sqlite_stamp(root);
+        if stamp == self.sqlite_stamp {
+            return false;
+        }
+        self.sqlite_stamp = stamp;
+        true
+    }
+}
+
+/// Cached tables of the project's SQLite connections: the default connection's
+/// tables match models without `$connection`, the others keep their name.
+fn sqlite_tables(schemas: &[rustphp_db::laravel_schema::SqliteSchema]) -> Vec<CachedTable> {
+    let mut out = Vec::new();
+    for schema in schemas {
+        let connection = if schema.default {
+            None
+        } else {
+            schema.connection.clone()
+        };
+        for (name, columns) in &schema.tables {
+            if columns.len() > 4096 {
+                continue;
+            }
+            out.push(CachedTable {
+                connection: connection.clone(),
+                name: name.clone(),
+                columns: columns
+                    .iter()
+                    .map(|column| CachedColumn {
+                        name: column.name.clone(),
+                        data_type: column.data_type.clone(),
+                        nullable: column.nullable,
+                        location: None,
+                    })
+                    .collect(),
+            });
+        }
+    }
+    out
 }
 
 type Catalogs<'a> = Vec<(&'a Source, Vec<&'a [Object]>)>;
@@ -187,6 +255,9 @@ impl IdeApp {
         let options = self.orm_ui.schema.options.clone();
         let (revision, catalogs) = self.db_panel.database_schema_catalogs(&root);
         let admitted = !self.project_safe_mode();
+        if options.sqlite && admitted {
+            self.orm_ui.schema.poll_sqlite(&root);
+        }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         root.hash(&mut hash);
         admitted.hash(&mut hash);
@@ -194,6 +265,13 @@ impl IdeApp {
             .unwrap_or_default()
             .hash(&mut hash);
         revision.hash(&mut hash);
+        if options.sqlite {
+            for (file, modified, len) in &self.orm_ui.schema.sqlite_stamp {
+                file.hash(&mut hash);
+                modified.hash(&mut hash);
+                len.hash(&mut hash);
+            }
+        }
         for (source, captures) in &catalogs {
             serde_json::to_vec(source)
                 .unwrap_or_default()
@@ -204,7 +282,21 @@ impl IdeApp {
         if self.orm_ui.schema.key == Some(key) {
             return;
         }
-        let captured = (options.enabled && admitted).then(|| snapshot(&options, &catalogs, key));
+        let mut captured = ((options.enabled || options.sqlite) && admitted)
+            .then(|| snapshot(&options, &catalogs, key));
+        if let Some(captured) = captured.as_mut().filter(|_| options.sqlite) {
+            // Explicitly bound catalogs stay authoritative over the SQLite file.
+            let schemas = rustphp_db::laravel_schema::sqlite_schemas(&root);
+            for table in sqlite_tables(&schemas) {
+                if !captured
+                    .tables
+                    .iter()
+                    .any(|t| t.name == table.name && t.connection == table.connection)
+                {
+                    captured.tables.push(table);
+                }
+            }
+        }
         provider.set_cached_schema(captured);
         self.orm_ui.schema.key = Some(key);
         self.php_native.reset();
@@ -217,6 +309,32 @@ impl IdeApp {
         let state = &mut self.orm_ui.schema;
         let before = state.options.clone();
         ui.separator();
+        ui.checkbox(
+            &mut state.options.sqlite,
+            tr_static("Read the project's SQLite database schema for Eloquent (tables created by migrations)"),
+        );
+        if state.options.sqlite {
+            if state.sqlite_stamp.is_empty() {
+                ui.label(tr_static(
+                    "No SQLite connection with a database file (.env DB_CONNECTION / config/database.php)",
+                ));
+            }
+            for (file, modified, _) in &state.sqlite_stamp {
+                let shown = file
+                    .strip_prefix(root)
+                    .unwrap_or(file)
+                    .display()
+                    .to_string();
+                if modified.is_some() {
+                    ui.label(shown);
+                } else {
+                    ui.label(crate::i18n::tr_fmt(
+                        "{file} (not created yet)",
+                        &[("file", &shown)],
+                    ));
+                }
+            }
+        }
         ui.checkbox(
             &mut state.options.enabled,
             tr_static("Use cached database schemas for Eloquent"),
@@ -353,6 +471,46 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sqlite_tables_follow_the_default_connection_and_keep_named_ones() {
+        use rustphp_db::laravel_schema::SqliteSchema;
+        let column = |name: &str, data_type: &str, nullable: bool| rustphp_db::ColumnInfo {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable,
+            primary_key: false,
+            default: None,
+        };
+        let schemas = vec![
+            SqliteSchema {
+                connection: Some("sqlite".into()),
+                default: true,
+                file: "/p/database/database.sqlite".into(),
+                tables: vec![(
+                    "users".into(),
+                    vec![
+                        column("id", "INTEGER", false),
+                        column("email_verified_at", "datetime", true),
+                    ],
+                )],
+            },
+            SqliteSchema {
+                connection: Some("archive".into()),
+                default: false,
+                file: "/p/database/archive.sqlite".into(),
+                tables: vec![("logs".into(), vec![column("id", "integer", false)])],
+            },
+        ];
+        let tables = sqlite_tables(&schemas);
+        assert_eq!(tables.len(), 2);
+        assert_eq!(tables[0].name, "users");
+        assert_eq!(tables[0].connection, None);
+        assert_eq!(tables[0].columns[1].data_type, "datetime");
+        assert!(tables[0].columns[1].nullable);
+        assert_eq!(tables[1].connection.as_deref(), Some("archive"));
+        let json: Options = serde_json::from_str("{}").unwrap();
+        assert!(json.sqlite && !json.enabled);
+    }
     fn object(namespace: &str, data_type: &str) -> Object {
         Object {
             routine: None,
@@ -386,6 +544,7 @@ mod tests {
                 source: 1,
                 ..Default::default()
             }],
+            sqlite: false,
         };
         let qualified = snapshot(&options, &rows, 1);
         assert_eq!(
@@ -420,6 +579,7 @@ mod tests {
                 namespace: "app.public".into(),
                 ..Default::default()
             }],
+            sqlite: false,
         };
         assert!(
             snapshot(&options, &vec![(&source, vec![&first, &second])], 1)
