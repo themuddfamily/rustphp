@@ -247,3 +247,28 @@ fn override_attribute_needs_php83() {
     absent(src, (8, 2), "Add #[\\Override]");
     assert!(titles(src, (8, 3)).contains(&"Add #[\\Override]".to_string()));
 }
+
+#[test]
+fn debug_enum_match() {
+    let text = "<?php\nenum Suit { case Hearts; case Spades; }\nfunction f(Suit $s) {\n    return match ($s) {\n        Suit::Hearts => 1,\n    };\n}\n";
+    let files = Arc::new(MemorySource::new());
+    let path = Path::new("/project/decl.php");
+    files.insert(path, text);
+    let db = PhpDb::new(files);
+    let class = db.class("Suit");
+    eprintln!("class: {:?}", class.as_ref().map(|c| (c.kind, c.constants.iter().map(|k| (k.name.clone(), k.is_case)).collect::<Vec<_>>())));
+    let parse = db.parse(path).unwrap();
+    let root = parse.syntax_node();
+    for m in root.descendants().filter_map(ast::MatchExpr::cast) {
+        eprintln!("subject: {:?}", m.subject().map(|s| kind(s.syntax())));
+        for arm in m.arms() {
+            eprintln!("arm default={} exprs={:?}", arm.is_default(), arm.exprs().iter().map(|e| kind(e.syntax())).collect::<Vec<_>>());
+            for e in arm.exprs() {
+                if let Expr::ClassConstFetch(f) = e {
+                    eprintln!("  class={:?} name={:?}", f.class().map(|c| (kind(&c), c.text().to_string())), f.name().map(|n| n.name()));
+                }
+            }
+        }
+    }
+    panic!("debug");
+}
