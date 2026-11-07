@@ -214,3 +214,16 @@ fn trait_uses_are_split_one_per_statement_under_psr12_and_per() {
     let laravel = "<?php\n\nclass A\n{\n    use Macroable, Reads;\n}\n";
     assert_eq!(fmt_with(laravel, &preset("Laravel")), laravel);
 }
+
+#[test]
+fn class_constants_get_public_visibility_under_psr12_and_per() {
+    let source = "<?php\n\nenum Suit: string\n{\n    case H = 'h';\n    const Wild = self::H;\n    #[Deprecated]\n    const OLD = 1;\n    final const F = 2;\n    private const P = 3;\n}\n\nconst TOP = 1;\n";
+    let out = fmt_with(source, &preset("PER Coding Style 2.0"));
+    assert!(out.contains("    public const Wild = self::H;"), "{out}");
+    assert!(out.contains("    #[Deprecated]\n    public const OLD = 1;"), "{out}");
+    assert!(out.contains("    final const F = 2;"), "{out}");
+    assert!(out.contains("    private const P = 3;"), "{out}");
+    assert!(out.contains("\nconst TOP = 1;"), "{out}");
+    let laravel = "<?php\n\nclass A\n{\n    const X = 1;\n}\n";
+    assert_eq!(fmt_with(laravel, &preset("Laravel")), laravel);
+}

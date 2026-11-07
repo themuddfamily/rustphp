@@ -537,6 +537,10 @@ fn fingerprint_with_style(
                         )
                         .unwrap_or_else(|_| text.to_string()),
                     ),
+                    // `const X` and `public const X` (CLASS_CONSTANT_VISIBILITY).
+                    T::Const if layout::const_without_visibility(&token) => {
+                        out.extend(["(ModifierList", "public", ")", "const"].map(String::from));
+                    }
                     T::OpenTag => out.push(text.trim_end().to_ascii_lowercase()),
                     // A flexible heredoc's value does not include the closing
                     // marker's indentation: compare bodies without it.

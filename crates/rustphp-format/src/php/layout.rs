@@ -759,6 +759,20 @@ impl<'a> Layout<'a> {
         if self.style.flag("NEW_WITH_PARENTHESES") {
             self.new_with_parentheses();
         }
+        if self.style.flag("CLASS_CONSTANT_VISIBILITY") {
+            for i in 0..self.items.len() {
+                if self.items[i].kind == T::Const
+                    && !self.disabled[i]
+                    && !self.items[i].in_string
+                    && const_without_visibility(&self.items[i].token)
+                {
+                    let text = self.replace[i]
+                        .clone()
+                        .unwrap_or_else(|| self.items[i].token.text().to_string());
+                    self.replace[i] = Some(format!("public {text}"));
+                }
+            }
+        }
         if self.conservative {
             return;
         }
@@ -2414,4 +2428,14 @@ pub(crate) fn plain_trait_use(node: &PhpSyntaxNode) -> Option<Vec<PhpSyntaxNode>
         }
     }
     (!names.is_empty()).then_some(names)
+}
+
+/// The `const` keyword of a class constant declared without any modifier.
+pub(crate) fn const_without_visibility(token: &PhpSyntaxToken) -> bool {
+    token.parent().is_some_and(|decl| {
+        node_kind(&decl) == Some(N::ClassConstDecl)
+            && !decl
+                .children()
+                .any(|child| node_kind(&child) == Some(N::ModifierList))
+    })
 }
