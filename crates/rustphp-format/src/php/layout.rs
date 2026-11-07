@@ -2023,17 +2023,22 @@ impl<'a> Layout<'a> {
 
     fn space(&self, a: usize, b: usize, original: &str) -> String {
         let space = self.space_inner(a, b, original);
-        // `1 . $x` / `$x . 0` joined would lex as the floats `1.` / `.0`.
+        // `1 . $x` / `$x . 0` joined would lex as the floats `1.` / `.0`:
+        // such a concatenation keeps both spaces.
         if space.is_empty() {
-            let left = self.replace[a]
-                .as_deref()
-                .unwrap_or(self.items[a].token.text());
-            let right = self.replace[b]
-                .as_deref()
-                .unwrap_or(self.items[b].token.text());
-            let digit_dot = left.ends_with(|c: char| c.is_ascii_digit()) && right.starts_with('.');
-            let dot_digit = left.ends_with('.') && right.starts_with(|c: char| c.is_ascii_digit());
-            if digit_dot || dot_digit {
+            let text = |i: usize| {
+                self.replace[i]
+                    .as_deref()
+                    .unwrap_or(self.items[i].token.text())
+            };
+            let hazard = |dot: usize| {
+                self.kind(dot) == T::Dot
+                    && dot > 0
+                    && dot + 1 < self.items.len()
+                    && (text(dot - 1).ends_with(|c: char| c.is_ascii_digit())
+                        || text(dot + 1).starts_with(|c: char| c.is_ascii_digit()))
+            };
+            if hazard(a) || hazard(b) {
                 return " ".into();
             }
         }
