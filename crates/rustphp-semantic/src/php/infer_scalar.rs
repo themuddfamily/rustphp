@@ -101,6 +101,36 @@ impl Analyzer<'_> {
 pub(in crate::php) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
     let (min_a, max_a) = a.integer_bounds()?;
     let (min_b, max_b) = b.integer_bounds()?;
+    // Arithmetic on an unbounded `int` stays `int` (as in rustphp and
+    // PHPStan): a bound computed from an open bound stays open, and only
+    // finite ranges that provably leave the integer range become `float`.
+    if min_a.is_none() || max_a.is_none() || min_b.is_none() || max_b.is_none() {
+        let finite = |value: Option<i128>| {
+            value.and_then(|v| {
+                (i128::from(i64::MIN) < v && v < i128::from(i64::MAX)).then_some(v as i64)
+            })
+        };
+        let wide = |v: Option<i64>| v.map(i128::from);
+        let (min, max) = match operator {
+            T::Plus => (
+                wide(min_a).zip(wide(min_b)).map(|(a, b)| a + b),
+                wide(max_a).zip(wide(max_b)).map(|(a, b)| a + b),
+            ),
+            T::Minus => (
+                wide(min_a).zip(wide(max_b)).map(|(a, b)| a - b),
+                wide(max_a).zip(wide(min_b)).map(|(a, b)| a - b),
+            ),
+            // Non-negative factors keep their lower bound; otherwise `int`.
+            T::Star => match (min_a, min_b) {
+                (Some(a), Some(b)) if a >= 0 && b >= 0 => {
+                    (Some(i128::from(a) * i128::from(b)), None)
+                }
+                _ => (None, None),
+            },
+            _ => return None,
+        };
+        return Some(PhpType::integer_range(finite(min), finite(max)));
+    }
     let (min_a, max_a) = (
         i128::from(min_a.unwrap_or(i64::MIN)),
         i128::from(max_a.unwrap_or(i64::MAX)),

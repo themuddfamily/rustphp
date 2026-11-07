@@ -930,8 +930,8 @@ fn php_intentions_sweep_additions() {
         ),
         (
             "<?php\nfunction t<|>wice(int $a) {\n    return $a * 2;\n}\n",
-            "Add declared return type 'float|int' (inferred)",
-            "<?php\nfunction twice(int $a): float|int {\n    return $a * 2;\n}\n",
+            "Add declared return type 'int' (inferred)",
+            "<?php\nfunction twice(int $a): int {\n    return $a * 2;\n}\n",
         ),
         (
             "<?php\nclass P {\n    public function __construct(private int $<|>x)\n    {\n    }\n}\n",

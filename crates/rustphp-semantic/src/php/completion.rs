@@ -96,14 +96,37 @@ pub struct PhpCompletion {
     pub context: String,
     /// For `member`/`static`: the receiver's class names.
     pub receiver: Vec<String>,
+    /// Hashes of the pushed items (duplicate check without a linear scan).
+    seen: SeenItems,
+}
+
+/// Item hashes for [`PhpCompletion::push`]; never part of equality. A hash
+/// hit is confirmed against the items (which callers may have filtered).
+#[derive(Clone, Debug, Default)]
+struct SeenItems(rustc_hash::FxHashSet<u64>);
+impl PartialEq for SeenItems {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl PhpCompletion {
     fn push(&mut self, item: CompletionItem, import: Option<(String, String)>) {
-        if self
-            .items
-            .iter()
-            .any(|i| i.label == item.label && i.kind == item.kind && i.insert == item.insert)
+        fn key(item: &CompletionItem) -> u64 {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            (&item.label, item.kind, &item.insert).hash(&mut hasher);
+            hasher.finish()
+        }
+        // Items added to or removed from `items` directly: rehash them.
+        if self.seen.0.len() != self.items.len() {
+            self.seen.0 = self.items.iter().map(key).collect();
+        }
+        if !self.seen.0.insert(key(&item))
+            && self
+                .items
+                .iter()
+                .any(|i| i.label == item.label && i.kind == item.kind && i.insert == item.insert)
         {
             return;
         }
@@ -874,11 +897,7 @@ fn static_completion(file: &File, receiver: &PhpSyntaxNode, dollar: bool, out: &
         .flatten();
     // `parent::`/`self::`/`static::` in an instance method also call instance methods.
     let forwarding = matches!(keyword.as_deref(), Some("parent" | "self" | "static"))
-        && unit
-            .types
-            .scopes
-            .iter()
-            .any(|(_, env)| env.contains_key("this"));
+        && unit.types.scopes.any_contains("this");
     let own = receiver_class(&ty);
     let caller = unit.class.as_ref();
     let scope = super::query::bound_scope_at(
@@ -955,15 +974,7 @@ const SUPERGLOBALS: &[&str] = &[
 /// The variables in scope at the caret with their types.
 fn scope_variables(file: &File) -> Vec<(String, PhpType)> {
     let offset = TextSize::new(file.offset as u32);
-    let env = file
-        .unit
-        .types
-        .scopes
-        .iter()
-        .filter(|(range, _)| range.end() <= offset)
-        .max_by_key(|(range, _)| range.end())
-        .map(|(_, env)| env.clone())
-        .unwrap_or_default();
+    let env = file.unit.types.scopes.before(offset).unwrap_or_default();
     let mut vars: Vec<(String, PhpType)> = env
         .into_iter()
         .filter(|(k, _)| !k.contains("->") && !k.contains(DUMMY))
@@ -1442,11 +1453,14 @@ fn declarations(file: &File, first: &str) -> Vec<SymbolEntry> {
                 .get(..first.len())
                 .is_some_and(|h| h.eq_ignore_ascii_case(first))
     });
+    // Declarations of this file first; index entries not already listed
+    // (a set instead of a scan per entry: thousands of project symbols).
+    let mut listed: rustc_hash::FxHashSet<(SymbolKind, String)> = out
+        .iter()
+        .map(|o| (o.kind, o.fqn.to_ascii_lowercase()))
+        .collect();
     for e in file.db.source().symbols(first, SYMBOL_LIMIT) {
-        if !out
-            .iter()
-            .any(|o| o.kind == e.kind && o.fqn.eq_ignore_ascii_case(&e.fqn))
-        {
+        if listed.insert((e.kind, e.fqn.to_ascii_lowercase())) {
             out.push(e);
         }
     }

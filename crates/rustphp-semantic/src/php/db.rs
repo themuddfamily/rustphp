@@ -18,6 +18,7 @@ use rustc_hash::{FxHashMap, FxHasher};
 use rustphp_syntax::php::reparse::reparse_text;
 use rustphp_syntax::php::{parse, PhpParse};
 
+use super::lru::LruMap;
 use super::model::{
     self, ClassInfo, ClassKind, ConstInfo, FileModel, FunctionInfo, Location, MethodInfo,
     Visibility,
@@ -608,21 +609,18 @@ type Augmented = (usize, u64, Arc<ClassInfo>);
 
 /// A memo table that is valid for one database revision: every entry was
 /// computed at `stamp` (see [`PhpDb::memo_stamp`]) and the whole table is
-/// dropped when the stamp moves on or the weight bound is reached.
+/// dropped when the stamp moves on; within a revision the least recently
+/// used entries are evicted at the weight bound.
 struct Memo<K, V> {
     stamp: u64,
-    map: FxHashMap<K, V>,
-    weight: usize,
-    max_weight: usize,
+    map: LruMap<K, V>,
 }
 
-impl<K: Hash + Eq, V: Clone> Memo<K, V> {
+impl<K: Hash + Eq + Clone, V: Clone> Memo<K, V> {
     fn new(max_weight: usize) -> Self {
         Memo {
             stamp: 0,
-            map: FxHashMap::default(),
-            weight: 0,
-            max_weight,
+            map: LruMap::new(max_weight),
         }
     }
     fn get<Q>(&self, stamp: u64, key: &Q) -> Option<V>
@@ -636,13 +634,11 @@ impl<K: Hash + Eq, V: Clone> Memo<K, V> {
         self.map.get(key).cloned()
     }
     fn insert(&mut self, stamp: u64, key: K, value: V, weight: usize) {
-        if self.stamp != stamp || self.weight + weight > self.max_weight {
+        if self.stamp != stamp {
             self.map.clear();
-            self.weight = 0;
             self.stamp = stamp;
         }
-        self.weight += weight;
-        self.map.insert(key, value);
+        self.map.insert(key, value, weight);
     }
 }
 
@@ -674,13 +670,13 @@ pub struct PhpDb {
     overlay_namespaces: RwLock<namespaces::Inventory>,
     /// Per file: the text the model was built from (pointer identity is the
     /// fast path), its content hash, the model.
-    models: RwLock<FxHashMap<PathBuf, Cached<Arc<FileModel>>>>,
-    parses: RwLock<FxHashMap<PathBuf, Cached<PhpParse>>>,
+    models: RwLock<LruMap<PathBuf, Cached<Arc<FileModel>>>>,
+    parses: RwLock<LruMap<PathBuf, Cached<PhpParse>>>,
     /// File texts of disk-backed sources by (modification time, length).
-    disk: RwLock<FxHashMap<PathBuf, DiskText>>,
+    disk: RwLock<LruMap<PathBuf, DiskText>>,
     extensions: RwLock<Vec<Arc<dyn PhpExtension>>>,
     /// Augmented classes: lower-case FQN → (declaration identity, stamp, class).
-    augmented: RwLock<FxHashMap<String, Augmented>>,
+    augmented: RwLock<LruMap<String, Augmented>>,
     meta: once_cell::sync::OnceCell<Arc<super::meta::PhpMeta>>,
     model_helpers: RwLock<Option<super::laravel::model_helpers::ModelHelperPolicy>>,
     /// Bumped by every change made through the database (overlays,
@@ -706,6 +702,14 @@ type Hierarchy = Vec<(Arc<ClassInfo>, Bindings)>;
 /// re-read cheaply when evicted.
 const MAX_MODELS: usize = 200_000;
 const MAX_TEXTS: usize = 20_000;
+/// Parses are only needed for the files being analysed (models are what
+/// other files need). A syntax tree takes about 45 times its source text,
+/// so parses are weighed by source size (at least [`PARSE_UNIT`]): 256
+/// ordinary files, or fewer large ones (~200 MB of trees at most).
+const PARSE_UNIT: usize = 16 * 1024;
+const MAX_PARSES: usize = 256 * PARSE_UNIT;
+/// Augmented classes are few and hot.
+const MAX_AUGMENTED: usize = 4096;
 /// Memo bounds: declared classes and helper pairs (entries), hierarchies
 /// (classes over all entries), member tables (members over all entries),
 /// inferred returns (entries).
@@ -713,6 +717,11 @@ const MAX_CLASS_MEMO: usize = 100_000;
 const MAX_HIERARCHY_MEMO: usize = 200_000;
 const MAX_MEMBER_MEMO: usize = 300_000;
 const MAX_RETURN_MEMO: usize = 20_000;
+
+/// The parse cache weight of a file's text (see [`MAX_PARSES`]).
+fn parse_weight(text: &str) -> usize {
+    text.len().max(PARSE_UNIT)
+}
 
 /// How deep the hierarchy walk goes (cycles and pathological chains).
 const MAX_HIERARCHY: usize = 24;
@@ -724,11 +733,11 @@ impl PhpDb {
             overlay: RwLock::new(FxHashMap::default()),
             overlay_class_names: RwLock::new(FxHashMap::default()),
             overlay_namespaces: RwLock::new(namespaces::Inventory::default()),
-            models: RwLock::new(FxHashMap::default()),
-            parses: RwLock::new(FxHashMap::default()),
-            disk: RwLock::new(FxHashMap::default()),
+            models: RwLock::new(LruMap::new(MAX_MODELS)),
+            parses: RwLock::new(LruMap::new(MAX_PARSES)),
+            disk: RwLock::new(LruMap::new(MAX_TEXTS)),
             extensions: RwLock::new(Vec::new()),
-            augmented: RwLock::new(FxHashMap::default()),
+            augmented: RwLock::new(LruMap::new(MAX_AUGMENTED)),
             meta: once_cell::sync::OnceCell::new(),
             model_helpers: RwLock::new(None),
             revision: std::sync::atomic::AtomicU64::new(0),
@@ -1115,12 +1124,11 @@ impl PhpDb {
         self.overlay_class_names.write().insert(path.clone(), names);
         namespaces.replace(path.clone(), facts);
         drop(namespaces);
-        let mut parses = self.parses.write();
-        if parses.len() > 256 {
-            parses.clear();
-        }
-        parses.insert(path, (text.clone(), hash(&text), parsed));
-        drop(parses);
+        self.parses.write().insert(
+            path,
+            (text.clone(), hash(&text), parsed),
+            parse_weight(&text),
+        );
         self.bump_revision();
     }
 
@@ -1157,11 +1165,9 @@ impl PhpDb {
         }
         let text = self.source.read(path)?;
         if let Some((modified, len)) = stamp {
-            let mut disk = self.disk.write();
-            if disk.len() >= MAX_TEXTS {
-                disk.clear();
-            }
-            disk.insert(path.to_path_buf(), (modified, len, text.clone()));
+            self.disk
+                .write()
+                .insert(path.to_path_buf(), (modified, len, text.clone()), 1);
         }
         if changed {
             // The file changed on disk since it was read: memoised lookups
@@ -1183,20 +1189,21 @@ impl PhpDb {
         if let Some((_, cached_hash, parse)) = cached {
             if cached_hash == h {
                 // Same content read again (evicted text): keep the parse.
-                self.parses
-                    .write()
-                    .insert(path.to_path_buf(), (text, h, parse.clone()));
+                self.parses.write().insert(
+                    path.to_path_buf(),
+                    (text.clone(), h, parse.clone()),
+                    parse_weight(&text),
+                );
                 return Some(parse);
             }
         }
         let parse = parse(&text);
-        let mut parses = self.parses.write();
-        // Keep the cache bounded: parses are only needed for files being
-        // analysed (models are what other files need).
-        if parses.len() > 256 {
-            parses.clear();
-        }
-        parses.insert(path.to_path_buf(), (text, h, parse.clone()));
+        // Bounded (least recently used parses go first).
+        self.parses.write().insert(
+            path.to_path_buf(),
+            (text.clone(), h, parse.clone()),
+            parse_weight(&text),
+        );
         Some(parse)
     }
 
@@ -1212,22 +1219,16 @@ impl PhpDb {
             if cached_hash == h {
                 self.models
                     .write()
-                    .insert(path.to_path_buf(), (text, h, model.clone()));
+                    .insert(path.to_path_buf(), (text, h, model.clone()), 1);
                 return Some(model);
             }
         }
         let parse = parse(&text);
         let model = Arc::new(model::build(path, &parse.syntax_node()));
-        let mut models = self.models.write();
-        if models.len() >= MAX_MODELS {
-            // Bounded memory: drop every other entry (cheap, no LRU bookkeeping).
-            let mut keep = false;
-            models.retain(|_, _| {
-                keep = !keep;
-                keep
-            });
-        }
-        models.insert(path.to_path_buf(), (text, h, model.clone()));
+        // Bounded memory: least recently used models go first.
+        self.models
+            .write()
+            .insert(path.to_path_buf(), (text, h, model.clone()), 1);
         Some(model)
     }
 
@@ -1266,12 +1267,9 @@ impl PhpDb {
         AUGMENTING.with(|a| {
             a.borrow_mut().retain(|k| *k != key);
         });
-        let mut cache = self.augmented.write();
-        if cache.len() > 4096 {
-            cache.clear();
-        }
-        cache.insert(key, (identity, stamp, current.clone()));
-        drop(cache);
+        self.augmented
+            .write()
+            .insert(key, (identity, stamp, current.clone()), 1);
         Some(self.model_helper_metadata(&base, current))
     }
 
@@ -2392,6 +2390,62 @@ mod tests {
         assert!(db.declared_class("B").is_some());
         db.remove_overlay(path);
         assert!(db.declared_class("A").is_some());
+    }
+
+    #[test]
+    fn parse_cache_keeps_the_hot_file_while_others_turn_over() {
+        let files: Vec<(String, String)> = (0..600)
+            .map(|i| (format!("/p/F{i}.php"), format!("<?php class F{i} {{}}\n")))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let db = db(&refs);
+        let hot = Path::new("/p/F0.php");
+        let first = db.parse(hot).unwrap().syntax_node();
+        for (i, (path, _)) in files.iter().enumerate().skip(1) {
+            db.parse(Path::new(path)).unwrap();
+            if i % 50 == 0 {
+                // The file being edited is used again and again.
+                db.parse(hot).unwrap();
+            }
+        }
+        let again = db.parse(hot).unwrap().syntax_node();
+        assert!(
+            std::ptr::eq(first.green().as_ref(), again.green().as_ref()),
+            "the recently used parse survives cache turnover"
+        );
+        assert!(db.parses.read().len() <= MAX_PARSES / PARSE_UNIT);
+        // A cold file was evicted and is parsed again on demand.
+        assert!(db.parses.read().get(Path::new("/p/F1.php")).is_none());
+        assert!(db.parse(Path::new("/p/F1.php")).is_some());
+    }
+
+    #[test]
+    fn parse_cache_is_bounded_by_source_size() {
+        let body = "    public function m(): int { return 1; }\n".repeat(2500);
+        let files: Vec<(String, String)> = (0..120)
+            .map(|i| {
+                (
+                    format!("/p/Big{i}.php"),
+                    format!("<?php class Big{i} {{\n{body}}}\n"),
+                )
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let db = db(&refs);
+        for (path, _) in &files {
+            db.parse(Path::new(path)).unwrap();
+        }
+        let size = files[0].1.len();
+        assert!(size > 100_000);
+        // ~100 KB files: far fewer than 256 parses are kept.
+        assert!(db.parses.read().len() <= MAX_PARSES / size + 1);
+        assert!(db.parses.read().len() >= 8);
     }
 
     #[test]

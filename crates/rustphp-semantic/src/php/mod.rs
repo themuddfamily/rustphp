@@ -26,6 +26,7 @@ pub mod infer;
 pub mod laravel;
 #[cfg(test)]
 mod level_stub_tests;
+pub(crate) mod lru;
 pub mod meta;
 pub mod model;
 pub mod names;
