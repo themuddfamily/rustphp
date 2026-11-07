@@ -1,6 +1,6 @@
 //! Saved PHP structural templates share native diagnostic/profile/quick-fix handling.
 use crate::inspections::{Problem, QuickFix};
-use rustphp_core::{CancellationToken, Diagnostic, Severity, TextRange};
+use rustphp_core::{CancellationToken, Diagnostic, TextRange};
 use rustphp_search::{php_structural, structural::Template};
 use rustphp_semantic::php::db::PhpDb;
 use rustphp_syntax::{
@@ -130,6 +130,7 @@ fn suppressions(text: &str) -> Vec<TextRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_core::Severity;
     use rustphp_search::structural::{Constraint, PatternOptions};
     use rustphp_semantic::php::db::MemorySource;
     use std::sync::Arc;
