@@ -635,6 +635,8 @@ enum ChoiceKind {
     /// Show Usages, Go to Test, Go to Type Declaration (rows in `navigation::NavState`).
     Nav,
     PhpRelated,
+    /// Alt+Enter › Import class '…'… (one row per candidate class).
+    PhpImport,
     QuickList,
     SwitchTask,
     LoadContext,
@@ -5533,6 +5535,7 @@ impl IdeApp {
         let is_bookmark_choice = matches!(choice.kind, ChoiceKind::Bookmarks);
         match choice.kind {
             ChoiceKind::PhpRelated => self.apply_php_related_choice(idx),
+            ChoiceKind::PhpImport => self.apply_php_import_choice(idx),
             ChoiceKind::Surround => {
                 let Some(i) = active else { return };
                 let tab = &self.tabs[i];

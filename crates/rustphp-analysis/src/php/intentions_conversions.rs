@@ -64,7 +64,7 @@ struct Arm {
     value: PhpSyntaxNode,
 }
 
-pub(super) fn switch_to_match(cx: &Cx<'_>, node: &PhpSyntaxNode) -> Option<PhpIntention> {
+pub(super) fn switch_to_match(cx: &mut Cx<'_>, node: &PhpSyntaxNode) -> Option<PhpIntention> {
     if cx.options.level() < (8, 0) {
         return None;
     }
@@ -152,7 +152,17 @@ pub(super) fn switch_to_match(cx: &Cx<'_>, node: &PhpSyntaxNode) -> Option<PhpIn
     }
     // Match compares strictly. The normal conversion uses true/loose predicates
     // and freezes the subject once, preserving mixed values and effectful cases.
-    let direct = strict_literal_domain(subject.syntax()).is_some_and(|domain| {
+    // A literal subject, or one whose type is known to be exactly the
+    // labels' scalar domain (`int $x` with integer labels), compares the
+    // same strictly and loosely.
+    let subject_domain =
+        strict_literal_domain(subject.syntax()).or_else(|| match cx.type_of(subject.syntax())? {
+            PhpType::Int => Some(Domain::Int),
+            PhpType::Bool | PhpType::True | PhpType::False => Some(Domain::Bool),
+            PhpType::String => Some(Domain::String),
+            _ => None,
+        });
+    let direct = subject_domain.is_some_and(|domain| {
         arms.iter()
             .flat_map(|a| &a.conditions)
             .all(|n| strict_literal_domain(n) == Some(domain))

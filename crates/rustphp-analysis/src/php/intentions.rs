@@ -1,15 +1,23 @@
 //! PHP intentions and quick-fixes offered at the caret (Alt+Enter):
 //!
-//! - Imports: import a class (one entry per candidate), import and
-//!   simplify a qualified name, expand an imported name to its fully
-//!   qualified form, optimize imports, split a group `use`.
+//! - Imports: import a class (one entry per candidate; the UI folds several
+//!   candidates of one short name into a chooser), import and simplify a
+//!   qualified name, expand an imported name to its fully qualified form,
+//!   optimize imports, split a group `use` and group single statements (both
+//!   keep the comments of every clause).
 //! - Create from usage: method, static method, property, constant, enum
-//!   case, function, class (in its PSR-4 file), local variable, closure
-//!   `use` of an outer variable.
-//! - Types & declarations: `void` return type, declared types from PHPDoc,
-//!   make nullable, `#[\Override]`, `final`, `readonly`, implement missing
-//!   methods, change visibility, make static, `declare(strict_types=1)`,
-//!   constructor promotion.
+//!   case, function, class / interface / enum (in the PSR-4 file, from
+//!   `new`, type positions, `extends`/`implements`, static calls, constant
+//!   fetches, `instanceof`, `catch` and attributes), local variable,
+//!   parameter, closure `use` of an outer variable, `@property` / `@method`
+//!   for magic access.
+//! - Types & declarations: `void` / `never` return type, declared types
+//!   from PHPDoc (with the language level's native spelling, optionally
+//!   removing the tag) and from inference (parameters, return, property),
+//!   make nullable (parameters, return, properties), `#[\Override]` (8.3),
+//!   `final`, `readonly`, implement missing methods, missing enum `match`
+//!   arms, change visibility (methods, properties, constants), make static
+//!   / non-static, `declare(strict_types=1)`, constructor promotion.
 //! - Code conversions: `array()` ↔ `[]`, `switch` → `match`, closure ↔
 //!   arrow function, closure → first-class callable, `isset($a) ? $a : $b`
 //!   → `??`, `$a = $a ?? $b` → `??=`, `get_class($x)` → `$x::class`,
@@ -20,6 +28,27 @@
 //!
 //! Every intention is a title with text edits of the current file, or a
 //! new file to create.
+//!
+//! Semantic-safety rules of the conversions (each is a precondition; the
+//! intention is not offered otherwise):
+//! - concatenation → interpolation: only plain variables and property
+//!   chains (`$a`, `$a->b->c`) are interpolated; calls, array accesses and
+//!   other expressions keep `sprintf()` / concatenation.
+//! - `strpos(...) !== false` → `str_contains()`: PHP ≥ 8.0, exactly two
+//!   positional arguments.
+//! - `switch` → `match`: PHP ≥ 8.0; every non-empty case is one statement
+//!   ending in `break` or a `return`; direct `match` only for homogeneous
+//!   literal labels (strict equality equals loose equality), otherwise the
+//!   loose comparison is kept through `match (true)` on a frozen subject.
+//! - closure → arrow function: a single `return` body, no by-reference
+//!   capture or return, and every free variable of the body is a parameter
+//!   or captured with `use` (arrow functions capture implicitly).
+//! - positional → named arguments: PHP ≥ 8.0, a statically known callee
+//!   (function, constructor, `self`/final method), no variadic or spread.
+//! - flip binary operands: both operands free of side effects (no calls,
+//!   assignments, `++`/`--`, `new`); `&&`/`||` are only flipped between
+//!   such operands because evaluation order changes; `+` is not flipped for
+//!   arrays (array union is not commutative).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -93,8 +122,24 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
     ))
 }
 
+#[cfg(test)]
+#[path = "intentions_create_tests.rs"]
+mod create_tests;
+#[path = "intentions_declarations.rs"]
+mod declarations;
+#[cfg(test)]
+#[path = "intentions_declarations_tests.rs"]
+mod declarations_tests;
+#[path = "intentions_imports.rs"]
+mod imports;
+#[cfg(test)]
+#[path = "intentions_imports_tests.rs"]
+mod imports_tests;
 #[path = "intentions_inferred.rs"]
 mod inferred;
+#[cfg(test)]
+#[path = "intentions_safety_tests.rs"]
+mod safety_tests;
 
 #[cfg(test)]
 #[path = "intentions_inferred_tests.rs"]
@@ -471,13 +516,20 @@ const NATIVE: &[&str] = &[
     "null", "false", "true", "never", "static", "self", "parent",
 ];
 
-/// A PHPDoc type that can be written natively as is.
-fn native_doc_type(doc: &str) -> Option<String> {
+/// A PHPDoc type that can be written natively as is at language `level`
+/// (`?T` from 7.1, unions from 8.0, `mixed` from 8.0, standalone `null` /
+/// `false` / `true` from 8.2, `never` from 8.1). `T|null` is written as
+/// `?T` before 8.0. `void`, `never` and `static` are return types only.
+fn native_doc_type(doc: &str, level: (u8, u8), return_position: bool) -> Option<String> {
     let t = doc.trim();
     if t.is_empty() || t.contains(['<', '{', '[', '(', '&', ' ']) {
         return None;
     }
+    let nullable_prefix = t.starts_with('?');
     let parts: Vec<&str> = t.trim_start_matches('?').split('|').collect();
+    if nullable_prefix && (parts.len() > 1 || level < (7, 1)) {
+        return None;
+    }
     for p in &parts {
         let lower = p.to_ascii_lowercase();
         let class_like = p
@@ -487,9 +539,51 @@ fn native_doc_type(doc: &str) -> Option<String> {
         if !(NATIVE.contains(&lower.as_str()) || class_like) {
             return None;
         }
-        if lower == "void" && parts.len() > 1 {
+        if lower == "void" && (parts.len() > 1 || level < (7, 1)) {
             return None;
         }
+        if matches!(lower.as_str(), "void" | "never" | "static") && !return_position {
+            return None;
+        }
+        if lower == "never" && level < (8, 1)
+            || lower == "mixed" && level < (8, 0)
+            || lower == "object" && level < (7, 2)
+            || lower == "iterable" && level < (7, 1)
+            || lower == "static" && level < (8, 0)
+        {
+            return None;
+        }
+        if matches!(lower.as_str(), "null" | "false" | "true") && parts.len() == 1 && level < (8, 2)
+        {
+            return None;
+        }
+        if matches!(lower.as_str(), "true") && level < (8, 2) {
+            return None;
+        }
+    }
+    if parts.len() == 1 {
+        return Some(t.to_string());
+    }
+    if parts.iter().any(|p| p.eq_ignore_ascii_case("mixed")) {
+        return None;
+    }
+    let without_null: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|p| !p.eq_ignore_ascii_case("null"))
+        .collect();
+    if level < (8, 0) {
+        // Only `T|null` has a pre-8.0 spelling.
+        return match without_null.as_slice() {
+            [single] if parts.len() == 2 && level >= (7, 1) => Some(format!("?{single}")),
+            _ => None,
+        };
+    }
+    if without_null.len() == 1 && parts.len() == 2 {
+        return Some(format!("?{}", without_null[0]));
+    }
+    if without_null.iter().any(|p| p.eq_ignore_ascii_case("false")) && level < (8, 0) {
+        return None;
     }
     Some(t.to_string())
 }
@@ -682,49 +776,56 @@ impl Cx<'_> {
     }
 
     fn use_decl_intentions(&mut self, decl: &ast::UseDecl, out: &mut Vec<PhpIntention>) {
-        // Split a group use.
+        let kind_of = |d: &ast::UseDecl| match d.kind() {
+            ast::UseKind::Function => "function ",
+            ast::UseKind::Const => "const ",
+            _ => "",
+        };
+        // Split a group use; comments stay with their clause.
         if let Some(group) = decl.groups().next() {
             let prefix = group
                 .prefix()
                 .map(|p| name_text(p.syntax()))
                 .unwrap_or_default();
-            let keyword = match decl.kind() {
-                ast::UseKind::Function => "function ",
-                ast::UseKind::Const => "const ",
-                _ => "",
-            };
+            let keyword = kind_of(decl);
             let indent = line_indent(self.text, decl.syntax().text_range().start());
-            let lines: Vec<String> = group
-                .clauses()
-                .filter_map(|c| {
+            let (clauses, orphans) = imports::group_clauses(self.text, decl, &group);
+            let lines: Vec<String> = clauses
+                .iter()
+                .filter_map(|(c, commented)| {
                     let name = name_text(c.name()?.syntax());
+                    let own = match c.own_kind() {
+                        Some(ast::UseKind::Function) => "function ",
+                        Some(ast::UseKind::Const) => "const ",
+                        _ => "",
+                    };
                     let alias = c
                         .alias()
                         .map(|a| format!(" as {}", a.name()))
                         .unwrap_or_default();
-                    Some(format!(
-                        "use {keyword}{}\\{name}{alias};",
-                        prefix.trim_end_matches('\\')
-                    ))
+                    let statement = imports::Commented {
+                        text: format!(
+                            "use {keyword}{own}{}\\{name}{alias};",
+                            prefix.trim_end_matches('\\')
+                        ),
+                        ..commented.clone()
+                    };
+                    Some(statement.render(&indent))
                 })
+                .chain(orphans.iter().map(|comment| format!("{indent}{comment}")))
                 .collect();
             if !lines.is_empty() {
+                let (range, _) = trimmed(decl.syntax());
                 out.push(edit(
                     "Split into separate 'use' statements",
-                    vec![(
-                        decl.syntax().text_range(),
-                        lines.join(&format!("\n{indent}")),
-                    )],
+                    vec![(range, lines.join("\n").trim_start().to_string())],
                 ));
             }
         }
-        // Group single `use` statements of the same namespace.
+        // Group single `use` statements of the same namespace. With comments
+        // the group is written one clause per line so that every comment
+        // keeps its clause (a trailing comma needs PHP 7.2).
         if decl.groups().next().is_none() && decl.clauses().count() == 1 {
-            let kind_of = |d: &ast::UseDecl| match d.kind() {
-                ast::UseKind::Function => "function ",
-                ast::UseKind::Const => "const ",
-                _ => "",
-            };
             let clause_of = |d: &ast::UseDecl| -> Option<(String, String)> {
                 let c = d.clauses().next()?;
                 let fqn = name_text(c.name()?.syntax())
@@ -755,23 +856,55 @@ impl Cx<'_> {
                         })
                         .collect();
                     if members.len() >= 2 {
+                        let nodes: Vec<PhpSyntaxNode> =
+                            members.iter().map(|(d, _)| d.syntax().clone()).collect();
+                        let (commented, orphans) = imports::statements(self.text, &scope, &nodes);
                         let names: Vec<String> = members.iter().map(|(_, n)| n.clone()).collect();
-                        let grouped = format!("use {keyword}{prefix}\\{{{}}};", names.join(", "));
+                        let with_comments = commented
+                            .iter()
+                            .any(|c| !c.leading.is_empty() || c.trailing.is_some())
+                            || !orphans.is_empty();
+                        let indent = line_indent(self.text, nodes[0].text_range().start());
+                        let grouped = if with_comments {
+                            let inner = format!("{indent}    ");
+                            let last = names.len() - 1;
+                            let lines: Vec<String> = names
+                                .iter()
+                                .zip(&commented)
+                                .enumerate()
+                                .map(|(i, (name, c))| {
+                                    let comma = if i < last || self.options.level() >= (7, 2) {
+                                        ","
+                                    } else {
+                                        ""
+                                    };
+                                    imports::Commented {
+                                        text: format!("{name}{comma}"),
+                                        ..c.clone()
+                                    }
+                                    .render(&inner)
+                                })
+                                .chain(orphans.iter().map(|o| format!("{inner}{o}")))
+                                .collect();
+                            format!(
+                                "use {keyword}{prefix}\\{{\n{}\n{indent}}};",
+                                lines.join("\n")
+                            )
+                        } else {
+                            format!("use {keyword}{prefix}\\{{{}}};", names.join(", "))
+                        };
                         let mut edits = Vec::new();
-                        for (i, (d, _)) in members.iter().enumerate() {
+                        for (i, c) in commented.iter().enumerate() {
                             if i == 0 {
-                                edits.push((d.syntax().text_range(), grouped.clone()));
-                            } else {
-                                // The whole line of the statement.
-                                let start = usize::from(d.syntax().text_range().start());
-                                let line_start = self.text[..start].rfind('\n').unwrap_or(start);
+                                // The statement and its trailing comment (moved
+                                // into the group).
                                 edits.push((
-                                    TextRange::new(
-                                        TextSize::from(line_start as u32),
-                                        d.syntax().text_range().end(),
-                                    ),
-                                    String::new(),
+                                    TextRange::new(trimmed(&nodes[0]).0.start(), c.range.end()),
+                                    grouped.clone(),
                                 ));
+                            } else {
+                                // The whole lines of the statement and its comments.
+                                edits.push((imports::line_range(self.text, c), String::new()));
                             }
                         }
                         out.push(edit(format!("Group 'use' statements of '{prefix}'"), edits));
@@ -806,8 +939,9 @@ impl Cx<'_> {
         if !contiguous {
             return;
         }
-        let mut lines: Vec<String> = Vec::new();
-        for u in &uses {
+        let (commented, orphans) = imports::statements(self.text, &scope, &uses);
+        let mut lines: Vec<imports::Commented> = Vec::new();
+        for (u, c) in uses.iter().zip(commented) {
             if unused.iter().any(|r| u.text_range().contains_range(*r)) {
                 // Keep multi-clause statements whose other clauses are used.
                 let clauses = ast::UseDecl::cast(u.clone())
@@ -817,23 +951,37 @@ impl Cx<'_> {
                     continue;
                 }
             }
-            lines.push(trimmed(u).1);
+            lines.push(c);
         }
-        let sort_key = |l: &String| {
-            let rank = if l.starts_with("use function") {
+        let sort_key = |l: &imports::Commented| {
+            let rank = if l.text.starts_with("use function") {
                 1
-            } else if l.starts_with("use const") {
+            } else if l.text.starts_with("use const") {
                 2
             } else {
                 0
             };
-            (rank, l.to_ascii_lowercase())
+            (rank, l.text.to_ascii_lowercase())
         };
         lines.sort_by_key(sort_key);
-        lines.dedup();
+        lines.dedup_by(|a, b| a.text == b.text);
         let indent = line_indent(self.text, first.text_range().start());
-        let new = lines.join(&format!("\n{indent}"));
-        let range = TextRange::new(first.text_range().start(), last.text_range().end());
+        let start = trimmed(first).0.start();
+        let end = lines
+            .iter()
+            .map(|l| l.range.end())
+            .max()
+            .unwrap_or(TextSize::from(0))
+            .max(trimmed(last).0.end());
+        let new = lines
+            .iter()
+            .map(|l| l.render(&indent))
+            .chain(orphans.iter().map(|o| format!("{indent}{o}")))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_start()
+            .to_string();
+        let range = TextRange::new(start, end);
         if new != self.text[range] {
             out.push(edit("Optimize imports", vec![(range, new)]));
         }
@@ -859,10 +1007,45 @@ impl Cx<'_> {
             if let Some(parent) = name.ancestors().skip(1).find(|node| {
                 matches!(
                     kind(node),
-                    Some(N::ImplementsClause | N::ExtendsClause | N::NamedType)
+                    Some(
+                        N::ImplementsClause
+                            | N::ExtendsClause
+                            | N::NamedType
+                            | N::InstanceofExpr
+                            | N::CatchClause
+                            | N::Attribute
+                            | N::StaticCall
+                            | N::ClassConstFetch
+                    )
                 )
             }) {
+                // The name must be the class position of the construct, not an
+                // operand or argument inside it.
+                let class_position = match kind(&parent) {
+                    Some(N::StaticCall | N::ClassConstFetch | N::Attribute) => {
+                        parent.first_child().as_ref() == Some(&name)
+                    }
+                    Some(N::InstanceofExpr) => parent.children().nth(1).as_ref() == Some(&name),
+                    _ => true,
+                };
                 let kinds: &[NewClassLike] = match kind(&parent) {
+                    _ if !class_position => &[],
+                    Some(N::InstanceofExpr | N::CatchClause) => {
+                        &[NewClassLike::Class, NewClassLike::Interface]
+                    }
+                    Some(N::Attribute | N::StaticCall) => &[NewClassLike::Class],
+                    Some(N::ClassConstFetch)
+                        if name.next_sibling().is_some_and(|n| {
+                            n.text().to_string().eq_ignore_ascii_case("class")
+                        }) =>
+                    {
+                        &[
+                            NewClassLike::Class,
+                            NewClassLike::Interface,
+                            NewClassLike::Enum,
+                        ]
+                    }
+                    Some(N::ClassConstFetch) => &[NewClassLike::Class, NewClassLike::Enum],
                     Some(N::ImplementsClause) => &[NewClassLike::Interface],
                     Some(N::ExtendsClause)
                         if parent
@@ -879,8 +1062,15 @@ impl Cx<'_> {
                     ],
                     _ => &[],
                 };
+                let mut kinds_done = true;
                 if !kinds.is_empty() {
                     let written = name_text(&name);
+                    if matches!(
+                        written.to_ascii_lowercase().as_str(),
+                        "self" | "static" | "parent"
+                    ) {
+                        return;
+                    }
                     let primitive = matches!(
                         written.to_ascii_lowercase().as_str(),
                         "int"
@@ -901,8 +1091,16 @@ impl Cx<'_> {
                             | "parent"
                             | "static"
                     );
+                    let type_position = matches!(
+                        kind(&parent),
+                        Some(N::ImplementsClause | N::ExtendsClause | N::NamedType)
+                    );
                     if !primitive {
                         let fqn = self.names(&parent).resolve_class_name(&written);
+                        if self.db.class(&fqn).is_some() && !type_position {
+                            // Members of the known class: handled below.
+                            kinds_done = false;
+                        }
                         if self.db.class(&fqn).is_none() {
                             for candidate in kinds {
                                 if matches!(*candidate, NewClassLike::Enum)
@@ -916,7 +1114,9 @@ impl Cx<'_> {
                             }
                         }
                     }
-                    return;
+                    if kinds_done {
+                        return;
+                    }
                 }
             }
         }
@@ -1578,6 +1778,10 @@ impl Cx<'_> {
         // Property declaration.
         if let Some(prop) = ancestor::<ast::PropertyDecl>(start) {
             self.property_intentions(&prop, out);
+            self.property_declaration_intentions(&prop, out);
+        }
+        if let Some(constant) = ancestor::<ast::ClassConstDecl>(start) {
+            self.constant_intentions(&constant, out);
         }
     }
 
@@ -1610,7 +1814,7 @@ impl Cx<'_> {
                 if let Some(ty) = doc
                     .as_ref()
                     .and_then(|d| doc_tag_type(d.text(), "@param", Some(&name)))
-                    .and_then(|t| native_doc_type(&t))
+                    .and_then(|t| native_doc_type(&t, self.options.level(), false))
                 {
                     let at = param
                         .syntax()
@@ -1633,6 +1837,14 @@ impl Cx<'_> {
                             format!("Add declared type '{ty}' from PHPDoc"),
                             vec![(TextRange::empty(at), format!("{ty} "))],
                         ));
+                        if let Some(removal) = doc.as_ref().and_then(|d| {
+                            declarations::remove_doc_tag(self.text, d, "@param", Some(&name))
+                        }) {
+                            out.push(edit(
+                                format!("Add declared type '{ty}' from PHPDoc and remove the tag"),
+                                vec![removal, (TextRange::empty(at), format!("{ty} "))],
+                            ));
+                        }
                     }
                 }
             }
@@ -1830,14 +2042,27 @@ impl Cx<'_> {
                         vec![(TextRange::empty(at), ": void".into())],
                     ));
                 }
-                let from_doc = doc_comment(func.syntax())
+                let doc = doc_comment(func.syntax());
+                let from_doc = doc
+                    .as_ref()
                     .and_then(|d| doc_tag_type(d.text(), "@return", None))
-                    .and_then(|t| native_doc_type(&t));
+                    .and_then(|t| native_doc_type(&t, self.options.level(), true));
                 if let Some(ty) = &from_doc {
                     out.push(edit(
                         format!("Add declared return type '{ty}' from PHPDoc"),
                         vec![(TextRange::empty(at), format!(": {ty}"))],
                     ));
+                    if let Some(removal) = doc
+                        .as_ref()
+                        .and_then(|d| declarations::remove_doc_tag(self.text, d, "@return", None))
+                    {
+                        out.push(edit(
+                            format!(
+                                "Add declared return type '{ty}' from PHPDoc and remove the tag"
+                            ),
+                            vec![removal, (TextRange::empty(at), format!(": {ty}"))],
+                        ));
+                    }
                 }
                 if !generator && from_doc.is_none() {
                     if let Some(ty) = inferred {
@@ -1903,7 +2128,11 @@ impl Cx<'_> {
                                 && m.visibility != Visibility::Private
                         })
                 });
-            if overrides && !has_override && !name.name().starts_with("__") {
+            if overrides
+                && !has_override
+                && !name.name().starts_with("__")
+                && self.options.level() >= (8, 3)
+            {
                 out.push(edit(
                     "Add #[\\Override]",
                     vec![(
@@ -1940,6 +2169,9 @@ impl Cx<'_> {
         let is_static = modifiers
             .as_ref()
             .is_some_and(|m| m.has(ast::Modifier::Static));
+        if is_static {
+            self.make_non_static(method, out);
+        }
         if !is_static {
             let uses_this = body
                 .syntax()
@@ -2094,23 +2326,31 @@ impl Cx<'_> {
             ));
         }
         if prop.ty().is_none() {
-            if doc_comment(prop.syntax())
+            let doc = doc_comment(prop.syntax());
+            let from_doc = doc
+                .as_ref()
                 .and_then(|d| doc_tag_type(d.text(), "@var", None))
-                .is_none()
-            {
+                .and_then(|t| native_doc_type(&t, self.options.level(), false));
+            // Inference also serves a `@var` that has no native spelling
+            // (`int[]`, `list<string>`): the tag keeps the detail.
+            if from_doc.is_none() {
                 self.inferred_property(prop, out);
             }
-            if let Some(ty) = doc_comment(prop.syntax())
-                .and_then(|d| doc_tag_type(d.text(), "@var", None))
-                .and_then(|t| native_doc_type(&t))
-            {
+            if let Some(ty) = from_doc {
+                let at = TextRange::empty(modifiers.syntax().text_range().end());
                 out.push(edit(
                     format!("Add declared type '{ty}' from PHPDoc"),
-                    vec![(
-                        TextRange::empty(modifiers.syntax().text_range().end()),
-                        format!(" {ty}"),
-                    )],
+                    vec![(at, format!(" {ty}"))],
                 ));
+                if let Some(removal) = doc
+                    .as_ref()
+                    .and_then(|d| declarations::remove_doc_tag(self.text, d, "@var", None))
+                {
+                    out.push(edit(
+                        format!("Add declared type '{ty}' from PHPDoc and remove the tag"),
+                        vec![removal, (at, format!(" {ty}"))],
+                    ));
+                }
             }
         }
     }
@@ -2174,6 +2414,7 @@ impl Cx<'_> {
                     if let Some(action) = match_switch::convert(self, &node) {
                         out.push(action);
                     }
+                    self.enum_match_arms(&node, out);
                 }
                 Some(N::Closure) => self.closure_conversions(&node, out),
                 Some(N::ArrowFunction) => self.arrow_to_closure(&node, out),
@@ -2248,7 +2489,7 @@ impl Cx<'_> {
         }
     }
 
-    fn switch_to_match(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
+    fn switch_to_match(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
         if let Some(action) = conversions::switch_to_match(self, node) {
             out.push(action);
         }
@@ -2269,6 +2510,35 @@ impl Cx<'_> {
             .uses()
             .any(|u| u.syntax().text().to_string().contains('&'));
         if by_ref_use || func.by_ref() {
+            return;
+        }
+        // Arrow functions capture every outer variable by value; a closure
+        // only sees its parameters and `use` list, so a body naming another
+        // variable (undefined in the closure) would change meaning.
+        let visible: Vec<String> = func
+            .params()
+            .filter_map(|p| p.name())
+            .chain(closure.uses().flat_map(|u| {
+                ast::significant_tokens(u.syntax())
+                    .filter(|t| t.kind().token() == Some(T::Variable))
+                    .map(|t| t.text().trim_start_matches('$').to_string())
+                    .collect::<Vec<_>>()
+            }))
+            .collect();
+        let free_variable = own_descendants(body.syntax())
+            .filter_map(ast::Variable::cast)
+            .any(|v| {
+                let name = v.name();
+                !name.is_empty()
+                    && name != "this"
+                    && !visible.contains(&name)
+                    && !v
+                        .syntax()
+                        .ancestors()
+                        .take_while(|a| a != node)
+                        .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction)))
+            });
+        if free_variable {
             return;
         }
         let params = node
@@ -2578,7 +2848,7 @@ impl Cx<'_> {
         }
     }
 
-    fn binary_conversions(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
+    fn binary_conversions(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
         let Some(binary) = ast::BinaryExpr::cast(node.clone()) else {
             return;
         };
@@ -2598,6 +2868,9 @@ impl Cx<'_> {
                         .trim_start_matches('\\')
                         .eq_ignore_ascii_case("strpos")
                 });
+                let positional = call
+                    .args()
+                    .is_none_or(|a| a.args().all(|x| x.name().is_none() && !x.is_spread()));
                 let args: Vec<String> = call
                     .args()
                     .map(|a| {
@@ -2607,7 +2880,7 @@ impl Cx<'_> {
                             .collect()
                     })
                     .unwrap_or_default();
-                if is_strpos && args.len() == 2 {
+                if is_strpos && positional && args.len() == 2 {
                     let negate = if op.text() == "===" { "!" } else { "" };
                     out.push(edit(
                         "Replace with 'str_contains()'",
@@ -2629,8 +2902,27 @@ impl Cx<'_> {
             ">=" => Some("<=".into()),
             _ => None,
         };
+        let array_like = |ty: Option<PhpType>| {
+            ty.is_some_and(|ty| {
+                ty.members().iter().any(|member| {
+                    matches!(
+                        member,
+                        PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Collection(_)
+                    )
+                })
+            })
+        };
+        let array_sum = op.text() == "+"
+            && (matches!(lhs, Expr::ArrayExpr(_))
+                || matches!(rhs, Expr::ArrayExpr(_))
+                || array_like(self.type_of(lhs.syntax()))
+                || array_like(self.type_of(rhs.syntax())));
         if let Some(m) = mirrored {
-            if node.text_range().contains_range(op.text_range()) {
+            if node.text_range().contains_range(op.text_range())
+                && pure_operand(lhs.syntax())
+                && pure_operand(rhs.syntax())
+                && !array_sum
+            {
                 out.push(edit(
                     format!("Flip '{}'", op.text()),
                     vec![(node.text_range(), format!("{r} {m} {l}"))],
@@ -2671,10 +2963,9 @@ impl Cx<'_> {
                         }
                         format.push_str(&inner.replace('%', "%%"));
                     }
-                    Expr::Variable(_)
-                    | Expr::PropertyFetch(_)
-                    | Expr::ArrayDimFetch(_)
-                    | Expr::MethodCall(_) => {
+                    Expr::Variable(_) | Expr::PropertyFetch(_)
+                        if simple_interpolation_target(p.syntax()) =>
+                    {
                         let text = trimmed(p.syntax()).1;
                         interpolated.push_str(&format!("{{{text}}}"));
                         format.push_str("%s");
@@ -2915,6 +3206,72 @@ impl Cx<'_> {
             .collect();
         out.push(edit("Use named arguments", edits));
     }
+}
+
+/// `$a` or a property chain (`$a->b->c`) that string interpolation accepts
+/// unchanged: no calls, array access, nullsafe or dynamic member names.
+fn simple_interpolation_target(node: &PhpSyntaxNode) -> bool {
+    match kind(node) {
+        Some(N::Variable) => {
+            let text = node.text().to_string();
+            text.strip_prefix('$').is_some_and(|name| {
+                !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !name.as_bytes()[0].is_ascii_digit()
+            })
+        }
+        Some(N::PropertyFetch) => {
+            let Some(fetch) = ast::PropertyFetch::cast(node.clone()) else {
+                return false;
+            };
+            fetch.name().is_some()
+                && fetch
+                    .object()
+                    .is_some_and(|o| simple_interpolation_target(o.syntax()))
+        }
+        _ => false,
+    }
+}
+
+/// An operand whose evaluation has no side effects: variables, literals,
+/// constants, property / array reads of such operands, and operators over
+/// them. Calls, assignments, `++`/`--`, `new`, `yield`, `clone`, `include`
+/// and `print` are effects.
+fn pure_operand(node: &PhpSyntaxNode) -> bool {
+    node.descendants().all(|n| {
+        !matches!(
+            kind(&n),
+            Some(
+                N::FuncCall
+                    | N::MethodCall
+                    | N::NullsafeMethodCall
+                    | N::StaticCall
+                    | N::NewExpr
+                    | N::AssignExpr
+                    | N::PrefixExpr
+                    | N::PostfixExpr
+                    | N::YieldExpr
+                    | N::YieldFromExpr
+                    | N::CloneExpr
+                    | N::IncludeExpr
+                    | N::PrintExpr
+                    | N::Closure
+                    | N::ArrowFunction
+                    | N::MatchExpr
+                    | N::ThrowExpr
+                    | N::ExitExpr
+                    | N::VariableVariable
+            )
+        ) || (matches!(kind(&n), Some(N::PrefixExpr))
+            && ast::PrefixExpr::cast(n.clone())
+                .and_then(|p| p.op())
+                .is_some_and(|t| {
+                    matches!(
+                        t.kind().token(),
+                        Some(T::Bang | T::Minus | T::Plus | T::Tilde)
+                    )
+                }))
+    })
 }
 
 fn flatten_concat(expr: &Expr, out: &mut Vec<Expr>) {
