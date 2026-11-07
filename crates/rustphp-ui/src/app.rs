@@ -387,6 +387,7 @@ mod save_pipeline_tests;
 mod save_synchronization;
 mod save_ui;
 mod scheme_editor;
+pub use scheme_editor::{import_report as color_scheme_import_report, SchemeImportReport};
 mod scheme_php_pages;
 #[cfg(feature = "python")]
 mod scientific_ui;
