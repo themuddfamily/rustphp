@@ -9,6 +9,7 @@ use crate::editor::code_vision_view::PhpImplementorLens;
 use rustphp_index::php::{PhpIndex, PhpIndexFilter, PhpOrigin, PhpSymbolKind, TypeGraph};
 use rustphp_semantic::php::phpdoc_gen::{self, DocOptions};
 use rustphp_semantic::php::query::{resolve_at, Resolved};
+use rustphp_semantic::php::MemberKind;
 use rustphp_templates::file::{Origin, TemplateSet};
 
 /// Apply a changed Function Doc Comment template only to new function/method
@@ -436,10 +437,7 @@ impl IdeApp {
                 let json: serde_json::Value =
                     serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).ok()?)
                         .ok()?;
-                return json["support"]["docs"]
-                    .as_str()
-                    .or_else(|| json["homepage"].as_str())
-                    .map(str::to_string);
+                return package_doc_url(&json);
             }
         }
         let in_stubs = location
@@ -447,16 +445,127 @@ impl IdeApp {
             .components()
             .any(|c| matches!(c.as_os_str().to_str(), Some("rustphp-stubs" | "stubs")));
         if in_stubs {
-            if let Resolved::Class { fqn, .. } = &resolved {
-                return Some(format!(
-                    "https://www.php.net/manual/en/class.{}.php",
-                    fqn.to_ascii_lowercase().replace('\\', "-")
-                ));
-            }
+            return stub_doc_url(&resolved);
         }
         None
     }
+}
 
+/// The documentation page of a Composer package: `support.docs`, else
+/// `support.wiki`, else `homepage`, else its Packagist page (every installed
+/// package has one), so Shift+F1 on a vendor symbol always opens something.
+fn package_doc_url(json: &serde_json::Value) -> Option<String> {
+    let support = &json["support"];
+    support["docs"]
+        .as_str()
+        .or_else(|| support["wiki"].as_str())
+        .or_else(|| json["homepage"].as_str())
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .map(str::to_string)
+        .or_else(|| {
+            let name = json["name"].as_str()?.trim();
+            let (vendor, package) = name.split_once('/')?;
+            let ok = |part: &str| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            };
+            (ok(vendor) && ok(package))
+                .then(|| format!("https://packagist.org/packages/{vendor}/{package}"))
+        })
+}
+
+/// The php.net manual page of a runtime symbol declared in the bundled
+/// stubs: `class.<name>.php`, `<class>.<method>.php`, `function.<name>.php`,
+/// constants on the class page.
+fn stub_doc_url(resolved: &Resolved) -> Option<String> {
+    let slug = |fqn: &str| {
+        fqn.trim_start_matches('\\')
+            .to_ascii_lowercase()
+            .replace('\\', "-")
+            .replace('_', "-")
+    };
+    match resolved {
+        Resolved::Class { fqn, .. } => Some(format!(
+            "https://www.php.net/manual/en/class.{}.php",
+            slug(fqn)
+        )),
+        Resolved::Function { fqn, .. } => Some(format!(
+            "https://www.php.net/manual/en/function.{}.php",
+            slug(fqn)
+        )),
+        Resolved::Member(member) => {
+            let class = slug(&member.class.fqn);
+            Some(match member.kind {
+                MemberKind::Method => format!(
+                    "https://www.php.net/manual/en/{class}.{}.php",
+                    slug(&member.name)
+                ),
+                MemberKind::Property | MemberKind::Constant | MemberKind::EnumCase => {
+                    format!("https://www.php.net/manual/en/class.{class}.php")
+                }
+            })
+        }
+        Resolved::Constant { .. } | Resolved::Variable { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod external_doc_tests {
+    use super::*;
+
+    #[test]
+    fn package_docs_fall_back_to_wiki_homepage_and_packagist() {
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(
+            package_doc_url(&json(
+                r#"{"name":"a/b","homepage":"https://h","support":{"docs":"https://d","wiki":"https://w"}}"#
+            ))
+            .as_deref(),
+            Some("https://d")
+        );
+        assert_eq!(
+            package_doc_url(&json(
+                r#"{"name":"a/b","homepage":"https://h","support":{"wiki":"https://w"}}"#
+            ))
+            .as_deref(),
+            Some("https://w")
+        );
+        assert_eq!(
+            package_doc_url(&json(r#"{"name":"a/b","homepage":"https://h"}"#)).as_deref(),
+            Some("https://h")
+        );
+        assert_eq!(
+            package_doc_url(&json(r#"{"name":"monolog/monolog","homepage":"ftp://x"}"#)).as_deref(),
+            Some("https://packagist.org/packages/monolog/monolog")
+        );
+        assert_eq!(package_doc_url(&json(r#"{"name":"../x"}"#)), None);
+        assert_eq!(package_doc_url(&json(r#"{"description":"no name"}"#)), None);
+    }
+
+    #[test]
+    fn stub_symbols_open_their_php_net_pages() {
+        assert_eq!(
+            stub_doc_url(&Resolved::Class {
+                fqn: "\\DateTimeImmutable".into(),
+                class: None
+            })
+            .as_deref(),
+            Some("https://www.php.net/manual/en/class.datetimeimmutable.php")
+        );
+        assert_eq!(
+            stub_doc_url(&Resolved::Function {
+                fqn: "array_map".into(),
+                function: None
+            })
+            .as_deref(),
+            Some("https://www.php.net/manual/en/function.array-map.php")
+        );
+    }
+}
+
+impl IdeApp {
     /// Snapshot the current PHP index and every open PHP editor for Code Vision.
     pub(super) fn php_vision_inputs(
         &self,
