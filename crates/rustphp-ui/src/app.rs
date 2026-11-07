@@ -319,6 +319,8 @@ mod php_run_ui;
 mod php_save_commit_ui;
 mod php_settings_ui;
 mod php_smart_keys_ui;
+#[cfg(test)]
+mod php_sql_injection_tests;
 mod php_status;
 mod php_symfony_forms_ui;
 mod php_symfony_ui;
