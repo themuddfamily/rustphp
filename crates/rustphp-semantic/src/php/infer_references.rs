@@ -21,25 +21,121 @@ impl ReferencePlace {
         }
     }
 }
+/// A variable map that records which keys changed since a scope snapshot
+/// (see [`Scopes`]), so the snapshot after the next statement stores just
+/// those keys instead of comparing whole environments. Bulk mutations, an
+/// overlong log and maps built wholesale are untracked (`epoch` 0): the next
+/// snapshot then compares or copies the whole map.
+#[derive(Clone, Debug)]
+pub(super) struct Journaled<V> {
+    map: FxHashMap<String, V>,
+    epoch: u64,
+    log: Vec<String>,
+}
+impl<V> Default for Journaled<V> {
+    fn default() -> Self {
+        Journaled {
+            map: FxHashMap::default(),
+            epoch: 0,
+            log: Vec::new(),
+        }
+    }
+}
+impl<V: PartialEq> PartialEq for Journaled<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.map == other.map
+    }
+}
+impl<V> Deref for Journaled<V> {
+    type Target = FxHashMap<String, V>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+impl<V> FromIterator<(String, V)> for Journaled<V> {
+    fn from_iter<T: IntoIterator<Item = (String, V)>>(items: T) -> Self {
+        Journaled {
+            map: items.into_iter().collect(),
+            epoch: 0,
+            log: Vec::new(),
+        }
+    }
+}
+impl<'a, V> IntoIterator for &'a mut Journaled<V> {
+    type Item = (&'a String, &'a mut V);
+    type IntoIter = std::collections::hash_map::IterMut<'a, String, V>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.untrack();
+        self.map.iter_mut()
+    }
+}
+const JOURNAL_LIMIT: usize = 1024;
+impl<V> Journaled<V> {
+    fn note(&mut self, key: &str) {
+        if self.epoch != 0 {
+            if self.log.len() >= JOURNAL_LIMIT {
+                self.untrack();
+            } else {
+                self.log.push(key.to_string());
+            }
+        }
+    }
+    fn untrack(&mut self) {
+        self.epoch = 0;
+        self.log = Vec::new();
+    }
+    pub(super) fn insert(&mut self, key: String, value: V) -> Option<V> {
+        self.note(&key);
+        self.map.insert(key, value)
+    }
+    pub(super) fn remove(&mut self, key: &str) -> Option<V> {
+        self.note(key);
+        self.map.remove(key)
+    }
+    pub(super) fn retain(&mut self, keep: impl FnMut(&String, &mut V) -> bool) {
+        self.untrack();
+        self.map.retain(keep);
+    }
+    pub(super) fn clear(&mut self) {
+        self.untrack();
+        self.map.clear();
+    }
+    pub(super) fn values_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, String, V> {
+        self.untrack();
+        self.map.values_mut()
+    }
+    fn into_inner(self) -> FxHashMap<String, V> {
+        self.map
+    }
+    /// The keys changed since the snapshot `epoch` (None: untracked).
+    fn changed_since(&self, epoch: u64) -> Option<&[String]> {
+        (epoch != 0 && self.epoch == epoch).then_some(self.log.as_slice())
+    }
+    fn start_journal(&mut self, epoch: u64) {
+        self.epoch = epoch;
+        self.log.clear();
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Env {
-    values: FxHashMap<String, PhpType>,
+    values: Journaled<PhpType>,
     must: BTreeSet<(ReferencePlace, ReferencePlace)>,
     may: BTreeSet<(ReferencePlace, ReferencePlace)>,
     exposed: BTreeSet<String>,
     unknown: bool,
-    definitions: FxHashMap<String, DefinitionState>,
+    definitions: Journaled<DefinitionState>,
     unknown_symbols: bool,
     preserve_definitions: bool,
     /// Variables holding a first-class callable (`$f = check(...)`): the
     /// creating expression, so its PHPDoc assertion contract applies to
     /// `$f($x)`. Any write to the variable forgets it.
-    callable_origins: FxHashMap<String, TextRange>,
+    callable_origins: Journaled<TextRange>,
 }
 impl Deref for Env {
     type Target = FxHashMap<String, PhpType>;
     fn deref(&self) -> &Self::Target {
-        &self.values
+        &self.values.map
     }
 }
 impl FromIterator<(String, PhpType)> for Env {
@@ -55,7 +151,7 @@ impl IntoIterator for Env {
     type Item = (String, PhpType);
     type IntoIter = std::collections::hash_map::IntoIter<String, PhpType>;
     fn into_iter(self) -> Self::IntoIter {
-        self.values.into_iter()
+        self.values.into_inner().into_iter()
     }
 }
 impl<'a> IntoIterator for &'a Env {
@@ -73,6 +169,12 @@ fn pair(a: ReferencePlace, b: ReferencePlace) -> (ReferencePlace, ReferencePlace
     }
 }
 impl Env {
+    /// Journals of the three per-variable maps start at `epoch`.
+    fn start_journal(&mut self, epoch: u64) {
+        self.values.start_journal(epoch);
+        self.definitions.start_journal(epoch);
+        self.callable_origins.start_journal(epoch);
+    }
     pub fn definition(&self, name: &str) -> DefinitionState {
         self.definitions
             .get(name)
@@ -650,8 +752,9 @@ mod tests;
 #[derive(Clone, Debug, Default)]
 pub struct Scopes {
     entries: Vec<(TextRange, Snapshot)>,
-    /// The latest full snapshot (base of new differences).
+    /// The latest full snapshot (base of new differences) and its epoch.
     base: Option<Arc<Env>>,
+    epoch: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -676,48 +779,50 @@ struct EnvDelta {
     preserve_definitions: bool,
 }
 
-fn map_delta<V: Clone + PartialEq>(
-    base: &FxHashMap<String, V>,
-    env: &FxHashMap<String, V>,
-    out: &mut Vec<(String, Option<V>)>,
-    limit: usize,
-) -> bool {
-    for (key, value) in env {
-        if base.get(key) != Some(value) {
-            out.push((key.clone(), Some(value.clone())));
-            if out.len() > limit {
-                return false;
-            }
-        }
-    }
-    for key in base.keys() {
-        if !env.contains_key(key) {
-            out.push((key.clone(), None));
-            if out.len() > limit {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn apply_delta<V: Clone>(map: &mut FxHashMap<String, V>, delta: &[(String, Option<V>)]) {
+fn apply_delta<V: Clone>(map: &mut Journaled<V>, delta: &[(String, Option<V>)]) {
     for (key, value) in delta {
         match value {
             Some(value) => {
-                map.insert(key.clone(), value.clone());
+                map.map.insert(key.clone(), value.clone());
             }
             None => {
-                map.remove(key);
+                map.map.remove(key);
             }
         }
     }
 }
 
+fn journal_delta<V: Clone>(
+    map: &Journaled<V>,
+    epoch: u64,
+    out: &mut Vec<(String, Option<V>)>,
+    seen: &mut rustc_hash::FxHashSet<String>,
+) -> Option<()> {
+    for key in map.changed_since(epoch)? {
+        if seen.insert(key.clone()) {
+            out.push((key.clone(), map.get(key).cloned()));
+        }
+    }
+    seen.clear();
+    Some(())
+}
+
+/// Snapshot epochs are unique per process, so an environment's journal is
+/// never read against another body's base.
+static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl EnvDelta {
-    fn between(base: &Env, env: &Env) -> Option<EnvDelta> {
+    /// The changes of `env` since the full snapshot of `epoch`, when its
+    /// journals are complete and short.
+    fn from_journal(base: &Env, env: &Env, epoch: u64) -> Option<EnvDelta> {
         let size = base.values.len() + base.definitions.len();
         let limit = 16 + (size as f64).sqrt() as usize;
+        let logged = env.values.changed_since(epoch)?.len()
+            + env.definitions.changed_since(epoch)?.len()
+            + env.callable_origins.changed_since(epoch)?.len();
+        if logged > 4 * limit {
+            return None;
+        }
         let mut delta = EnvDelta {
             values: Vec::new(),
             definitions: Vec::new(),
@@ -729,21 +834,17 @@ impl EnvDelta {
             unknown_symbols: env.unknown_symbols,
             preserve_definitions: env.preserve_definitions,
         };
-        let complete = map_delta(&base.values, &env.values, &mut delta.values, limit)
-            && map_delta(
-                &base.definitions,
-                &env.definitions,
-                &mut delta.definitions,
-                limit,
-            )
-            && map_delta(
-                &base.callable_origins,
-                &env.callable_origins,
-                &mut delta.callable_origins,
-                limit,
-            )
-            && delta.values.len() + delta.definitions.len() + delta.callable_origins.len() <= limit;
-        complete.then_some(delta)
+        let mut seen = rustc_hash::FxHashSet::default();
+        journal_delta(&env.values, epoch, &mut delta.values, &mut seen)?;
+        journal_delta(&env.definitions, epoch, &mut delta.definitions, &mut seen)?;
+        journal_delta(
+            &env.callable_origins,
+            epoch,
+            &mut delta.callable_origins,
+            &mut seen,
+        )?;
+        (delta.values.len() + delta.definitions.len() + delta.callable_origins.len() <= limit)
+            .then_some(delta)
     }
 
     fn apply(&self, base: &Env) -> Env {
@@ -779,17 +880,21 @@ impl Snapshot {
 
 impl Scopes {
     /// Records the environment after the statement at `range`; returns its
-    /// index (for [`Scopes::join_at`]).
-    pub fn push(&mut self, range: TextRange, env: &Env) -> usize {
-        let snapshot = match self
+    /// index (for [`Scopes::join_at`]). Starts a new journal on `env` when
+    /// it becomes the base of the following snapshots.
+    pub fn push(&mut self, range: TextRange, env: &mut Env) -> usize {
+        let delta = self
             .base
             .as_ref()
-            .and_then(|base| Some((base.clone(), EnvDelta::between(base, env)?)))
-        {
+            .and_then(|base| Some((base.clone(), EnvDelta::from_journal(base, env, self.epoch)?)));
+        let snapshot = match delta {
             Some((base, delta)) => Snapshot::Delta(base, Box::new(delta)),
             None => {
+                let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                env.start_journal(epoch);
                 let full = Arc::new(env.clone());
                 self.base = Some(full.clone());
+                self.epoch = epoch;
                 Snapshot::Full(full)
             }
         };

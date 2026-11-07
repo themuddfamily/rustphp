@@ -339,7 +339,7 @@ impl<'a> Analyzer<'a> {
                 if let Some(body) = func.body() {
                     // The parameters are in scope from the body's start.
                     let start = body.syntax().text_range().start() + TextSize::new(1);
-                    self.out.scopes.push(TextRange::empty(start), &env);
+                    self.out.scopes.push(TextRange::empty(start), &mut env);
                     let before = self.out.returns.len();
                     let normal = self.statements(body.syntax(), Some(env));
                     if normal.is_some() {
@@ -537,14 +537,14 @@ impl<'a> Analyzer<'a> {
         let range = node.text_range();
         self.out.statement_reachability.insert(range, true);
         let result = self.stmt_inner(node, env);
-        let result = result.map(|mut env| {
+        let mut result = result.map(|mut env| {
             self.apply_doc_vars(node, &mut env);
             if self.symbol_aliases {
                 env.invalidate_where(|name| name != "this");
             }
             env
         });
-        if let Some(env) = &result {
+        if let Some(env) = &mut result {
             if let Some(index) = self.flow_scopes.get(&range).copied() {
                 self.out.scopes.join_at(index, env);
             } else {
