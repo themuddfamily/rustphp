@@ -41,31 +41,6 @@ fn wordpress_data_source(
     }
 }
 
-/// The console command line for a project (`php` stands for the interpreter).
-pub(super) fn php_console_command(root: &Path, php: &str) -> (String, &'static str) {
-    if root.join("artisan").is_file() {
-        (format!("{php} artisan tinker"), "Laravel Tinker")
-    } else if root.join("vendor/bin/psysh").is_file() {
-        (format!("{php} vendor/bin/psysh"), "PsySH")
-    } else {
-        (format!("{php} -a"), "php -a")
-    }
-}
-
-fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-=:@+".contains(c))
-    {
-        word.to_string()
-    } else if cfg!(windows) {
-        format!("\"{}\"", word.replace('"', "\\\""))
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
-}
-
 impl IdeApp {
     /// The bundled PsySH phar, if installed.
     fn psysh_phar(&self) -> Option<PathBuf> {
@@ -354,6 +329,13 @@ mod tests {
     use super::*;
     use rustphp_console::php::PhpConsoleBackend;
 
+    /// An app on a trusted project (the console is off in safe mode).
+    fn trusted_app(root: &Path) -> IdeApp {
+        let mut app = super::super::php_run_ui::tests::app_with_project(root);
+        app.safe_mode = false;
+        app
+    }
+
     #[test]
     fn wordpress_import_preserves_declared_transport_and_separates_credentials() {
         let config = rustphp_project::php::wordpress_config::DatabaseConfig {
@@ -387,7 +369,7 @@ mod tests {
     #[test]
     fn execute_selection_opens_the_console_and_queues_the_code() {
         let root = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        let mut app = trusted_app(root.path());
         let mut state = EditorState::from_text("<?php\n$x = 1 + 2;\necho $x;\n", Language::Php);
         state.path = Some(root.path().join("a.php"));
         app.push_tab(state);
@@ -418,7 +400,7 @@ mod tests {
                 .unwrap()
                 .contains("$x = 1 + 2;")
         );
-        let mut again = IdeApp::new(Settings::default(), Some(root.path().into()));
+        let mut again = trusted_app(root.path());
         again.sync_php_console_project();
         assert_eq!(again.php_console.history.entries(), ["$x = 1 + 2;"]);
     }
@@ -432,7 +414,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        let mut app = trusted_app(root.path());
         app.php_console.backend = Some(PhpConsoleBackend::Interactive);
         app.php_console.execute("$n = 20;");
         app.php_console.execute("$n + 1");
@@ -467,7 +449,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        let mut app = trusted_app(root.path());
         app.php_console.backend = Some(PhpConsoleBackend::PsySh);
         assert!(PhpConsoleBackend::PsySh.available(root.path(), Some(&phar)));
         app.php_console.execute("$alpha = 1 + 2;");
@@ -525,7 +507,7 @@ mod tests {
         }
         .save(&project_store_path(root.path()))
         .unwrap();
-        let mut app = IdeApp::new(Settings::default(), Some(root.path().into()));
+        let mut app = trusted_app(root.path());
         app.sync_php_console_project();
         app.php_console.interpreter = Some(name.into());
         app.php_console.backend = Some(PhpConsoleBackend::Interactive);
