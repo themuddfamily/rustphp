@@ -120,7 +120,9 @@ if (Test-Path $sums) {
 } else { Add-Result 'pack-hashes' '-' 'skip' 'no SHA256SUMS' }
 
 # --- 1. Product identity and portable build -------------------------------------
-Run-SubScript 'native-icon' '93' 'check-native-icon.ps1' @() 'native-icon-summary.txt'
+$iconOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'check-native-icon.ps1') 2>&1 | Out-String
+Add-Result 'native-icon' '93' $(if ($LASTEXITCODE -eq 0) { 'pass' } else { 'fail' }) ("rustphp.exe icon resources: " + ($iconOut.Trim() -replace '\s*\r?\n\s*', ' | '))
+Ask 'icon-artwork' '93' "In Explorer, view this folder with Large icons and then Details. Does rustphp.exe show the RustPHP logo at both sizes?"
 $v = Run-Exe $app @('--verbose', '--version') 60
 $versionText = ($v.Out + $v.Err).Trim()
 Add-Result 'portable-version' '93, 808' $(if ($v.Code -eq 0 -and $versionText -match 'RustPHP') { 'pass' } else { 'fail' }) ("rustphp --verbose --version (exit $($v.Code)): " + ($versionText -replace '\s*\r?\n\s*', ' | '))
