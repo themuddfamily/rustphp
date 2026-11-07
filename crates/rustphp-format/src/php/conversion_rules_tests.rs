@@ -237,3 +237,11 @@ fn tight_concatenation_never_glues_numbers_into_floats() {
         "<?php\n\n$a = 'v' . 0;\n$b = 1 . $x;\n$c = 0755 . decoct(1);\n$d = 'a'.$b;\n"
     );
 }
+
+#[test]
+fn a_comment_after_the_last_item_is_stable_when_a_trailing_comma_is_added() {
+    let per = preset("PER Coding Style 2.0");
+    let source = "<?php\n\nclass A\n{\n    public function f()\n    {\n        $str .= implode('', array(\n            self::a($c),\n            \"\\x00\"\n            /*\n            self::b($c)\n            */\n        ));\n    }\n}\n";
+    let out = fmt_with(source, &per);
+    assert!(out.contains("\"\\x00\",\n            /*\n            self::b($c)\n            */\n"), "{out}");
+}

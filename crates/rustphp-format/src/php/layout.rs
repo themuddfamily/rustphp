@@ -1035,6 +1035,22 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// Whether the trailing-comma option of the list closed by `close` is on.
+    fn gains_trailing_comma(&self, close: usize) -> bool {
+        if !matches!(self.kind(close), T::RBracket | T::RParen | T::RBrace) {
+            return false;
+        }
+        let option = match parent_kind(&self.items[close].token) {
+            Some(N::ArrayExpr) => "COMMA_AFTER_LAST_ARRAY_ELEMENT",
+            Some(N::ArgList) => "COMMA_AFTER_LAST_ARGUMENT",
+            Some(N::ParamList) => "COMMA_AFTER_LAST_PARAMETER",
+            Some(N::ClosureUseList) => "COMMA_AFTER_LAST_CLOSURE_USE_VAR",
+            Some(N::MatchArmList) if self.kind(close) == T::RBrace => "COMMA_AFTER_LAST_MATCH_ARM",
+            _ => return false,
+        };
+        self.style.flag(option)
+    }
+
     fn maybe_trailing_comma(&mut self, close: usize) {
         let option = match parent_kind(&self.items[close].token) {
             Some(N::ArrayExpr) => "COMMA_AFTER_LAST_ARRAY_ELEMENT",
@@ -1951,6 +1967,15 @@ impl<'a> Layout<'a> {
             || (kp == T::RBracket && parent_kind(&self.items[p].token) == Some(N::AttributeGroup))
             || kp == T::DocComment
             || kb == T::Semicolon;
+        // A comment after the last item of a list that gains a trailing
+        // comma sits after that comma on the next pass: indent it as such.
+        if self.is_comment(b)
+            && self
+                .next_sig(b)
+                .is_some_and(|close| self.gains_trailing_comma(close))
+        {
+            return base;
+        }
         // `use A,` / `global $a,` / `public $a,` … continue their statement:
         // the following names get a continuation indent (rustphp; Laravel's
         // multi-line trait `use` lists).
