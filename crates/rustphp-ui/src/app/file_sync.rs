@@ -275,6 +275,11 @@ impl IdeApp {
             self.packages_changed();
         }
         if rescan {
+            self.vcs_status_feeds.note_rescan();
+        } else if !open_paths.is_empty() {
+            self.vcs_status_feeds.note_paths(&open_paths);
+        }
+        if rescan {
             self.code_vision.note_rescan();
             self.magento_gutter.note_rescan();
             self.bg.problems.note_source_change();
@@ -317,9 +322,10 @@ impl IdeApp {
         }
         if self.fs_dirty_since.is_some_and(|since| now - since > 0.3) {
             self.fs_dirty_since = None;
+            // Git status follows the watcher paths incrementally (see
+            // `vcs_status_feed`), not with a full walk per burst.
             if let Some(project) = &mut self.project {
                 project.tree.invalidate_all();
-                project.git_refreshed = -100.0;
             }
             self.symbol_indexes.files_changed();
             self.php_index.files_changed();

@@ -28,6 +28,7 @@ pub mod policy;
 pub mod provider;
 mod push;
 mod ssh_transport;
+pub mod status_service;
 mod workflow;
 
 pub use graph::GraphCommit;
@@ -41,7 +42,35 @@ pub use push::{
     is_protected_branch, is_valid_branch_name, is_valid_remote_name, parse_push_porcelain,
     push_result_message, PushRequest, PushTags, PushTarget, PushedRef,
 };
+pub use status_service::{
+    sync_status_calls_on_current_thread, StatusHandle, StatusService, StatusSnapshot, StatusStats,
+};
 pub use workflow::{failure_reason, CheckoutBlockers, CheckoutOutcome, SyncOutcome, UpdateMethod};
+
+/// Per-path status plus propagated status for parent directories below `root`
+/// (a directory shows Modified when any descendant changed, Untracked when all
+/// changed descendants are untracked).
+pub fn status_map_of(root: &Path, entries: &[StatusEntry]) -> HashMap<PathBuf, FileStatus> {
+    let mut map: HashMap<PathBuf, FileStatus> = HashMap::new();
+    for e in entries {
+        let mut parent = e.path.parent();
+        map.insert(e.path.clone(), e.status);
+        while let Some(d) = parent {
+            if !d.starts_with(root) || d == root {
+                break;
+            }
+            let cur = map.get(d).copied();
+            let next = match (cur, e.status) {
+                (None, FileStatus::Untracked) => FileStatus::Untracked,
+                (Some(FileStatus::Untracked), FileStatus::Untracked) => FileStatus::Untracked,
+                _ => FileStatus::Modified,
+            };
+            map.insert(d.to_path_buf(), next);
+            parent = d.parent();
+        }
+    }
+    map
+}
 
 /// Working-tree status of a file (PyCharm "file status colors").
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -223,13 +252,30 @@ impl GitRepo {
     }
 
     /// Status of every changed/untracked file (ignored files excluded).
+    ///
+    /// This walks the whole working tree (libgit2 `git_diff_index_to_workdir`)
+    /// and can take seconds on large checkouts: UI code reads the cached result
+    /// of a [`StatusService`] instead.
     pub fn status(&self) -> anyhow::Result<Vec<StatusEntry>> {
+        status_service::note_sync_status_call();
+        self.status_limited(&[])
+    }
+
+    /// [`GitRepo::status`] limited to `paths` (files or directories, relative to
+    /// the root, matched literally); every file when `paths` is empty.
+    pub(crate) fn status_limited(&self, paths: &[PathBuf]) -> anyhow::Result<Vec<StatusEntry>> {
         let mut opts = StatusOptions::new();
         opts.include_untracked(true)
             .recurse_untracked_dirs(true)
             .include_ignored(false)
             .renames_head_to_index(true)
             .renames_index_to_workdir(true);
+        if !paths.is_empty() {
+            opts.disable_pathspec_match(true);
+            for path in paths {
+                opts.pathspec(path);
+            }
+        }
         let statuses = self.repo.statuses(Some(&mut opts))?;
         let mut out = Vec::new();
         for e in statuses.iter() {
@@ -309,25 +355,7 @@ impl GitRepo {
     /// Status per path plus propagated status for parent directories
     /// (a directory shows Modified when any descendant changed).
     pub fn status_map(&self) -> HashMap<PathBuf, FileStatus> {
-        let mut map: HashMap<PathBuf, FileStatus> = HashMap::new();
-        for e in self.status().unwrap_or_default() {
-            let mut parent = e.path.parent();
-            map.insert(e.path.clone(), e.status);
-            while let Some(d) = parent {
-                if !d.starts_with(&self.root) || d == self.root {
-                    break;
-                }
-                let cur = map.get(d).copied();
-                let next = match (cur, e.status) {
-                    (None, FileStatus::Untracked) => FileStatus::Untracked,
-                    (Some(FileStatus::Untracked), FileStatus::Untracked) => FileStatus::Untracked,
-                    _ => FileStatus::Modified,
-                };
-                map.insert(d.to_path_buf(), next);
-                parent = d.parent();
-            }
-        }
-        map
+        status_map_of(&self.root, &self.status().unwrap_or_default())
     }
 
     /// Whether `path` is ignored by `.gitignore`.

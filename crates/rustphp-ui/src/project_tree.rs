@@ -263,7 +263,8 @@ pub struct ProjectTree {
     /// Path to reveal & select on next render (autoscroll from source).
     reveal: Option<PathBuf>,
     /// VCS status per path (files and propagated directories).
-    pub vcs_status: HashMap<PathBuf, rustphp_vcs::FileStatus>,
+    /// Shared with the background Git status snapshot (no per-refresh copy).
+    pub vcs_status: std::sync::Arc<HashMap<PathBuf, rustphp_vcs::FileStatus>>,
     /// The IDE scratches folder shown as "Scratches and Consoles" (None: hidden).
     pub scratches_dir: Option<PathBuf>,
     pub scratch_languages: Vec<(String, String)>,
@@ -325,7 +326,7 @@ impl ProjectTree {
             revision: 0,
             row_cache: None,
             reveal: None,
-            vcs_status: HashMap::new(),
+            vcs_status: Default::default(),
             scratches_dir: Some(crate::scratches::scratch_dir()),
             scratch_languages: Vec::new(),
             speed_search: None,

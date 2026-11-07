@@ -281,6 +281,14 @@ pub struct GitPanel {
     pub busy: Option<&'static str>,
     /// Push dialog / Manage Remotes / Clone jobs, the Git console and ask-pass prompts.
     pub git_jobs: GitJobs,
+    /// Background working-tree status of the project repository (set by the
+    /// app each frame). With it the panel never walks the work tree itself.
+    pub status_feed: Option<rustphp_vcs::StatusHandle>,
+    /// Generation of the feed's snapshot shown in `entries`.
+    status_generation: u64,
+    /// After the IDE changed the repository: entries are stale until the feed
+    /// publishes a snapshot newer than this generation (Commit waits for it).
+    status_awaiting: Option<u64>,
 }
 
 impl Default for GitPanel {
@@ -330,6 +338,9 @@ impl Default for GitPanel {
             root: PathBuf::new(),
             busy: None,
             git_jobs: GitJobs::default(),
+            status_feed: None,
+            status_generation: 0,
+            status_awaiting: None,
         }
     }
 }
@@ -496,10 +507,69 @@ impl GitPanel {
             .map_err(Clone::clone)
     }
 
-    /// Reloads status and log from the repository.
+    /// The status feed for `repo`, if the app attached one.
+    fn feed_for(&self, repo: &GitRepo) -> Option<rustphp_vcs::StatusHandle> {
+        self.status_feed
+            .as_ref()
+            .filter(|feed| feed.root() == repo.root())
+            .cloned()
+    }
+
+    /// Reloads status and log after the repository changed (commit, rollback,
+    /// checkout…). With a status feed the walk runs in the background: the
+    /// in-flight result is discarded and Commit waits for the fresh one.
     pub fn refresh(&mut self, repo: &GitRepo, now: f64) {
-        self.entries = repo.status().unwrap_or_default();
-        self.entries.sort_by(|a, b| a.path.cmp(&b.path));
+        match self.feed_for(repo) {
+            Some(feed) => {
+                self.status_awaiting = Some(feed.invalidate());
+                self.refresh_rest(repo, now);
+            }
+            None => {
+                let mut entries = repo.status().unwrap_or_default();
+                entries.sort_by(|a, b| a.path.cmp(&b.path));
+                self.apply_entries(entries);
+                self.refresh_rest(repo, now);
+            }
+        }
+    }
+
+    /// Periodic refresh: the cached status (the feed refreshes it when due).
+    fn refresh_periodic(&mut self, repo: &GitRepo, now: f64) {
+        match self.feed_for(repo) {
+            Some(feed) => {
+                feed.tick();
+                self.refresh_rest(repo, now);
+            }
+            None => self.refresh(repo, now),
+        }
+    }
+
+    /// Takes a newly published feed snapshot into the list of changes.
+    fn poll_status_feed(&mut self, repo: &GitRepo) {
+        let Some(feed) = self.feed_for(repo) else {
+            self.status_awaiting = None;
+            return;
+        };
+        let snapshot = feed.snapshot();
+        if snapshot.generation != self.status_generation && feed.has_snapshot() {
+            self.status_generation = snapshot.generation;
+            self.apply_entries(snapshot.entries.clone());
+        }
+        if self
+            .status_awaiting
+            .is_some_and(|since| snapshot.generation > since && !feed.is_busy())
+        {
+            self.status_awaiting = None;
+        }
+    }
+
+    /// Whether the list of changes waits for a background status refresh.
+    pub fn status_refreshing(&self) -> bool {
+        self.status_awaiting.is_some()
+    }
+
+    fn apply_entries(&mut self, entries: Vec<StatusEntry>) {
+        self.entries = entries;
         // Newly appeared changes default to checked (like PyCharm's default
         // changelist); ones the user unchecked stay unchecked.
         let previous = std::mem::take(&mut self.seen);
@@ -513,6 +583,9 @@ impl GitPanel {
                 self.checked.insert(e.path.clone());
             }
         }
+    }
+
+    fn refresh_rest(&mut self, repo: &GitRepo, now: f64) {
         self.reload_log(repo);
         self.conflicts = repo.conflicts().unwrap_or_default();
         self.operation = repo.current_operation();
@@ -582,7 +655,9 @@ impl GitPanel {
 
     /// Why Commit is disabled (see [`GitPanel::can_commit`]).
     fn commit_blocker(&self) -> Option<&'static str> {
-        if !self.conflicts.is_empty() {
+        if self.status_awaiting.is_some() {
+            Some("Refreshing the list of changes")
+        } else if !self.conflicts.is_empty() {
             Some("Resolve the merge conflicts first")
         } else if self.message.trim().is_empty() {
             Some("Enter a commit message")
@@ -707,8 +782,9 @@ impl GitPanel {
             return events;
         };
         if now - self.last_refresh > 2.0 {
-            self.refresh(repo, now);
+            self.refresh_periodic(repo, now);
         }
+        self.poll_status_feed(repo);
         // One Git operation at a time: while a background push, fetch or
         // pull runs, the panel's operations (commit, stash, rollback, …) wait.
         if let Some(running) = self.busy {
