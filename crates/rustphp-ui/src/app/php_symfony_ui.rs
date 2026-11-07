@@ -898,7 +898,7 @@ mod tests {
         assert!(endpoint.file.is_file());
         assert_eq!(endpoint.params[0].name, "id");
         assert!(
-            endpoint.line == show + 1 || endpoint.line == show + 2,
+            endpoint.line == show || endpoint.line == show + 1,
             "{} vs {show}",
             endpoint.line
         );
