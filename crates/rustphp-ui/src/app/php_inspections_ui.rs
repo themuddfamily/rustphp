@@ -198,6 +198,58 @@ pub(super) struct PhpInspections {
     pub(super) new_files: Vec<(String, PathBuf, String)>,
     /// Intentions that edit another file (create a member there), by title.
     pub(super) other_files: Vec<CrossFileIntention>,
+    /// The import candidates folded into one "Import class '…'…" chooser
+    /// entry (from the last Alt+Enter); applied from the choice popup.
+    pub(super) import_choices: Vec<QuickFix>,
+}
+
+/// The chooser entry replacing several `Import class 'A\X'` candidates of
+/// one short name: `(remaining fixes, folded candidates)`. With fewer than
+/// two plain candidates nothing is folded.
+pub(super) fn fold_import_choices(fixes: Vec<QuickFix>) -> (Vec<QuickFix>, Vec<QuickFix>) {
+    let is_import = |title: &str| title.starts_with("Import class '") && title.ends_with('\'');
+    let is_plain = |title: &str| is_import(title) && !title.contains("' as '");
+    let short_of = |title: &str| -> String {
+        title
+            .trim_start_matches("Import class '")
+            .split('\'')
+            .next()
+            .unwrap_or_default()
+            .rsplit('\\')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let plain = fixes
+        .iter()
+        .filter(|fix| is_plain(&fix.title))
+        .count();
+    if plain < 2 {
+        return (fixes, Vec::new());
+    }
+    let short = fixes
+        .iter()
+        .find(|fix| is_plain(&fix.title))
+        .map(|fix| short_of(&fix.title))
+        .unwrap_or_default();
+    let mut remaining = Vec::new();
+    let mut folded = Vec::new();
+    let mut inserted = false;
+    for fix in fixes {
+        if is_import(&fix.title) {
+            if !inserted {
+                remaining.push(QuickFix {
+                    title: format!("Import class '{short}'…"),
+                    edits: Vec::new(),
+                });
+                inserted = true;
+            }
+            folded.push(fix);
+        } else {
+            remaining.push(fix);
+        }
+    }
+    (remaining, folded)
 }
 
 impl PhpInspections {
@@ -711,13 +763,62 @@ impl IdeApp {
                     })
             })
             .collect();
-        found
+        let fixes = found
             .into_iter()
             .map(|i| QuickFix {
                 title: i.title,
                 edits: i.edits,
             })
-            .collect()
+            .collect();
+        let (fixes, choices) = fold_import_choices(fixes);
+        self.php_inspections.import_choices = choices;
+        fixes
+    }
+
+    /// The import chooser: one row per candidate of the ambiguous class.
+    pub(super) fn open_php_import_chooser(&mut self, title: &str) -> bool {
+        if !title.starts_with("Import class '")
+            || !title.ends_with("'…")
+            || self.php_inspections.import_choices.is_empty()
+        {
+            return false;
+        }
+        let items = self
+            .php_inspections
+            .import_choices
+            .iter()
+            .map(|fix| {
+                let name = fix
+                    .title
+                    .trim_start_matches("Import class '")
+                    .trim_end_matches('\'')
+                    .to_string();
+                let description = if fix.title.contains("' as '") {
+                    "alias".to_string()
+                } else {
+                    String::new()
+                };
+                (name, description)
+            })
+            .collect();
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::PhpImport,
+            title.trim_end_matches('…').to_string(),
+            items,
+        ));
+        true
+    }
+
+    /// Applies the chosen import candidate to the active editor.
+    pub(super) fn apply_php_import_choice(&mut self, idx: usize) {
+        let Some(fix) = self.php_inspections.import_choices.get(idx).cloned() else {
+            return;
+        };
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.state.apply_text_edits(fix.edits.clone(), &fix.title);
+        }
+        self.set_status(fix.title);
+        self.focus_editor = true;
     }
 
     /// Applies the PHP intentions and quick-fixes that are not text edits:
@@ -760,6 +861,9 @@ impl IdeApp {
                 }
                 _ => self.set_status("Open a PHP project file before moving it"),
             }
+            return true;
+        }
+        if self.open_php_import_chooser(title) {
             return true;
         }
         if let Some(CrossFileIntention { path, edits, .. }) = self
@@ -936,6 +1040,42 @@ impl IdeApp {
 #[cfg(test)]
 mod phpdoc_depth_tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_import_candidates_fold_into_one_chooser_entry() {
+        let fix = |title: &str| QuickFix {
+            title: title.into(),
+            edits: Vec::new(),
+        };
+        let (remaining, folded) = fold_import_choices(vec![
+            fix("Import class 'Carbon\\Carbon'"),
+            fix("Import class 'Carbon\\Carbon' as 'CarbonAlias'"),
+            fix("Import class 'Illuminate\\Support\\Carbon'"),
+            fix("Import class 'Illuminate\\Support\\Carbon' as 'SupportCarbon'"),
+            fix("Create class 'Carbon' in src/Carbon.php"),
+        ]);
+        let titles: Vec<&str> = remaining.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Import class 'Carbon'…", "Create class 'Carbon' in src/Carbon.php"]
+        );
+        assert_eq!(folded.len(), 4);
+        // One candidate stays a direct entry.
+        let (remaining, folded) = fold_import_choices(vec![
+            fix("Import class 'Carbon\\Carbon'"),
+            fix("Import class 'Carbon\\Carbon' as 'CarbonAlias'"),
+        ]);
+        assert_eq!(remaining.len(), 2);
+        assert!(folded.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(dir.path());
+        assert!(!app.open_php_import_chooser("Import class 'Carbon'…"));
+        app.php_inspections.import_choices = vec![fix("Import class 'Carbon\\Carbon'")];
+        assert!(app.open_php_import_chooser("Import class 'Carbon'…"));
+        let choice = app.choice.as_ref().unwrap();
+        assert!(matches!(choice.kind, ChoiceKind::PhpImport));
+        assert_eq!(choice.items[0].0, "Carbon\\Carbon");
+    }
 
     #[test]
     fn changing_depth_refreshes_cached_options_without_an_index_edit() {
