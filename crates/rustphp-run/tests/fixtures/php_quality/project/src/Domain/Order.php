@@ -14,4 +14,9 @@ class Order
         }
         return $lines;
     }
+
+    public function first(Database $db) : string
+    {
+        return $db->rows()[0] ?? null;
+    }
 }
