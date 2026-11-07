@@ -299,6 +299,23 @@ pub(super) fn fields(
                 changed |= interpreter_rows(ui, spec, interpreters);
                 changed |= xdebug_rows(ui, spec);
             }
+            ConfigurationType::Artisan => {
+                changed |= text_row(ui, "Artisan script", &mut spec.php.console_script, "artisan");
+                changed |= text_row(ui, "Command", &mut spec.target, "route:list, migrate, make:model");
+                changed |= arguments_row(ui, spec, "Arguments");
+                ui.label(crate::i18n::tr_static("Sail"));
+                changed |= ui
+                    .checkbox(
+                        &mut spec.php.sail,
+                        crate::i18n::tr_static("Run through Laravel Sail (vendor/bin/sail artisan …)"),
+                    )
+                    .changed();
+                ui.end_row();
+                if !spec.php.sail {
+                    changed |= interpreter_rows(ui, spec, interpreters);
+                    changed |= xdebug_rows(ui, spec);
+                }
+            }
             ConfigurationType::PhpBuiltInServer => {
                 changed |= text_row(ui, "Host", &mut spec.host, "localhost");
                 ui.label(crate::i18n::tr_static("Port"));

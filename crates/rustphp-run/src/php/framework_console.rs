@@ -235,10 +235,103 @@ pub fn run_config(
     cfg
 }
 
+/// A temporary Artisan configuration running `command arguments` with the
+/// `artisan` script in `working_dir`; `sail` runs it through
+/// `vendor/bin/sail artisan …` (only honoured when that script exists).
+pub fn artisan_run_config(
+    artisan: &Path,
+    working_dir: &Path,
+    command: &str,
+    arguments: &str,
+    sail: bool,
+) -> RunConfig {
+    let mut spec = ConfigurationSpec::new(ConfigurationType::Artisan);
+    spec.php.console_script = artisan.to_string_lossy().into_owned();
+    spec.php.sail = sail && sail_script(working_dir).is_some();
+    spec.target = command.trim().to_string();
+    spec.arguments = RunConfig::split_args(arguments);
+    let mut cfg = RunConfig {
+        name: format!("artisan {}", command.trim()),
+        working_dir: Some(working_dir.to_path_buf()),
+        temporary: true,
+        type_options: Some(spec.clone()),
+        ..Default::default()
+    };
+    if let Ok(materialized) = spec.materialize(&cfg) {
+        cfg.kind = materialized.kind;
+        cfg.add_content_roots = false;
+        cfg.add_source_roots = false;
+        cfg.run_with_console = false;
+    }
+    cfg
+}
+
+/// `vendor/bin/sail` of a project when Laravel Sail is installed.
+pub fn sail_script(root: &Path) -> Option<PathBuf> {
+    let sail = root.join("vendor/bin/sail");
+    sail.is_file().then_some(sail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rustphp_project::RunConfigKind;
+
+    #[test]
+    fn artisan_configurations_run_php_artisan_or_sail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("artisan"), "#!/usr/bin/env php\n<?php\n").unwrap();
+        let artisan = script(Tool::Artisan, root, None, "");
+        assert_eq!(artisan, root.join("artisan"));
+        let cfg = artisan_run_config(&artisan, root, "route:list", "--json", false);
+        assert_eq!(cfg.name, "artisan route:list");
+        assert_eq!(cfg.kind_label(), "Artisan");
+        match &cfg.kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, &PathBuf::from("php"));
+                assert_eq!(args[0], artisan.to_string_lossy());
+                assert_eq!(args[1..], ["route:list".to_string(), "--json".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Sail is only used when vendor/bin/sail exists.
+        let plain = artisan_run_config(&artisan, root, "migrate", "", true);
+        assert!(!plain.type_options.as_ref().unwrap().php.sail);
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::write(root.join("vendor/bin/sail"), "#!/usr/bin/env bash\n").unwrap();
+        assert_eq!(sail_script(root), Some(root.join("vendor/bin/sail")));
+        let sail = artisan_run_config(&artisan, root, "migrate", "--seed", true);
+        assert!(sail.type_options.as_ref().unwrap().php.sail);
+        match &sail.kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, &root.join("vendor/bin/sail"));
+                assert_eq!(
+                    args,
+                    &[
+                        "artisan".to_string(),
+                        "migrate".to_string(),
+                        "--seed".to_string()
+                    ]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // A saved configuration without the Sail flag keeps running php artisan.
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Artisan);
+        spec.target = "tinker".into();
+        let cfg = RunConfig {
+            working_dir: Some(root.to_path_buf()),
+            ..Default::default()
+        };
+        match spec.materialize(&cfg).unwrap().kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, PathBuf::from("php"));
+                assert_eq!(args, ["artisan".to_string(), "tinker".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn scripts_configurations_and_dumps() {
