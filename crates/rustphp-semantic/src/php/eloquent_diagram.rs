@@ -228,11 +228,13 @@ pub fn model_storage(db: &PhpDb, class: &ClassInfo) -> Option<ModelStorage> {
     if !Eloquent::is_model(db, class) {
         return None;
     }
-    if db
-        .hierarchy(&class.self_type())
-        .iter()
-        .any(|(owner, _)| !framework(owner) && db.class_declaration_files(&owner.fqn).len() != 1)
-    {
+    // Interfaces declare no storage; `\Stringable` and friends are declared
+    // by both the PHP stubs and Symfony polyfills in every Laravel vendor.
+    if db.hierarchy(&class.self_type()).iter().any(|(owner, _)| {
+        !framework(owner)
+            && owner.kind != super::model::ClassKind::Interface
+            && db.class_declaration_files(&owner.fqn).len() != 1
+    }) {
         return None;
     }
 

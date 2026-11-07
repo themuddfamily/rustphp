@@ -232,6 +232,51 @@ fn model_migration_edges_use_proven_tables_connections_aliases_and_physical_argu
     });
 }
 #[test]
+fn model_migration_edges_survive_polyfilled_interfaces_and_anonymous_migrations() {
+    // A real Laravel vendor: Model implements \Stringable, declared by the
+    // PHP stubs and by symfony/polyfill-php80.
+    let post = "<?php\nnamespace App\\Models;\n\nuse Illuminate\\Database\\Eloquent\\Model;\n\nclass Post extends Model\n{\n    protected $fillable = ['title'];\n}\n";
+    let migration = "<?php\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\nuse Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{\n    public function up(): void\n    {\n        Schema::create('posts', function (Blueprint $table) {\n            $table->id();\n        });\n    }\n};\n";
+    let (db, files, templates) = setup(
+        &[
+            (
+                "/project/vendor/laravel/framework/src/Illuminate/Database/Eloquent/Model.php",
+                r"<?php namespace Illuminate\Database\Eloquent;abstract class Model implements \Stringable, \JsonSerializable{protected $connection;protected $table;public function getConnectionName(){return $this->connection;}}",
+            ),
+            (
+                "/project/vendor/symfony/polyfill-php80/Resources/stubs/Stringable.php",
+                r"<?php interface Stringable{}",
+            ),
+            (
+                "/stubs/Core/Core_c.php",
+                r"<?php interface Stringable{} interface JsonSerializable{}",
+            ),
+            (
+                "/project/vendor/symfony/polyfill-php80/Resources/stubs/JsonSerializable.php",
+                r"<?php interface JsonSerializable{}",
+            ),
+            ("/project/app/Models/Post.php", post),
+            (
+                "/project/database/migrations/2026_create_posts_table.php",
+                migration,
+            ),
+        ],
+        &[],
+    );
+    with_project(&db, &files, &templates, true, false, |p, g| {
+        let hits = g.related(
+            p,
+            Path::new("/project/app/Models/Post.php"),
+            TextSize::new(post.find("Post extends").unwrap() as u32),
+        );
+        assert!(
+            hits.iter().any(|h| h.kind == Kind::Migration
+                && h.location.path.ends_with("2026_create_posts_table.php")),
+            "{hits:?}"
+        );
+    });
+}
+#[test]
 fn doctrine_canonical_entity_metadata_aliases_associations_and_static_ddl_are_related() {
     let entity = r"<?php namespace App;use Doctrine\ORM\Mapping as ORM;use Doctrine\ORM\Mapping\Table as Storage;#[ORM\Entity]#[Storage(name:'widgets')]class Widget{#[ORM\ManyToOne(targetEntity:Other::class)]public Other $other;}#[ORM\Entity]class Other{}";
     let migration = r"<?php namespace Migrations;class Version extends \Doctrine\Migrations\AbstractMigration{function up(){ $this->addSql('CREATE TABLE widgets (id INT)');}function down(){$this->addSql('DROP TABLE unrelated');}}";
