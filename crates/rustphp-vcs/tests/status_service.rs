@@ -59,7 +59,7 @@ fn background_status_matches_synchronous_status() {
     std::fs::write(file(&root, 3), "changed").unwrap();
     std::fs::remove_file(file(&root, 4)).unwrap();
     std::fs::create_dir_all(root.join("new/deep")).unwrap();
-    std::fs::write(root.join("new/deep/x.php"), "<?php").unwrap();
+    std::fs::write(root.join("new/deep/x.txt"), "unrelated text, not a rename of f4").unwrap();
     let service = quiet(&root);
     assert!(service.wait_idle_after(0, WAIT));
     let snapshot = service.snapshot();
