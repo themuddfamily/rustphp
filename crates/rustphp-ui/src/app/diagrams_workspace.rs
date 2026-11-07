@@ -52,6 +52,7 @@ impl IdeApp {
             Some(1) => self.set_status("Django diagrams require Python support"),
             Some(2) => self.database_er_diagram(),
             Some(3) => self.show_doctrine_entity_diagram(),
+            Some(4) => self.show_eloquent_entity_diagram(),
             _ => {}
         }
     }

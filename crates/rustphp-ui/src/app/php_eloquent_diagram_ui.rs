@@ -134,6 +134,60 @@ struct CaptureContext {
     cached: Option<Arc<rustphp_semantic::php::laravel::eloquent::CachedSchema>>,
     model_helpers: Option<ModelHelperPolicy>,
 }
+fn is_vendor(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "vendor")
+}
+/// Capture order: project files, then the files declaring the supertypes of
+/// project classes (so `User extends Illuminate\Foundation\Auth\User` is
+/// known to be a model within the capture bounds), then the other vendor files.
+fn capture_order(
+    index: &rustphp_index::php::PhpIndex,
+    filter: &rustphp_index::php::PhpIndexFilter,
+) -> Vec<PathBuf> {
+    let files: Vec<_> = index
+        .files()
+        .iter()
+        .filter(|f| !matches!(f.origin, rustphp_index::php::PhpOrigin::Stub(_)))
+        .collect();
+    let mut project: Vec<PathBuf> = files
+        .iter()
+        .filter(|f| !is_vendor(&f.path))
+        .map(|f| f.path.clone())
+        .collect();
+    project.sort();
+    let mut ordered = project.clone();
+    let mut seen: BTreeSet<PathBuf> = project.iter().cloned().collect();
+    let mut queue: Vec<(String, usize)> = files
+        .iter()
+        .filter(|f| !is_vendor(&f.path))
+        .flat_map(|f| f.symbols.iter())
+        .filter(|s| s.kind.is_class_like())
+        .flat_map(|s| s.extends.iter().map(|p| (p.clone(), 0)))
+        .collect();
+    let mut visited = BTreeSet::new();
+    while let Some((fqn, depth)) = queue.pop() {
+        if depth > 16 || visited.len() > 1024 || !visited.insert(fqn.to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(hit) = index.class(&fqn, filter) else {
+            continue;
+        };
+        if !matches!(hit.file.origin, rustphp_index::php::PhpOrigin::Stub(_))
+            && seen.insert(hit.file.path.clone())
+        {
+            ordered.push(hit.file.path.clone());
+        }
+        queue.extend(hit.symbol.extends.iter().map(|p| (p.clone(), depth + 1)));
+    }
+    let mut rest: Vec<PathBuf> = files
+        .iter()
+        .map(|f| f.path.clone())
+        .filter(|p| !seen.contains(p))
+        .collect();
+    rest.sort();
+    ordered.extend(rest);
+    ordered
+}
 fn capture(
     source: Arc<dyn PhpSource>,
     root: &Path,
@@ -339,19 +393,10 @@ impl IdeApp {
         let trusted = !self.project_safe_mode();
         let index = self.php_index.generation();
         let current = self.php_index.current_for(Some(&root));
-        let mut paths: Vec<_> = current
+        let paths = current
             .as_ref()
-            .map(|build| {
-                build
-                    .index
-                    .files()
-                    .iter()
-                    .filter(|f| !matches!(f.origin, rustphp_index::php::PhpOrigin::Stub(_)))
-                    .map(|f| f.path.clone())
-                    .collect()
-            })
+            .map(|build| capture_order(&build.index, &build.plan.filter))
             .unwrap_or_default();
-        paths.sort_by_key(|p| (p.components().any(|c| c.as_os_str() == "vendor"), p.clone()));
         let source: Arc<dyn PhpSource> = current
             .map(|index| {
                 let filter = index.plan.filter.clone();
@@ -517,6 +562,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
     #[test]
+    fn capture_order_puts_project_supertype_files_before_other_vendor_files() {
+        let mut index = rustphp_index::php::PhpIndex::default();
+        let vendor = |name: &str| rustphp_index::php::PhpOrigin::Vendor(name.into());
+        index.insert(
+            "/p/vendor/a/Aaa.php".into(),
+            vendor("a/a"),
+            rustphp_index::php::scan("<?php namespace A; class Aaa {}"),
+        );
+        index.insert(
+            "/p/vendor/z/Model.php".into(),
+            vendor("z/z"),
+            rustphp_index::php::scan("<?php namespace Z; class Model {}"),
+        );
+        index.insert(
+            "/p/vendor/z/AuthUser.php".into(),
+            vendor("z/z"),
+            rustphp_index::php::scan("<?php namespace Z; class AuthUser extends Model {}"),
+        );
+        index.insert(
+            "/p/app/User.php".into(),
+            rustphp_index::php::PhpOrigin::Project,
+            rustphp_index::php::scan("<?php namespace App; class User extends \\Z\\AuthUser {}"),
+        );
+        let order = capture_order(&index, &Default::default());
+        assert_eq!(
+            order,
+            [
+                PathBuf::from("/p/app/User.php"),
+                PathBuf::from("/p/vendor/z/AuthUser.php"),
+                PathBuf::from("/p/vendor/z/Model.php"),
+                PathBuf::from("/p/vendor/a/Aaa.php"),
+            ]
+        );
+    }
+    #[test]
     fn newer_diagram_owner_retires_pending_eloquent_capture_even_when_hidden() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings::default();
@@ -548,5 +628,40 @@ mod tests {
         assert!(cancel.is_cancelled());
         assert!(app.eloquent_diagram.job.is_none());
         assert_eq!(app.diagram_panel.title, "Newer diagram");
+    }
+
+    /// Real Laravel application (with `_ide_helper_models.php`): the captured
+    /// diagram contains its models and their literal relations.
+    /// `RUSTPHP_ELOQUENT_PROJECT=<laravel app with App\Models\Post> cargo test -p rustphp-ui real_laravel_eloquent -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real Laravel project (RUSTPHP_ELOQUENT_PROJECT)"]
+    fn real_laravel_eloquent_entity_diagram() {
+        let root = PathBuf::from(std::env::var_os("RUSTPHP_ELOQUENT_PROJECT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let build = Arc::new(crate::php_index::build(&root, &[], cache.path(), None));
+        let paths = capture_order(&build.index, &build.plan.filter);
+        let filter = build.plan.filter.clone();
+        let source: Arc<dyn PhpSource> = Arc::new(IndexSource {
+            index: build,
+            filter,
+        });
+        let context = CaptureContext {
+            cached: None,
+            model_helpers: ModelHelperPolicy::from_project(&root, true),
+        };
+        let graph = capture(
+            source,
+            &root,
+            paths,
+            BTreeMap::new(),
+            BTreeSet::new(),
+            context,
+            rustphp_core::CancellationToken::new(),
+        );
+        let nodes: Vec<_> = graph.nodes.iter().map(|n| n.class.clone()).collect();
+        eprintln!("nodes {nodes:?}\nissues {:?}", graph.issues);
+        assert!(nodes.iter().any(|n| n == "App\\Models\\User"), "{nodes:?}");
+        assert!(nodes.iter().any(|n| n == "App\\Models\\Post"), "{nodes:?}");
+        assert!(!graph.relations.is_empty(), "{:?}", graph.issues);
     }
 }

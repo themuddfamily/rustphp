@@ -24,6 +24,9 @@ pub struct AiPanel {
     /// Where finished replies go instead of the chat (e.g. the commit message box).
     pub redirect: Option<Redirect>,
     redirect_buf: String,
+    /// The exact request the next Send would make (system prompt, history
+    /// and editor/project context), shown on demand; nothing is sent.
+    pub prompt_preview: Option<ChatRequest>,
 }
 
 impl Default for AiPanel {
@@ -39,6 +42,7 @@ impl Default for AiPanel {
             focus_input: false,
             redirect: None,
             redirect_buf: String::new(),
+            prompt_preview: None,
         }
     }
 }
@@ -54,6 +58,21 @@ pub enum AiPanelEvent {
     InsertAtCaret(String),
     ReplaceSelection(String),
     OpenSettings,
+    /// Show the request the typed message would send, without sending it.
+    PreviewPrompt(String),
+}
+
+/// Plain-text rendering of a request for the prompt preview.
+pub fn render_request(req: &ChatRequest) -> String {
+    let mut out = format!("System:\n{}\n", req.system.trim_end());
+    for message in &req.messages {
+        let role = match message.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+        };
+        out.push_str(&format!("\n{role}:\n{}\n", message.content.trim_end()));
+    }
+    out
 }
 
 impl AiPanel {
@@ -200,7 +219,41 @@ impl AiPanel {
         }
         let input_h = 96.0;
         let avail = ui.available_height() - input_h - 40.0;
-        egui::ScrollArea::vertical().id_salt("ai_chat").max_height(avail.max(80.0)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+        if let Some(preview) = &self.prompt_preview {
+            let mut close = false;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Prompt preview (not sent)").strong());
+                if ui.small_button("Close preview").clicked() {
+                    close = true;
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("ai_prompt_preview")
+                .max_height((avail - 24.0).max(80.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // The message that would be sent (with the editor and PHP
+                    // project context) first, then the history and system prompt.
+                    for message in preview.messages.iter().rev() {
+                        let role = match message.role {
+                            Role::User => "User message",
+                            Role::Assistant => "Assistant (history)",
+                        };
+                        ui.label(egui::RichText::new(role).color(theme.text_dim).small());
+                        ui.label(egui::RichText::new(message.content.trim_end()).monospace());
+                        ui.add_space(6.0);
+                    }
+                    egui::CollapsingHeader::new("System prompt")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(preview.system.trim_end()).monospace());
+                        });
+                });
+            if close {
+                self.prompt_preview = None;
+            }
+        } else {
+            egui::ScrollArea::vertical().id_salt("ai_chat").max_height(avail.max(80.0)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
             if self.turns.is_empty() {
                 ui.label(egui::RichText::new("Ask about your code. The current file or selection is attached when \"Use editor context\" is on. Editor › AI Actions offers Explain, Refactor, Write Tests, Docstring and Fix Error.").color(theme.text_dim));
             }
@@ -241,6 +294,7 @@ impl AiPanel {
                 ui.add_space(6.0);
             }
         });
+        }
         if let Some(s) = &self.status {
             let is_err = !s.contains("tokens") && s != "Stopped";
             ui.label(
@@ -264,6 +318,13 @@ impl AiPanel {
             resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.include_context, "Use editor context");
+            if ui
+                .small_button("Preview prompt")
+                .on_hover_text("Show the request Send would make, including the editor and PHP project context, without sending it")
+                .clicked()
+            {
+                events.push(AiPanelEvent::PreviewPrompt(self.input.trim().to_string()));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.is_busy() {
                     if ui.button("Stop").clicked() {

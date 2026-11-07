@@ -1,6 +1,32 @@
 //! Right-side tools use the same host and placement authority as every dock.
 use super::*;
 impl IdeApp {
+    /// The chat request for `text`: history plus the editor context and, in
+    /// PHP editors, the PHP project context (used by Send and the preview).
+    pub(super) fn ai_chat_request(&mut self, text: &str) -> rustphp_ai::ChatRequest {
+        let project = match self.active {
+            Some(i)
+                if self.ai_panel.include_context
+                    && self.tabs[i].state.language == Language::Php =>
+            {
+                self.php_ai_context(i)
+            }
+            _ => String::new(),
+        };
+        let context = if self.ai_panel.include_context {
+            self.ai_editor_context()
+                .map(|(code, file, language, _)| rustphp_ai::ContextSnippet {
+                    file,
+                    selection: code,
+                    language,
+                    project,
+                })
+        } else {
+            None
+        };
+        let history = self.ai_panel.history();
+        rustphp_ai::chat(&history, text, context)
+    }
     pub(super) fn ai_tool_contents(&mut self, ui: &mut egui::Ui) {
         self.tool_window_gear(ui, layout::ToolRef::Ai);
         let theme = self.theme.clone();
@@ -10,31 +36,19 @@ impl IdeApp {
         for ev in events {
             match ev {
                 crate::ai_panel::AiPanelEvent::Send(text) => {
-                    let project = match self.active {
-                        Some(i)
-                            if self.ai_panel.include_context
-                                && self.tabs[i].state.language == Language::Php =>
-                        {
-                            self.php_ai_context(i)
-                        }
-                        _ => String::new(),
-                    };
-                    let context = if self.ai_panel.include_context {
-                        self.ai_editor_context().map(|(code, file, language, _)| {
-                            rustphp_ai::ContextSnippet {
-                                file,
-                                selection: code,
-                                language,
-                                project,
-                            }
-                        })
-                    } else {
-                        None
-                    };
-                    let history = self.ai_panel.history();
-                    let req = rustphp_ai::chat(&history, &text, context);
+                    let req = self.ai_chat_request(&text);
                     self.ai_panel.redirect = None;
+                    self.ai_panel.prompt_preview = None;
                     self.ai_panel.start(&cfg, req, text, None);
+                }
+                crate::ai_panel::AiPanelEvent::PreviewPrompt(text) => {
+                    let text = if text.is_empty() {
+                        "(your message)".to_string()
+                    } else {
+                        text
+                    };
+                    let req = self.ai_chat_request(&text);
+                    self.ai_panel.prompt_preview = Some(req);
                 }
                 crate::ai_panel::AiPanelEvent::InsertAtCaret(code) => {
                     if self.non_text_source_hidden() {

@@ -371,6 +371,7 @@ impl DiagramPanel {
                 ("Django project models", 1),
                 ("ER from selected database", 2),
                 ("Doctrine Entity Diagram", 3),
+                ("Eloquent Entity Diagram", 4),
             ]
             .into_iter()
             .filter(|(_, request)| *request != 1 || cfg!(feature = "python"))
