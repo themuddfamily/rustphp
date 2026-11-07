@@ -14319,7 +14319,8 @@ impl eframe::App for IdeApp {
                     "concurrency" => settings_ui::SettingsPage::Concurrency,
                     "project-structure" => settings_ui::SettingsPage::ProjectStructure,
                     "notifications" => settings_ui::SettingsPage::Notifications,
-                    _ => settings_ui::SettingsPage::Appearance,
+                    path => settings_ui::page_by_tree_path(path)
+                        .unwrap_or(settings_ui::SettingsPage::Appearance),
                 };
                 self.dialog = Dialog::Settings;
             }

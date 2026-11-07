@@ -264,6 +264,17 @@ impl SettingsPage {
     }
 }
 
+/// The page at a Settings tree path, `"Group/Page"` (e.g.
+/// `"Languages & Frameworks/PHP/Composer"`); used by `--tool settings:…`.
+pub(super) fn page_by_tree_path(path: &str) -> Option<SettingsPage> {
+    let (group, page) = path.split_once('/')?;
+    TREE.iter()
+        .filter(|(name, _)| *name == group)
+        .flat_map(|(_, pages)| pages.iter())
+        .find(|(label, _)| *label == page)
+        .map(|(_, page)| *page)
+}
+
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     // "Parent/Page" nests a page under a non-selectable "Parent" node.
     (
@@ -3749,6 +3760,33 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_php_settings_page_is_reachable_by_tree_path() {
+        use super::super::php_settings_ui::PhpSection;
+        for (path, page) in [
+            ("Languages & Frameworks/PHP", SettingsPage::Php),
+            (
+                "Languages & Frameworks/PHP/Composer",
+                SettingsPage::PhpSection(PhpSection::Composer),
+            ),
+            (
+                "Languages & Frameworks/PHP/Test Frameworks",
+                SettingsPage::PhpSection(PhpSection::TestFrameworks),
+            ),
+            (
+                "Languages & Frameworks/PHP/Phing",
+                SettingsPage::PhpSection(PhpSection::Phing),
+            ),
+            ("Editor/General/Smart Keys/PHP", SettingsPage::SmartKeysPhp),
+            ("Editor/Code Style/PHP", SettingsPage::CodeStylePhp),
+            ("Editor/Color Scheme/PHP", SettingsPage::SchemePhp),
+            ("Editor/General/Auto Import", SettingsPage::AutoImport),
+        ] {
+            assert_eq!(page_by_tree_path(path), Some(page), "{path}");
+        }
+        assert_eq!(page_by_tree_path("Languages & Frameworks/Nope"), None);
+    }
 
     #[cfg(not(feature = "python"))]
     #[test]
