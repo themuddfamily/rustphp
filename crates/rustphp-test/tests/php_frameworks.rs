@@ -317,15 +317,17 @@ fn behat_scenarios_outline_rows_reruns_and_profiles() {
         "{results:?}"
     );
     assert_eq!(results.len(), 7, "{results:?}");
-    let (results, _, _, command) = run(Framework::Behat, &root, &["features/ci.feature"], None);
+    // The default profile's suite does not include the CI feature: Behat
+    // finds no specifications and the run reports that instead of results.
+    let (results, _, events, command) =
+        run(Framework::Behat, &root, &["features/ci.feature"], None);
     assert!(!command.contains("--profile"), "{command}");
-    assert_eq!(
-        results,
-        [(
-            "features/ci.feature::CI only::Running under the CI profile".into(),
-            Outcome::Error
-        )],
-        "{command}"
+    assert!(results.is_empty(), "{results:?}");
+    assert!(
+        events.iter().any(
+            |e| matches!(e, TestEvent::Failed(message) if message.contains("without a report"))
+        ),
+        "{events:?}"
     );
 }
 
