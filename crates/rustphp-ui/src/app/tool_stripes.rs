@@ -35,7 +35,6 @@ const RIGHT: &[(StripeTool, &str, Action)] = &[
 const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::Terminal, Action::ToggleTerminal),
     (BottomTool::PythonConsole, Action::TogglePythonConsole),
-    (BottomTool::PhpConsole, Action::PhpConsole),
     (BottomTool::SciView, Action::ToggleSciView),
     (BottomTool::Documentation, Action::ToggleDocumentationView),
     (BottomTool::Run, Action::ToggleRunView),
@@ -62,6 +61,7 @@ const BOTTOM: &[(BottomTool, Action)] = &[
     (BottomTool::HttpClient, Action::ToggleHttpClientView),
     (BottomTool::Database, Action::ToggleDatabaseView),
     (BottomTool::Diagram, Action::ToggleDiagramView),
+    (BottomTool::PhpConsole, Action::PhpConsole),
 ];
 
 impl IdeApp {

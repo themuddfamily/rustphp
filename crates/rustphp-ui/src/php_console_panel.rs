@@ -21,6 +21,7 @@ use rustphp_console::php::{
 };
 use rustphp_console::History;
 
+use crate::a11y::AccessibleCombo;
 use crate::theme::UiTheme;
 
 const MAX_LINES: usize = 5000;
@@ -519,7 +520,8 @@ impl PhpConsolePanel {
                             self.backend = Some(backend);
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Console backend"));
             if self.backend != current {
                 self.requests.push(PhpConsoleRequest::SavePrefs);
                 self.request_start();
@@ -546,7 +548,8 @@ impl PhpConsolePanel {
                             self.interpreter = Some(name.clone());
                         }
                     }
-                });
+                })
+                .combo_named(crate::i18n::tr_static("Console interpreter"));
             if self.interpreter != current_interpreter {
                 self.requests.push(PhpConsoleRequest::SavePrefs);
                 self.request_start();
