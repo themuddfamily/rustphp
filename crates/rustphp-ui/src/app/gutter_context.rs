@@ -94,10 +94,16 @@ impl IdeApp {
             if !path.is_dir()
                 && !path
                     .extension()
-                    .is_some_and(|extension| extension == "py" || extension == "pyw")
+                    .is_some_and(|extension| {
+                        cfg!(feature = "python") && (extension == "py" || extension == "pyw")
+                    })
                 && !rustphp_run::php::is_php_script(&path)
             {
-                self.set_status("Select a PHP or Python file or a test directory");
+                self.set_status(if cfg!(feature = "python") {
+                    "Select a PHP or Python file or a test directory"
+                } else {
+                    "Select a PHP file or a test directory"
+                });
                 return;
             }
             let Some(stamp) = run_context::PathStamp::read(&path) else {
