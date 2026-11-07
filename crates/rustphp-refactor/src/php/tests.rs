@@ -967,6 +967,83 @@ fn change_signature_updates_phpdoc() {
 }
 
 #[test]
+fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_rename() {
+    let f = Fixture::new(&[
+        ("/p/src/Base.php", "<?php\nnamespace App;\n\nclass Base\n{\n    /**\n     * @param int $n the count\n     * @param string $tag\n     */\n    public function run(int $n, string $tag = 'x'): void\n    {\n    }\n}\n"),
+        ("/p/src/Child.php", "<?php\nnamespace App;\n\nclass Child extends Base\n{\n    public function run(int $n, string $tag = 'y'): void\n    {\n        parent::run($n, $tag);\n    }\n}\n"),
+        ("/p/src/use.php", "<?php\nnamespace App;\n\n$c = new Child();\n$c->run(1);\n$c->run(tag: 'z', n: 2);\n(new Base())->run(3, 'w');\n"),
+    ]);
+    let at = f.at("/p/src/Base.php", "function run", 0) + TextSize::from(9);
+    let params = vec![
+        ParamSpec {
+            old_index: Some(0),
+            name: "count".into(),
+            ty: "?int".into(),
+            by_ref: true,
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: None,
+            name: "options".into(),
+            ty: "array".into(),
+            default: "[]".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: Some(1),
+            name: "tags".into(),
+            ty: "string".into(),
+            variadic: true,
+            ..Default::default()
+        },
+    ];
+    let r = change_signature(
+        &f.ws(),
+        Path::new("/p/src/Base.php"),
+        at,
+        "execute",
+        &params,
+        "static",
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let base = &out[Path::new("/p/src/Base.php")];
+    assert!(
+        base.contains(
+            "public function execute(?int &$count, array $options = [], string ...$tags): static"
+        ),
+        "{base}"
+    );
+    assert!(base.contains("@param int $count the count"), "{base}");
+    assert!(base.contains("@param array $options"), "{base}");
+    let child = &out[Path::new("/p/src/Child.php")];
+    assert!(
+        child.contains(
+            "public function execute(?int &$count, array $options = [], string ...$tags): static"
+        ),
+        "{child}"
+    );
+    assert!(
+        child.contains("parent::execute($count, [], $tag);")
+            || child.contains("parent::execute($count, [], ...$tags);")
+            || child.contains("parent::execute($count, [], $tags);"),
+        "{child}"
+    );
+    let uses = &out[Path::new("/p/src/use.php")];
+    assert!(
+        uses.contains("$c->execute(1);") || uses.contains("$c->execute(1, []);"),
+        "{uses}"
+    );
+    assert!(uses.contains("execute(3, [], 'w');"), "{uses}");
+    assert!(
+        uses.contains("count: 2") && uses.contains("tags: 'z'")
+            || uses.contains("execute(2, [], 'z')"),
+        "{uses}"
+    );
+    assert!(!uses.contains("->run("), "{uses}");
+}
+
+#[test]
 fn safe_delete_unused_and_used_symbols() {
     use super::other::safe_delete;
     let f = Fixture::new(&[
