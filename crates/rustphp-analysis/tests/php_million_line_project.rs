@@ -329,6 +329,12 @@ fn php_million_line_project_preserves_native_diagnostics_and_bounded_retention()
     drop(db);
     let rss_released = rss_mb();
     let problems: usize = findings.iter().map(Vec::len).sum();
+    let mut codes = std::collections::BTreeMap::<String, usize>::new();
+    for problem in findings.iter().flatten() {
+        *codes
+            .entry(problem.diagnostic.code.to_string())
+            .or_default() += 1;
+    }
     assert_eq!(
         source.retained(),
         (0, 0),
@@ -345,7 +351,7 @@ fn php_million_line_project_preserves_native_diagnostics_and_bounded_retention()
             "parse_cache_eviction_proven": true, "all_sources_released": true,
             "parallel_serial_equivalent": true, "analysis_workers": workers,
             "rss_mb": {"index": rss_index, "inspection": rss_inspection, "reinspect": rss_reinspect, "database_dropped": rss_released},
-            "problems": problems,
+            "problems": problems, "problem_codes": codes,
             "phase_ms": {"generation": generation_ms, "parser": parser_ms, "index": index_ms,
                 "warm_index": warm_index_ms, "inspection": inspection_ms, "reinspect": reinspect_ms}
         })
