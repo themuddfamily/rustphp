@@ -439,7 +439,11 @@ impl PhpIndexService {
         if root != self.root {
             self.root = root;
             self.current = None;
-            self.job = None;
+            // The previous project's build is never published; stop it at its
+            // next check instead of leaving it to compete with the new build.
+            if let Some((_, job)) = self.job.take() {
+                job.cancel();
+            }
             self.inputs = Vec::new();
             self.generation += 1;
             self.dirty_since = self.root.as_ref().map(|_| Instant::now() - DEBOUNCE);
@@ -646,7 +650,10 @@ mod tests {
         service.sync(Some(&second), std::iter::empty());
         assert!(service.current().is_none());
         assert!(service.is_dumb());
-        let deadline = Instant::now() + Duration::from_secs(15);
+        // Two cold builds (the canceled one may still be unpacking stubs) on a
+        // loaded host: bound the wait generously; publication order is what
+        // this test checks, not build speed.
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             service.maintain(&cache);
             if service.current().is_some() {
@@ -673,6 +680,7 @@ mod tests {
 
         let mut warm = PhpIndexService::default();
         warm.sync(Some(&second), std::iter::empty());
+        let deadline = Instant::now() + Duration::from_secs(120);
         while warm.current().is_none() {
             warm.maintain(&cache);
             assert!(Instant::now() < deadline, "warm PHP index did not load");

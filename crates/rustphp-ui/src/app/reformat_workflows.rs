@@ -6,10 +6,7 @@ use crate::a11y::DialogWindow;
 #[cfg(feature = "python")]
 use rustphp_core::{CancellationToken, TaskError, TaskHandle, TaskManager};
 #[cfg(feature = "python")]
-use rustphp_format::{
-    candidate::{external_command_output, FormatterLimits},
-    FormatOptions,
-};
+use rustphp_format::{candidate::FormatterLimits, FormatOptions};
 #[cfg(feature = "python")]
 use rustphp_refactor::refactor2::FileOp;
 #[cfg(feature = "python")]
@@ -388,9 +385,14 @@ fn transform(
     let formatted = if !choices.reformat {
         text
     } else if let Some(command) = input.command.take() {
-        let bytes =
-            external_command_output(&text, command, FormatterLimits::default(), false, token)
-                .map_err(|e| e.to_string())?;
+        let bytes = super::formatter_tools::external_command_output(
+            &text,
+            command,
+            FormatterLimits::default(),
+            false,
+            token,
+        )
+        .map_err(|e| e.to_string())?;
         let output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         if output.is_empty() && !text.is_empty() {
             return Err("Formatter returned empty output".into());

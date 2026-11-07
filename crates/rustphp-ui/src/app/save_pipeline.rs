@@ -134,7 +134,7 @@ impl IdeApp {
             }
             let command =
                 self.external_formatter_command(index, self.selected_formatter(), false)?;
-            let output = rustphp_format::candidate::external_command_output(
+            let output = super::formatter_tools::external_command_output(
                 &text,
                 command,
                 FormatterLimits::default(),

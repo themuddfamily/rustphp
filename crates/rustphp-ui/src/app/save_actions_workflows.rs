@@ -192,7 +192,7 @@ impl IdeApp {
                 anyhow::bail!("Trust the project before running {name} on save");
             }
             let command = tool_command(name, options, path, root)?;
-            let output = rustphp_format::candidate::external_command_output(
+            let output = super::formatter_tools::external_command_output(
                 &candidate,
                 command,
                 rustphp_format::candidate::FormatterLimits::default(),
@@ -243,7 +243,7 @@ impl IdeApp {
                     continue;
                 }
                 let command = tool_command(name, options, &virtual_path, root)?;
-                let output = rustphp_format::candidate::external_command_output(
+                let output = super::formatter_tools::external_command_output(
                     &formatted,
                     command,
                     rustphp_format::candidate::FormatterLimits::default(),

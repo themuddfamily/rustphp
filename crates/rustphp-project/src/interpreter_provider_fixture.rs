@@ -90,8 +90,11 @@ pub(crate) fn provision(root: &Path) {
         std::fs::create_dir(&directory).unwrap();
         command.env(key, directory);
     }
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The helper re-executes this test binary; under full-suite load (load
+    // average 30-50) exec + test-harness startup alone can exceed a few
+    // seconds, so the bound only guards against a hung helper.
     let mut child = OwnedChild(command.spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(120);
     let original_pid = child.0.id();
     drop(child.0.stdin.take()); // Actual closed PIPE, not a null-device input.
     let status = loop {

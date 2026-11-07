@@ -636,6 +636,41 @@ pub fn is_ide_project(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Registry discovery proves each live endpoint with 500 ms socket
+    /// timeouts; on a loaded host the owning server thread can miss that, which
+    /// discovery reports as an error. Retry such errors (bounded) so the
+    /// registry state, not scheduler luck, decides the observation.
+    fn settled_find_project(
+        config: &Path,
+        target: &Path,
+    ) -> std::io::Result<Option<rustphp_cli::window_registry::WindowInfo>> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let result = rustphp_cli::window_registry::find_project(config, target);
+            if result.is_ok() || Instant::now() >= deadline {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `forward_window` with endpoint-proof timeouts retried (bounded); any
+    /// answer from the window itself is returned unchanged.
+    fn settled_forward_window(
+        info: &rustphp_cli::window_registry::WindowInfo,
+    ) -> Result<rustphp_cli::ipc::Forwarded, rustphp_cli::ipc::ForwardError> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let result = rustphp_cli::ipc::forward_window(info, &[], false, None);
+            if !matches!(result, Err(rustphp_cli::ipc::ForwardError::Unreachable(_)))
+                || Instant::now() >= deadline
+            {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn registered_shell(config: &Path, project: &Path) -> IdeShell {
         let mut settings = rustphp_settings::Settings {
             reopen_last_project: false,
@@ -768,6 +803,9 @@ mod tests {
 
     #[test]
     fn registry_tracks_accepted_project_changes_and_ignores_pending_questions() {
+        // Not an admission-contention scenario: a starved 5 ms tick must not
+        // silently skip the registration sync under test.
+        TEST_GUI_ADMISSION_BUDGET.with(|budget| budget.set(Some(Duration::from_secs(15))));
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let first = dir.path().join("first");
@@ -775,9 +813,7 @@ mod tests {
         std::fs::create_dir_all(first.join(".rustphp")).unwrap();
         std::fs::create_dir_all(second.join(".rustphp")).unwrap();
         let mut shell = registered_shell(&config, &first);
-        let original = rustphp_cli::window_registry::find_project(&config, &first)
-            .unwrap()
-            .unwrap();
+        let original = settled_find_project(&config, &first).unwrap().unwrap();
         shell
             .app
             .open_cli_targets(&[OpenTarget::new(second.clone())], false);
@@ -787,31 +823,24 @@ mod tests {
             Some(first.canonicalize().unwrap().as_path())
         );
         assert_eq!(
-            rustphp_cli::window_registry::find_project(&config, &first)
-                .unwrap()
-                .unwrap()
-                .id,
+            settled_find_project(&config, &first).unwrap().unwrap().id,
             original.id
         );
-        assert!(rustphp_cli::window_registry::find_project(&config, &second)
-            .unwrap()
-            .is_none());
+        assert!(settled_find_project(&config, &second).unwrap().is_none());
         shell.app.open_project(&second);
         shell.sync_project_registration();
-        assert!(rustphp_cli::window_registry::find_project(&config, &first)
-            .unwrap()
-            .is_none());
+        assert!(settled_find_project(&config, &first).unwrap().is_none());
         assert_eq!(
-            rustphp_cli::window_registry::find_project(&config, &second)
-                .unwrap()
-                .unwrap()
-                .id,
+            settled_find_project(&config, &second).unwrap().unwrap().id,
             original.id
         );
     }
 
     #[test]
     fn registration_publication_failure_retains_truth_and_retries() {
+        // Not an admission-contention scenario: a starved 5 ms tick must not
+        // silently skip the registration sync under test.
+        TEST_GUI_ADMISSION_BUDGET.with(|budget| budget.set(Some(Duration::from_secs(15))));
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let first = dir.path().join("first");
@@ -819,9 +848,7 @@ mod tests {
         std::fs::create_dir_all(first.join(".rustphp")).unwrap();
         std::fs::create_dir_all(second.join(".rustphp")).unwrap();
         let mut shell = registered_shell(&config, &first);
-        let original = rustphp_cli::window_registry::find_project(&config, &first)
-            .unwrap()
-            .unwrap();
+        let original = settled_find_project(&config, &first).unwrap().unwrap();
         let record = config
             .join("windows")
             .join(&original.id)
@@ -838,7 +865,7 @@ mod tests {
             shell.app.actual_current_project_root(),
             Some(second.canonicalize().unwrap().as_path())
         );
-        assert!(matches!(rustphp_cli::ipc::forward_window(&original, &[], false, None), Err(rustphp_cli::ipc::ForwardError::Rejected(_))), "endpoint proof must retain the accepted new project even when metadata publication fails");
+        assert!(matches!(settled_forward_window(&original), Err(rustphp_cli::ipc::ForwardError::Rejected(_))), "endpoint proof must retain the accepted new project even when metadata publication fails");
         std::fs::remove_dir(&record).unwrap();
         shell.sync_project_registration();
         assert!(shell.registry_failure.is_none());
@@ -847,16 +874,16 @@ mod tests {
             Some(Some(second.canonicalize().unwrap()))
         );
         assert_eq!(
-            rustphp_cli::window_registry::find_project(&config, &second)
-                .unwrap()
-                .unwrap()
-                .id,
+            settled_find_project(&config, &second).unwrap().unwrap().id,
             original.id
         );
     }
 
     #[test]
     fn returning_to_previous_project_after_failed_publication_retries_registration() {
+        // Not an admission-contention scenario: a starved 5 ms tick must not
+        // silently skip the registration sync under test.
+        TEST_GUI_ADMISSION_BUDGET.with(|budget| budget.set(Some(Duration::from_secs(15))));
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let first = dir.path().join("first");
@@ -864,9 +891,7 @@ mod tests {
         std::fs::create_dir_all(first.join(".rustphp")).unwrap();
         std::fs::create_dir_all(second.join(".rustphp")).unwrap();
         let mut shell = registered_shell(&config, &first);
-        let original = rustphp_cli::window_registry::find_project(&config, &first)
-            .unwrap()
-            .unwrap();
+        let original = settled_find_project(&config, &first).unwrap().unwrap();
         let record = config
             .join("windows")
             .join(&original.id)
@@ -883,13 +908,11 @@ mod tests {
             shell.registry_failure.is_none(),
             "returning to the earlier project must retry the failed publication"
         );
-        let restored = rustphp_cli::window_registry::find_project(&config, &first)
+        let restored = settled_find_project(&config, &first)
             .unwrap()
             .expect("the restored project must have a published, authenticated endpoint");
         assert_eq!(restored.id, original.id);
-        assert!(rustphp_cli::window_registry::find_project(&config, &second)
-            .unwrap()
-            .is_none());
+        assert!(settled_find_project(&config, &second).unwrap().is_none());
     }
 
     #[test]
