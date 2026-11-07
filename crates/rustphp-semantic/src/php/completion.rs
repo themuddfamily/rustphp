@@ -96,14 +96,37 @@ pub struct PhpCompletion {
     pub context: String,
     /// For `member`/`static`: the receiver's class names.
     pub receiver: Vec<String>,
+    /// Hashes of the pushed items (duplicate check without a linear scan).
+    seen: SeenItems,
+}
+
+/// Item hashes for [`PhpCompletion::push`]; never part of equality. A hash
+/// hit is confirmed against the items (which callers may have filtered).
+#[derive(Clone, Debug, Default)]
+struct SeenItems(rustc_hash::FxHashSet<u64>);
+impl PartialEq for SeenItems {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl PhpCompletion {
     fn push(&mut self, item: CompletionItem, import: Option<(String, String)>) {
-        if self
-            .items
-            .iter()
-            .any(|i| i.label == item.label && i.kind == item.kind && i.insert == item.insert)
+        fn key(item: &CompletionItem) -> u64 {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            (&item.label, item.kind, &item.insert).hash(&mut hasher);
+            hasher.finish()
+        }
+        // Items added directly to `items` are hashed before the check.
+        if self.seen.0.len() < self.items.len() {
+            self.seen.0.extend(self.items.iter().map(key));
+        }
+        if !self.seen.0.insert(key(&item))
+            && self
+                .items
+                .iter()
+                .any(|i| i.label == item.label && i.kind == item.kind && i.insert == item.insert)
         {
             return;
         }
