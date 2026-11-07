@@ -1044,6 +1044,44 @@ fn change_signature_propagates_to_overrides_with_types_reference_variadic_and_re
 }
 
 #[test]
+fn change_signature_leaves_other_methods_of_the_receiver_alone() {
+    let f = Fixture::new(&[
+        ("/p/src/Order.php", "<?php\nnamespace App;\n\nclass Order\n{\n    public function total(int $factor): int\n    {\n        return $factor;\n    }\n\n    public function legacy(): string\n    {\n        return 'legacy';\n    }\n}\n"),
+        ("/p/src/Report.php", "<?php\nnamespace App;\n\nclass Report\n{\n    public function render(Order $order): string\n    {\n        $total = $order->total(2);\n        return ': ' . $total . ' ' . $order->legacy();\n    }\n}\n"),
+    ]);
+    let at = f.at("/p/src/Order.php", "function total", 0) + TextSize::from(9);
+    let params = vec![
+        ParamSpec {
+            old_index: Some(0),
+            name: "factor".into(),
+            ty: "int".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: None,
+            name: "discount".into(),
+            ty: "int".into(),
+            default: "0".into(),
+            call_value: "0".into(),
+            ..Default::default()
+        },
+    ];
+    let r = change_signature(
+        &f.ws(),
+        Path::new("/p/src/Order.php"),
+        at,
+        "",
+        &params,
+        "int",
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let report = &out[Path::new("/p/src/Report.php")];
+    assert!(report.contains("$order->total(2, 0);"), "{report}");
+    assert!(report.contains("$order->legacy();"), "{report}");
+}
+
+#[test]
 fn safe_delete_unused_and_used_symbols() {
     use super::other::safe_delete;
     let f = Fixture::new(&[
