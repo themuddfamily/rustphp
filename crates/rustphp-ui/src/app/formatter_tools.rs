@@ -4,11 +4,71 @@ use super::*;
 #[cfg(feature = "python")]
 use rustphp_core::{TaskHandle, TaskManager};
 #[cfg(feature = "python")]
-use rustphp_format::candidate::{
-    external_command_output, formatter_arguments, parse_arguments, FormatterLimits,
-};
+use rustphp_format::candidate::{formatter_arguments, parse_arguments, FormatterLimits};
 #[cfg(feature = "python")]
 use std::process::Command;
+
+/// Runs an external formatter/linter command through the formatter crate's
+/// owned-process API. That API admits at most four concurrent invocations per
+/// process and refuses the rest with `Busy`. Test builds run many formatter
+/// tests in parallel, so each call first queues (bounded) for one of four
+/// test-only permits; production calls are unchanged.
+pub(super) fn external_command_output(
+    text: &str,
+    command: std::process::Command,
+    limits: rustphp_format::candidate::FormatterLimits,
+    diagnostic_exit: bool,
+    token: &rustphp_core::CancellationToken,
+) -> Result<Vec<u8>, rustphp_format::candidate::CandidateError> {
+    #[cfg(test)]
+    let _permit = test_invocation_permits::acquire();
+    rustphp_format::candidate::external_command_output(
+        text,
+        command,
+        limits,
+        diagnostic_exit,
+        token,
+    )
+}
+
+#[cfg(test)]
+mod test_invocation_permits {
+    use std::sync::{Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Matches the formatter crate's process-wide invocation limit.
+    const PERMITS: usize = 4;
+    static IN_USE: Mutex<usize> = Mutex::new(0);
+    static FREED: Condvar = Condvar::new();
+
+    pub(super) struct Permit(bool);
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            if self.0 {
+                *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+                FREED.notify_one();
+            }
+        }
+    }
+
+    /// Waits for a permit; after a generous bound the call proceeds without
+    /// one and the formatter crate's own `Busy` refusal surfaces as usual.
+    pub(super) fn acquire() -> Permit {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        while *in_use >= PERMITS {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Permit(false);
+            };
+            in_use = FREED
+                .wait_timeout(in_use, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        *in_use += 1;
+        Permit(true)
+    }
+}
 
 #[cfg(feature = "python")]
 pub(super) struct Job {
