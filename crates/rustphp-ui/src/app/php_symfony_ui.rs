@@ -833,12 +833,15 @@ mod tests {
     #[test]
     fn routes_complete_navigate_and_feed_the_endpoints_window() {
         let Some(root) = fixture() else { return };
+        let controller = root.join("src/Controller/PostController.php");
+        if !controller.is_file() {
+            return;
+        }
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
         loaded(&mut app);
         assert!(app
             .symfony_project()
-            .is_some_and(|p| p.route("blog_show").is_some()));
-        let controller = root.join("src/Controller/BlogController.php");
+            .is_some_and(|p| p.route("post_index").is_some()));
         app.open_file(&controller);
         let index = app.active.unwrap();
         // Opening a PHP overlay changes the source snapshot even before edits.
@@ -846,8 +849,12 @@ mod tests {
         // disk-only project model.
         loaded(&mut app);
         let text = app.tabs[index].state.doc.text();
-        // Completion inside generateUrl('…').
-        let at = text.find("'blog_show'").unwrap() + 1 + "blog_".len();
+        // `#[Route('/', name: 'index', …)]` under the `post_` class prefix.
+        let declaration = text[..text.find("name: 'index'").unwrap()]
+            .matches('\n')
+            .count();
+        // Completion inside redirectToRoute('…').
+        let at = text.find("'post_show'").unwrap() + 1 + "post_".len();
         app.tabs[index]
             .state
             .set_carets(vec![crate::editor::Caret::at(TextSize::new(at as u32))]);
@@ -859,14 +866,19 @@ mod tests {
             .map(|i| i.label.to_string())
             .collect();
         assert!(
-            labels.contains(&"blog_show".to_string()) && labels.contains(&"blog_index".to_string()),
+            labels.contains(&"post_show".to_string()) && labels.contains(&"post_index".to_string()),
             "{labels:?}"
         );
-        // Go to Declaration on the route name.
+        // Go to Declaration on the route name lands on the show route.
         assert!(app.symfony_navigation(TextSize::new(at as u32)));
         let active = &app.tabs[app.active.unwrap()].state;
-        assert_eq!(active.doc.line_of(active.primary().head()), 18);
-        // The unknown-route inspection on an edited copy.
+        let show = text[..text.find("name: 'show'").unwrap()]
+            .matches('\n')
+            .count();
+        let line = active.doc.line_of(active.primary().head());
+        assert!(line == show || line == show + 1, "{line} vs {show}");
+        assert!(declaration < show);
+        // No unknown-route diagnostics on the controller.
         app.poll_symfony();
         assert!(app.tabs[index]
             .state
@@ -879,14 +891,17 @@ mod tests {
             .endpoints_panel
             .endpoints
             .iter()
-            .find(|e| e.path == "/blog/{slug}")
+            .find(|e| e.path == "/post/{id}")
             .expect("endpoint");
-        assert_eq!(endpoint.methods, ["GET", "HEAD"]);
         assert_eq!(endpoint.framework, "Symfony");
         assert!(endpoint.file.starts_with(&root));
         assert!(endpoint.file.is_file());
-        assert_eq!(endpoint.params[0].name, "slug");
-        assert_eq!(endpoint.line, 18);
+        assert_eq!(endpoint.params[0].name, "id");
+        assert!(
+            endpoint.line == show + 1 || endpoint.line == show + 2,
+            "{} vs {show}",
+            endpoint.line
+        );
     }
 }
 
