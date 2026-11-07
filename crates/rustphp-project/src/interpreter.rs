@@ -773,12 +773,11 @@ fn discover_candidates(
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
     /// A project whose `.venv/bin/python` (or `Scripts/python.exe`) is a marker file.
-    #[cfg(feature = "python")]
     fn fake_project(name: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("rustphp-interp-{name}-{}", std::process::id()));
@@ -803,7 +802,6 @@ mod tests {
         root
     }
 
-    #[cfg(feature = "python")]
     fn fake_python_ran(root: &Path) -> bool {
         let dir = root
             .join(".venv")
@@ -1525,7 +1523,6 @@ pub fn discovery_receiver(
 #[cfg(all(test, not(feature = "python")))]
 mod disabled_candidate_tests {
     use super::*;
-    #[cfg(feature = "python")]
     #[test]
     fn candidate_queries_do_not_consult_environment_or_filesystem_layouts() {
         let project = tempfile::tempdir().unwrap();
