@@ -620,7 +620,20 @@ pub(super) fn php_diagram(
             truncated = true;
             break;
         }
-        let Some(hit) = index.class(&fqn, filter) else {
+        // Prefer the real declaration over IDE-helper stubs
+        // (`_ide_helper_models.php` redeclares models as `extends \Eloquent`).
+        let hits = index.classes(&fqn, filter);
+        let helper = |hit: &rustphp_index::php::PhpHit<'_>| {
+            hit.file
+                .path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("_ide_helper"))
+        };
+        let Some(hit) = hits
+            .iter()
+            .find(|hit| !helper(hit))
+            .or_else(|| hits.first())
+        else {
             continue;
         };
         let symbol = hit.symbol;
@@ -637,9 +650,17 @@ pub(super) fn php_diagram(
             queue.push_back(parent.to_owned());
         }
         let (mut fields, mut methods) = (Vec::new(), Vec::new());
-        for member in index.members(&symbol.fqn, filter) {
-            let name = member.symbol.name.clone();
-            match member.symbol.kind {
+        let prefix = format!("{}::", symbol.fqn);
+        for member in hit.file.symbols.iter().filter(|member| {
+            member.kind.is_member()
+                && member.fqn.starts_with(&prefix)
+                && filter.admits(&rustphp_index::php::PhpHit {
+                    symbol: member,
+                    file: hit.file,
+                })
+        }) {
+            let name = member.name.clone();
+            match member.kind {
                 PhpSymbolKind::Method => methods.push(format!("{name}()")),
                 PhpSymbolKind::EnumCase => fields.push(format!("case {name}")),
                 PhpSymbolKind::ClassConstant => fields.push(format!("const {name}")),
@@ -924,5 +945,46 @@ mod tests {
                 "PHP sources changed; refresh the call hierarchy"
             ))
         );
+    }
+
+    #[test]
+    fn diagram_prefers_the_model_over_its_ide_helper_redeclaration() {
+        let mut index = rustphp_index::php::PhpIndex::default();
+        // The helper sorts first by path; the diagram must still draw the model.
+        index.insert(
+            "/p/_ide_helper_models.php".into(),
+            rustphp_index::php::PhpOrigin::Project,
+            rustphp_index::php::scan(
+                "<?php\nnamespace App\\Models{\n/** @property int $id */\nclass User extends \\Eloquent {}\n}\n",
+            ),
+        );
+        index.insert(
+            "/p/app/Models/User.php".into(),
+            rustphp_index::php::PhpOrigin::Project,
+            rustphp_index::php::scan(
+                "<?php\nnamespace App\\Models;\nuse Illuminate\\Foundation\\Auth\\User as Authenticatable;\nclass User extends Authenticatable\n{\n    protected $fillable = [];\n    public function posts() {}\n}\n",
+            ),
+        );
+        index.insert(
+            "/p/vendor/User.php".into(),
+            rustphp_index::php::PhpOrigin::Vendor("laravel/framework".into()),
+            rustphp_index::php::scan(
+                "<?php\nnamespace Illuminate\\Foundation\\Auth;\nclass User {}\n",
+            ),
+        );
+        let (classes, ..) = php_diagram(
+            &index,
+            &Default::default(),
+            &["App\\Models\\User".into()],
+            60,
+        );
+        assert_eq!(classes.len(), 2, "the model and its real parent");
+        assert_eq!(
+            classes[0].path,
+            std::path::PathBuf::from("/p/app/Models/User.php")
+        );
+        assert_eq!(classes[0].bases, ["illuminate\\foundation\\auth\\user"]);
+        assert_eq!(classes[0].fields, ["$fillable"]);
+        assert_eq!(classes[0].methods, ["posts()"]);
     }
 }
