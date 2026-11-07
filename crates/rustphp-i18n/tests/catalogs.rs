@@ -504,6 +504,17 @@ fn cjk_locales_are_not_left_in_english() {
     // Product names and conventions remain in Latin script; × is a language-neutral close symbol.
     const VERBATIM: &[&str] = &[
         // PHP product and tool names.
+        // Test, debug and console tools; PHP visibility keywords.
+        "Infection",
+        "Laravel Tinker",
+        "PHPSpec",
+        "Xdebug 2",
+        "Xdebug 3",
+        "Zend Debugger",
+        "npm",
+        "private",
+        "protected",
+        "public",
         "Composer",
         "PHP",
         "PHP/Blade",
