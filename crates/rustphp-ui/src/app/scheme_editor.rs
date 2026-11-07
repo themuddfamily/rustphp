@@ -11,7 +11,9 @@ pub(super) struct State {
     pub message: String,
 }
 
-pub(super) fn load(path: &Path) -> Result<ColorScheme, String> {
+/// The scheme document of an `.icls`, `.jar` or JSON file (bounded; the
+/// first `.icls` member of a JAR).
+fn read_source(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let maximum = if path
         .extension()
@@ -46,6 +48,11 @@ pub(super) fn load(path: &Path) -> Result<ColorScheme, String> {
             .ok_or("JAR contains no bounded .icls color scheme")?;
         bytes = archive.member(*index)?;
     }
+    Ok(bytes)
+}
+
+pub(super) fn load(path: &Path) -> Result<ColorScheme, String> {
+    let bytes = read_source(path)?;
     let scheme: ColorScheme = if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
         import_icls(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)?
     } else {
@@ -67,6 +74,78 @@ pub(super) fn load(path: &Path) -> Result<ColorScheme, String> {
     }
     Ok(scheme)
 }
+/// What importing an IntelliJ/rustphp `.icls` or `.jar` scheme applies:
+/// used by the Windows acceptance pack on schemes exported from rustphp.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SchemeImportReport {
+    pub name: String,
+    pub parent: String,
+    pub dark: bool,
+    /// `option` entries under `<attributes>`.
+    pub attribute_keys: usize,
+    /// Applied PHP, PHPDoc, Blade and Twig keys (`PHP_*`, `BLADE_*`, …).
+    pub php_keys: Vec<String>,
+    /// Applied general (`DEFAULT_*`, …) and Python keys.
+    pub general_keys: usize,
+    /// Keys RustPHP has no attribute for (other languages, plugins).
+    pub ignored_keys: Vec<String>,
+    /// PHP styles survive export to `.icls` and import again unchanged.
+    pub php_round_trip: bool,
+}
+
+/// Imports `path` like Settings › Color Scheme › Import scheme… and reports
+/// which attribute keys were applied. JSON schemes are refused: only
+/// IntelliJ formats carry external keys.
+pub fn import_report(path: &Path) -> Result<SchemeImportReport, String> {
+    let bytes = read_source(path)?;
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'<') {
+        return Err("Not an IntelliJ .icls color scheme".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let scheme = load(path)?;
+    let document = roxmltree::Document::parse_with_options(
+        source,
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 8192,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let root = document.root_element();
+    let keys: Vec<&str> = root
+        .children()
+        .filter(|node| node.has_tag_name("attributes"))
+        .flat_map(|attributes| attributes.children())
+        .filter(|node| node.has_tag_name("option"))
+        .filter_map(|option| option.attribute("name"))
+        .collect();
+    let mut report = SchemeImportReport {
+        name: scheme.name.clone(),
+        parent: root.attribute("parent_scheme").unwrap_or("Darcula").into(),
+        dark: scheme.dark,
+        attribute_keys: keys.len(),
+        php_keys: Vec::new(),
+        general_keys: 0,
+        ignored_keys: Vec::new(),
+        php_round_trip: true,
+    };
+    let reimported = import_icls(&export_icls(&scheme))?;
+    for key in keys {
+        if let Some(tag) = rustphp_highlight::php_attribute_tag(key) {
+            report.php_keys.push(key.into());
+            report.php_round_trip &= reimported.style(tag) == scheme.style(tag);
+        } else if external_key_tag(key).is_some()
+            || scheme.general_attribute_style(key).is_some()
+            || scheme.python_attribute_style(key).is_some()
+        {
+            report.general_keys += 1;
+        } else {
+            report.ignored_keys.push(key.into());
+        }
+    }
+    Ok(report)
+}
+
 pub(super) fn save(path: &Path, scheme: &ColorScheme) -> Result<(), String> {
     let bytes = if path
         .extension()
@@ -400,6 +479,27 @@ mod tests {
             .insert("console.stderr".into(), Rgb::hex(0x654321));
         save(&path, &scheme).unwrap();
         assert_eq!(load(&path).unwrap(), scheme);
+    }
+    #[test]
+    fn import_report_lists_applied_php_and_ignored_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Exported.icls");
+        std::fs::write(
+            &path,
+            r#"<scheme name="Exported" version="142" parent_scheme="Darcula"><attributes><option name="PHP_VAR"><value><option name="FOREGROUND" value="abcdef"/></value></option><option name="PHP_THIS_VAR" baseAttributes="PHP_KEYWORD"/><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="cc7832"/></value></option><option name="RUBY_SYMBOL"><value><option name="FOREGROUND" value="123456"/></value></option></attributes></scheme>"#,
+        )
+        .unwrap();
+        let report = import_report(&path).unwrap();
+        assert_eq!(report.name, "Exported");
+        assert!(report.dark);
+        assert_eq!(report.attribute_keys, 4);
+        assert_eq!(report.php_keys, ["PHP_VAR", "PHP_THIS_VAR"]);
+        assert_eq!(report.general_keys, 1);
+        assert_eq!(report.ignored_keys, ["RUBY_SYMBOL"]);
+        assert!(report.php_round_trip);
+        let json = directory.path().join("scheme.json");
+        save(&json, &ColorScheme::darcula()).unwrap();
+        assert!(import_report(&json).is_err());
     }
     #[test]
     fn php_keys_import_and_export_through_icls() {
