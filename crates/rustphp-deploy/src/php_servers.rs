@@ -70,7 +70,7 @@ pub fn php_server(server: &Server, project_root: &Path) -> Option<PhpServer> {
                     format!("{PROJECT_DIR_MACRO}/{relative}")
                 }
             };
-            (local, mapping_remote_root(server, mapping))
+            (local, server_path(server, mapping))
         })
         .filter(|(_, remote)| !remote.trim().is_empty())
         .collect::<Vec<_>>();
@@ -82,6 +82,24 @@ pub fn php_server(server: &Server, project_root: &Path) -> Option<PhpServer> {
         use_path_mappings: !mappings.is_empty(),
         mappings,
     })
+}
+
+/// The path the web server sees for a mapping: for a local or mounted
+/// folder that is the folder itself joined with the (folder-relative)
+/// deployment path, never the relative `.`; for remote servers the remote
+/// path as deployed.
+fn server_path(server: &Server, mapping: &crate::config::Mapping) -> String {
+    let remote = mapping_remote_root(server, mapping);
+    match &server.kind {
+        crate::config::ServerKind::Local { root } if !remote.starts_with('/') => {
+            let mut path = root.clone();
+            for segment in remote.split('/').filter(|s| !s.is_empty() && *s != ".") {
+                path.push(segment);
+            }
+            path.to_string_lossy().into_owned()
+        }
+        _ => remote,
+    }
 }
 
 /// All PHP servers the deployment configuration provides, in configuration order.
@@ -141,6 +159,31 @@ mod tests {
                 .with_web_url("http://localhost:8080"),
         );
         config
+    }
+
+    #[test]
+    fn local_folder_servers_map_to_the_folder_not_a_relative_dot() {
+        let mut config = DeploymentConfig::default();
+        config.upsert_server(
+            Server::local("folder", "/srv/app").with_web_url("http://localhost:8080"),
+        );
+        config.upsert_server(
+            Server::local("nested", "/srv/site")
+                .with_mapping("public", "web")
+                .with_web_url("http://localhost:8081"),
+        );
+        let servers = php_servers(&config, Path::new("/project"));
+        assert_eq!(
+            servers[0].mappings,
+            [(PROJECT_DIR_MACRO.to_string(), "/srv/app".to_string())]
+        );
+        assert_eq!(
+            servers[1].mappings,
+            [(
+                format!("{PROJECT_DIR_MACRO}/public"),
+                "/srv/site/web".to_string()
+            )]
+        );
     }
 
     #[test]
