@@ -42,6 +42,7 @@ impl Fixture {
             &methods.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             &ExtractTypeOptions {
                 use_interface_where_possible: generalize,
+                ..Default::default()
             },
         )
     }
@@ -290,6 +291,7 @@ fn default_wrapper_retains_concrete_consumers_and_other_extraction_modes() {
         &["name".into()],
         &ExtractTypeOptions {
             use_interface_where_possible: true,
+            ..Default::default()
         },
     )
     .unwrap();

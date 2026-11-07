@@ -128,6 +128,7 @@ pub fn move_class(
         Search {
             docs: true,
             strings: true,
+            text: false,
         },
     );
 

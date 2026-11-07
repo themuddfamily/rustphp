@@ -107,6 +107,7 @@ pub fn safe_delete(
         Search {
             docs: true,
             strings: true,
+            text: false,
         },
     );
     let usages: Vec<_> = found
@@ -914,6 +915,18 @@ pub fn extract_type_with_options(
     }
     let keyword = match what {
         ExtractKind::Interface => "interface",
+        ExtractKind::Superclass if options.concrete_superclass => {
+            if body.iter().any(|m| {
+                m.lines()
+                    .any(|l| l.trim_start().starts_with("abstract ") && l.contains("function"))
+            }) {
+                return Err(
+                    "A concrete superclass cannot receive abstract methods; extract an abstract class"
+                        .into(),
+                );
+            }
+            "class"
+        }
         ExtractKind::Superclass => "abstract class",
         ExtractKind::Trait => "trait",
     };

@@ -86,13 +86,19 @@ fn reference_arguments_and_reference_return_context_are_forwarded_as_real_refere
         "<?php function &pair(&$a, &$b) { return $a; } $x = 1; $y = 2; $alias =& pair($x, $y);";
     let (out, warnings) = plan(source, |params| params.swap(0, 1));
     assert!(warnings.is_empty(), "{warnings:?}");
+    // Plain variables stay real references without a staging callback.
+    assert!(out.contains("$alias =& pair($y, $x);"), "{out}");
+    let source =
+        "<?php function &pair(&$a, &$b) { return $a; } $r = [1, 2]; $alias =& pair($r[0], $r[1]);";
+    let (out, warnings) = plan(source, |params| params.swap(0, 1));
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert!(
         out.contains("$alias =& pair(...\\call_user_func_array"),
         "{out}"
     );
     assert!(out.contains("function(&$__rustphp_signature_arg0, &$__rustphp_signature_arg1)"));
     assert!(out.contains("return [&$__rustphp_signature_arg1, &$__rustphp_signature_arg0];"));
-    assert!(out.contains("[&$x, &$y]"));
+    assert!(out.contains("[&$r[0], &$r[1]]"));
     let source = "<?php function pair($a, $b) {} pair(1, 2);";
     let (out, warnings) = plan(source, |params| {
         params[0].by_ref = true;

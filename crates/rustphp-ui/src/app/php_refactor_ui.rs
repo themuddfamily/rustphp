@@ -347,6 +347,21 @@ impl IdeApp {
                     self.set_status("Select the statements or the expression to extract");
                     return true;
                 }
+                // Extract Variable happens in place: the expression is replaced
+                // right away and the new name is edited inline (Enter finishes).
+                if action == Action::ExtractVariable
+                    && self.settings.refactoring.rename_in_place
+                    && !selection.is_empty()
+                    && self.php_extract_variable_in_place(
+                        index,
+                        &path,
+                        &text,
+                        selection,
+                        &suggestion,
+                    )
+                {
+                    return true;
+                }
                 PhpRefactorState {
                     kind,
                     name: suggestion,
@@ -491,6 +506,48 @@ impl IdeApp {
             _ => return false,
         };
         self.dialog = Dialog::PhpRefactor(Box::new(state));
+        true
+    }
+
+    /// Applies Extract Variable with `name` and starts an in-place session on
+    /// the introduced name. `false` when the plan fails or touches other files.
+    fn php_extract_variable_in_place(
+        &mut self,
+        index: usize,
+        path: &Path,
+        text: &str,
+        selection: TextRange,
+        name: &str,
+    ) -> bool {
+        let Ok(plan) = php_refactor::extract::extract_variable(path, text, selection, name, true)
+        else {
+            return false;
+        };
+        let name = name.trim_start_matches('$');
+        let mut edits = match plan.ops.as_slice() {
+            [php_refactor::FileOp::Edit(p, edits)] if p == path => edits.clone(),
+            _ => return false,
+        };
+        edits.sort_by_key(|(r, _)| r.start());
+        let ranges = introduced_name_ranges(&edits, name);
+        if ranges.is_empty() {
+            return false;
+        }
+        let title = plan.title.clone();
+        self.snapshot(index, &format!("Before {title}"));
+        self.finish_inplace_rename();
+        let transaction = self.tabs[index].state.begin_transaction(&title).ok();
+        self.tabs[index].state.apply_text_edits(edits, &title);
+        let at = ranges[0].start();
+        self.start_inplace_rename_transaction(
+            index,
+            ranges,
+            at,
+            inplace_rename::InplaceKind::Introduced(title),
+            inplace_rename::RenameCheck::identifier_only(name),
+            transaction,
+        );
+        self.focus_editor = true;
         true
     }
 
@@ -780,6 +837,8 @@ impl IdeApp {
                     &php_refactor::other::ExtractTypeOptions {
                         use_interface_where_possible: st.flag
                             && *what == php_refactor::other::ExtractKind::Interface,
+                        concrete_superclass: !st.replace_all
+                            && *what == php_refactor::other::ExtractKind::Superclass,
                     },
                 )
             }
@@ -888,6 +947,9 @@ impl IdeApp {
                             }
                             _ => {}
                         }
+                        if !matches!(&target.symbol, Symbol::Namespace { .. }) {
+                            ui.checkbox(&mut st.options.in_text, crate::i18n::tr_static("Search for text occurrences (comments)"));
+                        }
                     }
                     PhpRefactorKind::Move(kind) => move_ui::controls(ui, *kind, &mut st.params, &mut st.flag),
                     PhpRefactorKind::ExtractVariable | PhpRefactorKind::ExtractConstant => {
@@ -925,6 +987,8 @@ impl IdeApp {
                         });
                     }
                     PhpRefactorKind::PullUp => {
+                        ui.label(crate::i18n::tr_static("Members to pull up (comma separated):"));
+                        ui.text_edit_singleline(&mut st.params);
                         ui.checkbox(&mut st.flag, crate::i18n::tr_static("Make abstract (keep the implementation here)"));
                     }
                     PhpRefactorKind::PushDown => {
@@ -964,6 +1028,9 @@ impl IdeApp {
                         ui.text_edit_singleline(&mut st.params);
                         if *what == ExtractKind::Interface {
                             ui.checkbox(&mut st.flag, crate::i18n::tr_static("Use interface where possible"));
+                        }
+                        if *what == ExtractKind::Superclass {
+                            ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Abstract class"));
                         }
                     }
                     PhpRefactorKind::Chooser => {
@@ -1135,9 +1202,45 @@ impl IdeApp {
     }
 }
 
+/// Where `$name` reads after sorted `edits` are applied (the name without `$`).
+pub(super) fn introduced_name_ranges(edits: &[(TextRange, String)], name: &str) -> Vec<TextRange> {
+    let mut ranges = Vec::new();
+    let mut delta: i64 = 0;
+    let dollar = format!("${name}");
+    for (range, text) in edits {
+        let start = i64::from(u32::from(range.start())) + delta;
+        for (idx, _) in text.match_indices(&dollar) {
+            let after = text[idx + dollar.len()..].chars().next();
+            if after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let s = (start + idx as i64 + 1) as u32;
+            ranges.push(TextRange::new(s.into(), (s + name.len() as u32).into()));
+        }
+        delta += text.len() as i64 - i64::from(u32::from(range.len()));
+    }
+    ranges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn introduced_name_ranges_follow_applied_edits() {
+        let edits = vec![
+            (
+                TextRange::new(10.into(), 10.into()),
+                "$label = 'x' . $labels;\n        ".into(),
+            ),
+            (TextRange::new(30.into(), 40.into()), "$label".into()),
+        ];
+        let ranges = introduced_name_ranges(&edits, "label");
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0], TextRange::new(11.into(), 16.into()));
+        // 32 bytes were inserted before the second edit; its `$` is at 62.
+        assert_eq!(ranges[1], TextRange::new(63.into(), 68.into()));
+    }
 
     #[test]
     fn configured_source_and_test_prefixes_override_composer_for_move_paths() {

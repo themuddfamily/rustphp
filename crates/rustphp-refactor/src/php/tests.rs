@@ -148,6 +148,94 @@ fn rename_class_updates_imports_references_docs_and_file() {
 }
 
 #[test]
+fn rename_text_occurrences_in_plain_comments_is_an_option() {
+    let f = Fixture::new(&[
+        ("/p/src/Cart.php", "<?php\nnamespace App;\n\n// Cart holds items; see Cart::total() and $total.\n/** Cart docs. */\nclass Cart\n{\n    # a cart line: not the class name\n    public function total(int $total): int\n    {\n        /* $total is summed by total() */\n        return $total; // not $totals\n    }\n}\n"),
+        ("/p/src/Shop.php", "<?php\nnamespace App;\n\n// Uses App\\Cart and the Cart::class string: 'App\\Cart'.\nfunction shop(Cart $c) { return $c->total(1); } // $c->total()\n"),
+    ]);
+    let at = f.at("/p/src/Cart.php", "class Cart", 0) + TextSize::from(6);
+    let plain = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "Basket",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    let out = f.apply(&plain);
+    let cart = &out[Path::new("/p/src/Basket.php")];
+    assert!(
+        cart.contains("// Cart holds items; see Cart::total()"),
+        "{cart}"
+    );
+    assert!(cart.contains("/** Basket docs. */"), "{cart}");
+    let text = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "Basket",
+        RenameOptions {
+            in_text: true,
+            ..RenameOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(text.usages() > plain.usages());
+    let out = f.apply(&text);
+    let cart = &out[Path::new("/p/src/Basket.php")];
+    assert!(
+        cart.contains("// Basket holds items; see Basket::total() and $total."),
+        "{cart}"
+    );
+    assert!(cart.contains("# a cart line"), "{cart}");
+    let shop = &out[Path::new("/p/src/Shop.php")];
+    assert!(
+        shop.contains("// Uses App\\Basket and the Basket::class string: 'App\\Basket'."),
+        "{shop}"
+    );
+    assert!(shop.contains("function shop(Basket $c)"), "{shop}");
+
+    // Methods: `->name`, `::name` and `name(` in comments; parameters: `$name`.
+    let at = f.at("/p/src/Cart.php", "function total", 0) + TextSize::from(9);
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "sum",
+        RenameOptions {
+            in_text: true,
+            ..RenameOptions::default()
+        },
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let cart = &out[Path::new("/p/src/Cart.php")];
+    assert!(cart.contains("see Cart::sum() and $total."), "{cart}");
+    assert!(cart.contains("/* $total is summed by sum() */"), "{cart}");
+    assert!(out[Path::new("/p/src/Shop.php")].contains("// $c->sum()"));
+    let at = f.at("/p/src/Cart.php", "$total): int", 0);
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "amount",
+        RenameOptions {
+            in_text: true,
+            ..RenameOptions::default()
+        },
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let cart = &out[Path::new("/p/src/Cart.php")];
+    assert!(
+        cart.contains("/* $amount is summed by total() */"),
+        "{cart}"
+    );
+    assert!(cart.contains("return $amount; // not $totals"), "{cart}");
+    assert!(cart.contains("Cart::total() and $total."), "{cart}");
+}
+
+#[test]
 fn rename_method_through_the_hierarchy() {
     let f = project();
     let at = f.at("/p/src/Models/Model.php", "save", 0);
@@ -879,6 +967,113 @@ fn change_signature_updates_phpdoc() {
 }
 
 #[test]
+fn change_signature_propagates_to_overrides_with_types_defaults_and_rename() {
+    let f = Fixture::new(&[
+        ("/p/src/Base.php", "<?php\nnamespace App;\n\nclass Base\n{\n    /**\n     * @param int $n the count\n     * @param string $tag\n     */\n    public function run(int $n, string $tag = 'x'): void\n    {\n    }\n}\n"),
+        ("/p/src/Child.php", "<?php\nnamespace App;\n\nclass Child extends Base\n{\n    public function run(int $n, string $tag = 'y'): void\n    {\n        parent::run($n, $tag);\n    }\n}\n"),
+        ("/p/src/use.php", "<?php\nnamespace App;\n\n$c = new Child();\n$c->run(1);\n$c->run(tag: 'z', n: 2);\n(new Base())->run(3, 'w');\n"),
+    ]);
+    let at = f.at("/p/src/Base.php", "function run", 0) + TextSize::from(9);
+    let params = vec![
+        ParamSpec {
+            old_index: Some(0),
+            name: "count".into(),
+            ty: "?int".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: None,
+            name: "options".into(),
+            ty: "array".into(),
+            default: "[]".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: Some(1),
+            name: "tag".into(),
+            ty: "string".into(),
+            default: "'x'".into(),
+            ..Default::default()
+        },
+    ];
+    let r = change_signature(
+        &f.ws(),
+        Path::new("/p/src/Base.php"),
+        at,
+        "execute",
+        &params,
+        "static",
+    )
+    .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let out = f.apply(&r);
+    let base = &out[Path::new("/p/src/Base.php")];
+    assert!(
+        base.contains(
+            "public function execute(?int $count, array $options = [], string $tag = 'x'): static"
+        ),
+        "{base}"
+    );
+    assert!(base.contains("@param int $count the count"), "{base}");
+    assert!(base.contains("@param array $options"), "{base}");
+    let child = &out[Path::new("/p/src/Child.php")];
+    assert!(
+        child.contains("public function execute(?int $count, array $options = [], string $tag"),
+        "{child}"
+    );
+    assert!(
+        child.contains("parent::execute($count, [], $tag);"),
+        "{child}"
+    );
+    let uses = &out[Path::new("/p/src/use.php")];
+    assert!(uses.contains("$c->execute(1);"), "{uses}");
+    assert!(uses.contains("execute(3, [], 'w');"), "{uses}");
+    assert!(
+        uses.contains("count: 2") && uses.contains("tag: 'z'"),
+        "{uses}"
+    );
+    assert!(!uses.contains("->run("), "{uses}");
+}
+
+#[test]
+fn change_signature_leaves_other_methods_of_the_receiver_alone() {
+    let f = Fixture::new(&[
+        ("/p/src/Order.php", "<?php\nnamespace App;\n\nclass Order\n{\n    public function total(int $factor): int\n    {\n        return $factor;\n    }\n\n    public function legacy(): string\n    {\n        return 'legacy';\n    }\n}\n"),
+        ("/p/src/Report.php", "<?php\nnamespace App;\n\nclass Report\n{\n    public function render(Order $order): string\n    {\n        $total = $order->total(2);\n        return ': ' . $total . ' ' . $order->legacy();\n    }\n}\n"),
+    ]);
+    let at = f.at("/p/src/Order.php", "function total", 0) + TextSize::from(9);
+    let params = vec![
+        ParamSpec {
+            old_index: Some(0),
+            name: "factor".into(),
+            ty: "int".into(),
+            ..Default::default()
+        },
+        ParamSpec {
+            old_index: None,
+            name: "discount".into(),
+            ty: "int".into(),
+            default: "0".into(),
+            call_value: "0".into(),
+            ..Default::default()
+        },
+    ];
+    let r = change_signature(
+        &f.ws(),
+        Path::new("/p/src/Order.php"),
+        at,
+        "",
+        &params,
+        "int",
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let report = &out[Path::new("/p/src/Report.php")];
+    assert!(report.contains("$order->total(2, 0);"), "{report}");
+    assert!(report.contains("$order->legacy();"), "{report}");
+}
+
+#[test]
 fn safe_delete_unused_and_used_symbols() {
     use super::other::safe_delete;
     let f = Fixture::new(&[
@@ -1059,6 +1254,24 @@ fn introduce_parameter_and_extract_types() {
     let out = f.apply(&r);
     assert!(out[Path::new("/p/src/S.php")].contains("class S extends Base"));
     assert!(out[Path::new("/p/src/Base.php")].contains("abstract class Base"));
+    // A concrete (non-abstract) superclass is an option.
+    let r = super::other::extract_type_with_options(
+        &f.ws(),
+        Path::new("/p/src/S.php"),
+        f.at("/p/src/S.php", "class S", 0),
+        "Base",
+        ExtractKind::Superclass,
+        &["rate".into()],
+        &super::other::ExtractTypeOptions {
+            concrete_superclass: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let base = &out[Path::new("/p/src/Base.php")];
+    assert!(base.contains("\nclass Base\n"), "{base}");
+    assert!(!base.contains("abstract"), "{base}");
 }
 
 #[test]

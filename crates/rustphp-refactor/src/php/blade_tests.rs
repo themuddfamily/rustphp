@@ -61,6 +61,7 @@ fn php_origin_member_rename_and_usages_include_real_blade_references_only() {
             Search {
                 docs: true,
                 strings: true,
+                text: false,
             },
         )
         .unwrap();
@@ -162,6 +163,7 @@ fn import_and_service_class_words_map_without_wrapper_or_duplicate_edits() {
             Search {
                 docs: true,
                 strings: true,
+                text: false,
             },
         )
         .unwrap();

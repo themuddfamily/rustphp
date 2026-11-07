@@ -732,6 +732,7 @@ fn usage_group(
         O::Declaration => return (Kind::Definition, "Declaration", false),
         O::Import => return (Kind::Read, "Import", false),
         O::Doc => return (Kind::Comment, "PHPDoc", false),
+        O::Text => return (Kind::Comment, "Comment", false),
         O::String => return (Kind::String, "String literal", false),
         O::NamedArgument => return (Kind::Read, "Named argument", false),
         O::Reference => {}
@@ -1059,6 +1060,7 @@ impl IdeApp {
             rustphp_refactor::php::occurrences::Search {
                 docs: options.docs,
                 strings: options.strings,
+                text: false,
             },
         );
         occurrences.extend(view.alias_occurrences(&symbol));

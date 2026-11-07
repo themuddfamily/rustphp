@@ -44,7 +44,6 @@ pub(super) enum InplaceKind {
     /// Rename (Shift+F6) of an existing symbol.
     Rename,
     /// The name a Python refactoring introduced, with its title.
-    #[cfg(feature = "python")]
     Introduced(String),
 }
 
@@ -294,13 +293,10 @@ pub(super) fn finish_message(
         (InplaceKind::Rename, Finish::Refused { typed, reason }) => {
             format!("Cannot rename '{old}' to '{typed}': {reason}")
         }
-        #[cfg(feature = "python")]
         (InplaceKind::Introduced(title), Finish::Renamed(new)) => {
             format!("{title}: renamed to '{new}'")
         }
-        #[cfg(feature = "python")]
         (InplaceKind::Introduced(title), Finish::Unchanged) => title.clone(),
-        #[cfg(feature = "python")]
         (InplaceKind::Introduced(title), Finish::Refused { reason, .. }) => {
             format!("{title}: {reason}, so the name stays '{old}'")
         }
@@ -370,7 +366,6 @@ impl IdeApp {
                 let _ = tab.state.commit_transaction(token);
                 tab.state.doc.mark_refactoring();
             }
-            #[cfg(feature = "python")]
             if let InplaceKind::Introduced(title) = sess.kind {
                 self.set_status(title);
             }
@@ -384,7 +379,6 @@ impl IdeApp {
         tab.state.last_op = LastOp::Other;
         let msg = match &sess.kind {
             InplaceKind::Rename => format!("Rename '{}' in place ({} occurrence(s)): type the new name, Enter to finish, Shift+F6 for the dialog", sess.old_name(), sess.occurrences()),
-            #[cfg(feature = "python")]
             InplaceKind::Introduced(title) => format!("{title}: type the name, Enter to finish"),
         };
         self.inplace_rename = Some(sess);
@@ -411,7 +405,6 @@ impl IdeApp {
         if matches!(finish, Finish::Renamed(_)) {
             tab.state.doc.mark_refactoring();
         }
-        #[cfg(feature = "python")]
         if matches!(sess.kind, InplaceKind::Introduced(_)) {
             tab.state.doc.mark_refactoring();
         }

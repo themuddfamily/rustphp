@@ -32,6 +32,9 @@ pub struct RenameOptions {
     /// Classes / functions: string literals holding the FQN. Also includes
     /// semantically confirmed callable strings/arrays for methods.
     pub in_strings: bool,
+    /// Whole-word occurrences in plain comments (`//`, `#`, `/* */`): the
+    /// "Search for text occurrences" option.
+    pub in_text: bool,
     /// Classes: rename the file when it is named after the class.
     pub rename_file: bool,
     /// Namespaces: move the PSR-4 directory.
@@ -46,6 +49,7 @@ impl Default for RenameOptions {
             hierarchy: true,
             in_comments: true,
             in_strings: false,
+            in_text: false,
             rename_file: true,
             move_directory: true,
             accessors: true,
@@ -186,6 +190,7 @@ pub fn rename_symbol(
     let search = Search {
         docs: options.in_comments,
         strings: options.in_strings,
+        text: options.in_text,
     };
     let mut found = occurrences(ws, symbol, search);
     if options.in_strings {
