@@ -979,4 +979,127 @@ mod tests {
         };
         assert_eq!(visible(&shared), visible(&cold));
     }
+
+    /// Library and runtime bundle acceptance on a real Composer project: the
+    /// `laravel/framework` bundle and the rustphp-stubs bundle for the
+    /// project's PHP version are each generated, loaded on their own and
+    /// consumed by a cold build, which then reports the same declarations as
+    /// a scan for the files they cover.
+    /// `RUSTPHP_PHP_INDEX_PROJECT=<laravel app> cargo test -p rustphp-ui real_shared_library_and_runtime -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real Composer project (RUSTPHP_PHP_INDEX_PROJECT)"]
+    fn real_shared_library_and_runtime_stub_bundles() {
+        let root = PathBuf::from(std::env::var_os("RUSTPHP_PHP_INDEX_PROJECT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let cold = build(&root, &[], cache.path(), None);
+        let (index, filter) = (&cold.index, &cold.plan.filter);
+        let level = filter
+            .language_level
+            .map(|(a, b)| format!("{a}.{b}"))
+            .unwrap();
+        let written =
+            export_shared(&root, cache.path(), std::slice::from_ref(&level), false).unwrap();
+        let bundle_named = |prefix: &str| {
+            written
+                .iter()
+                .map(|(path, _)| path)
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(prefix)
+                })
+                .unwrap_or_else(|| panic!("no {prefix} bundle in {written:?}"))
+                .clone()
+        };
+        let library = bundle_named("laravel+framework@");
+        let runtime = bundle_named("rustphp-stubs@");
+        assert!(runtime
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains(&format!("-php{level}.")));
+        let symbols_of = |path: &Path| {
+            let file = index
+                .files()
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap_or_else(|| panic!("{} not indexed", path.display()));
+            let mut names: Vec<String> = file
+                .symbols
+                .iter()
+                .filter(|symbol| filter.admits(&rustphp_index::php::PhpHit { symbol, file }))
+                .map(|symbol| symbol.fqn.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        let collection = index
+            .class("Illuminate\\Support\\Collection", filter)
+            .unwrap()
+            .file
+            .path
+            .clone();
+        let str_contains = index.functions("str_contains", filter)[0].file.path.clone();
+        for (bundle, sample, fqn) in [
+            (&library, &collection, "Illuminate\\Support\\Collection"),
+            (&runtime, &str_contains, "str_contains"),
+        ] {
+            let loaded = rustphp_index::php::PhpSharedIndex::load(bundle).unwrap();
+            let entries = loaded.entries.len();
+            let set = rustphp_index::php::PhpSharedSet::new(vec![loaded], Some(&level));
+            assert!(
+                set.declarations(&std::fs::read(sample).unwrap()).is_some(),
+                "{} covers {}",
+                bundle.display(),
+                sample.display()
+            );
+            // A fresh cache holding only this bundle.
+            let fresh = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(fresh.path().join(SHARED_DIR)).unwrap();
+            std::fs::copy(
+                bundle,
+                fresh
+                    .path()
+                    .join(SHARED_DIR)
+                    .join(bundle.file_name().unwrap()),
+            )
+            .unwrap();
+            let shared = build(&root, &[], fresh.path(), None);
+            eprintln!(
+                "{}: {entries} entries; cold build took {} files from it, scanned {}",
+                bundle.file_name().unwrap().to_string_lossy(),
+                shared.stats.from_shared,
+                shared.stats.scanned
+            );
+            assert!(
+                shared.stats.from_shared * 10 >= entries * 9,
+                "most bundle files are used"
+            );
+            assert!(
+                shared.index.class(fqn, &shared.plan.filter).is_some()
+                    || !shared.index.functions(fqn, &shared.plan.filter).is_empty(),
+                "{fqn}"
+            );
+            let file = shared
+                .index
+                .files()
+                .iter()
+                .find(|file| file.path == *sample)
+                .unwrap();
+            let mut names: Vec<String> = file
+                .symbols
+                .iter()
+                .filter(|symbol| {
+                    shared
+                        .plan
+                        .filter
+                        .admits(&rustphp_index::php::PhpHit { symbol, file })
+                })
+                .map(|symbol| symbol.fqn.clone())
+                .collect();
+            names.sort();
+            assert_eq!(names, symbols_of(sample), "{}", sample.display());
+        }
+    }
 }
