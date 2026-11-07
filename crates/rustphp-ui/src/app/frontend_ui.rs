@@ -1783,6 +1783,191 @@ mod tests {
             .is_some_and(|(message, _)| message.contains("Safe mode")));
     }
 
+    /// Disposable Docker Compose project for the remote Node acceptance:
+    /// removed (containers, volumes, built image) when dropped.
+    struct ComposeProject {
+        dir: tempfile::TempDir,
+    }
+
+    impl Drop for ComposeProject {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("docker")
+                .args(["compose", "down", "-v", "--rmi", "local", "-t", "1"])
+                .current_dir(self.dir.path())
+                .output();
+        }
+    }
+
+    fn run_bound(config: RunConfig) -> String {
+        let RunConfigKind::Program { program, args } = config.kind else {
+            panic!("bound package manager must be a program");
+        };
+        let mut command = std::process::Command::new(&program);
+        command.args(&args).stdin(std::process::Stdio::null());
+        if let Some(cwd) = &config.working_dir {
+            command.current_dir(cwd);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "{} {args:?}\n{stdout}\n{}",
+            program.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        stdout
+    }
+
+    fn npm_script(target: &NodeTarget, root: &Path, cwd: &Path, manager: &str) -> RunConfig {
+        use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
+        let mut spec = ConfigurationSpec::new(ConfigurationType::Npm);
+        spec.target = "hello".into();
+        spec.executable = manager.into();
+        let config = RunConfig {
+            type_options: Some(spec.clone()),
+            working_dir: Some(cwd.to_path_buf()),
+            parameters: "-- 'two words' --flag".into(),
+            ..Default::default()
+        };
+        bind_node_package_launch(spec.materialize(&config).unwrap(), target, root).unwrap()
+    }
+
+    /// Real Docker Compose (exec and run) and SSH Node targets run a
+    /// `package.json` script with mapped working directory and arguments.
+    /// Containers live under `RUSTPHP_TOOLS_DIR` (default
+    /// ~/.local/share/rustphp-tools) and are removed afterwards.
+    #[test]
+    #[ignore = "requires RUSTPHP_NODE_REMOTE_ACCEPTANCE=1, Docker with Compose v2, node:22-alpine, network for apk, ssh/ssh-keygen/ssh-keyscan"]
+    fn real_compose_and_ssh_node_targets_run_package_json_scripts() {
+        use std::process::Command;
+        assert_eq!(
+            std::env::var("RUSTPHP_NODE_REMOTE_ACCEPTANCE").as_deref(),
+            Ok("1")
+        );
+        let tools = std::env::var_os("RUSTPHP_TOOLS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/share/rustphp-tools")
+            })
+            .join("node-remote-acceptance");
+        std::fs::create_dir_all(&tools).unwrap();
+        let compose = ComposeProject {
+            dir: tempfile::Builder::new()
+                .prefix("rustphp-node-")
+                .tempdir_in(&tools)
+                .unwrap(),
+        };
+        let work = compose.dir.path();
+        let root = work.join("app");
+        let package = root.join("packages/site");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"site","private":true,"scripts":{"hello":"node -e \"console.log('RUSTPHP_NODE_REMOTE_OK', process.cwd(), JSON.stringify(process.argv.slice(1)))\""}}"#,
+        )
+        .unwrap();
+        let keys = work.join("keys");
+        std::fs::create_dir_all(keys.join("authorized")).unwrap();
+        let key = keys.join("id_ed25519");
+        assert!(Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::copy(key.with_extension("pub"), keys.join("authorized/node")).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(
+            work.join("Dockerfile"),
+            "FROM node:22-alpine\nRUN apk add --no-cache openssh-server && ssh-keygen -A && echo 'node:*' | chpasswd -e && ln -sf /usr/local/bin/node /usr/bin/node && ln -sf /usr/local/bin/npm /usr/bin/npm && printf 'PasswordAuthentication no\\nAuthorizedKeysFile /etc/ssh/authorized/%%u\\n' >> /etc/ssh/sshd_config\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-e\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            work.join("compose.yml"),
+            format!(
+                "services:\n  node:\n    image: node:22-alpine\n    command: [\"sleep\", \"600\"]\n    init: true\n    volumes: [\"./app:/srv/app\"]\n  sshd:\n    build: .\n    ports: [\"127.0.0.1:{port}:22\"]\n    volumes: [\"./app:/srv/app\", \"./keys/authorized:/etc/ssh/authorized:ro\"]\n"
+            ),
+        )
+        .unwrap();
+        let up = Command::new("docker")
+            .args(["compose", "up", "-d", "--build"])
+            .current_dir(work)
+            .output()
+            .unwrap();
+        assert!(
+            up.status.success(),
+            "{}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+        let expected_args = r#"["two words","--flag"]"#;
+
+        // Docker Compose: exec in the running service, then a new container.
+        for mode in [ComposeMode::Exec, ComposeMode::Run] {
+            let target = NodeTarget::Compose {
+                service: "node".into(),
+                compose_files: vec![PathBuf::from("../compose.yml")],
+                project_path: "/srv/app".into(),
+                mode,
+            };
+            let stdout = run_bound(npm_script(&target, &root, &package, "npm"));
+            let line = stdout
+                .lines()
+                .find(|line| line.starts_with("RUSTPHP_NODE_REMOTE_OK"))
+                .unwrap_or_else(|| panic!("{mode:?}: {stdout}"));
+            assert_eq!(
+                line,
+                format!("RUSTPHP_NODE_REMOTE_OK /srv/app/packages/site {expected_args}"),
+                "{mode:?}"
+            );
+        }
+
+        // SSH: key file, pinned host key (config file), mapped project path.
+        let known_hosts = keys.join("known_hosts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let scan = Command::new("ssh-keyscan")
+                .args(["-p", &port.to_string(), "-t", "ed25519", "127.0.0.1"])
+                .output()
+                .unwrap();
+            if !scan.stdout.is_empty() {
+                std::fs::write(&known_hosts, &scan.stdout).unwrap();
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "sshd did not start");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let config = keys.join("ssh_config");
+        std::fs::write(
+            &config,
+            format!(
+                "Host *\n  UserKnownHostsFile {}\n  IdentitiesOnly yes\n",
+                known_hosts.display()
+            ),
+        )
+        .unwrap();
+        let target = NodeTarget::Ssh {
+            target: SshTarget {
+                host: "127.0.0.1".into(),
+                port,
+                user: "node".into(),
+                auth: SshAuth::KeyPair { key_file: key },
+                ssh_config_file: Some(config),
+                ..Default::default()
+            },
+            project_path: "/srv/app".into(),
+        };
+        let stdout = run_bound(npm_script(&target, &root, &package, "npm"));
+        assert!(
+            stdout.lines().any(|line| line
+                == format!("RUSTPHP_NODE_REMOTE_OK /srv/app/packages/site {expected_args}")),
+            "{stdout}"
+        );
+    }
+
     #[test]
     fn safe_mode_refuses_docker_package_manager_launches() {
         let dir = tempfile::tempdir().unwrap();
