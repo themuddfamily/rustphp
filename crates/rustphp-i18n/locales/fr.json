@@ -3334,5 +3334,15 @@
   "Add leading '\\' to imported names (overrides removal)": "Ajouter un '\\' initial aux noms importés (prioritaire sur la suppression)",
   "Between 'use' groups (classes, functions, constants)": "Entre les groupes 'use' (classes, fonctions, constantes)",
   "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "Lignes vides entre les groupes d'imports (nombre : Lignes vides › Entre les groupes 'use')",
-  "Remove unused 'use' statements": "Supprimer les instructions 'use' inutilisées"
+  "Remove unused 'use' statements": "Supprimer les instructions 'use' inutilisées",
+  "In anonymous class": "Dans une classe anonyme",
+  "Anonymous class constructor arguments": "Arguments du constructeur d'une classe anonyme",
+  "Multiline 'match' arms": "Branches 'match' multilignes",
+  "Add 'public' to class constants without visibility": "Ajouter 'public' aux constantes de classe sans visibilité",
+  "One 'use' statement per trait": "Une instruction 'use' par trait",
+  "Add '()' to 'new' without arguments": "Ajouter '()' à 'new' sans arguments",
+  "Indent body and closing marker (PHP 7.3+)": "Indenter le corps et le marqueur de fin (PHP 7.3+)",
+  "Instantiation": "Instanciation",
+  "Traits": "Traits",
+  "Heredoc / nowdoc": "Heredoc / nowdoc"
 }

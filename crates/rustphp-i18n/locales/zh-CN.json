@@ -3306,5 +3306,15 @@
   "Add leading '\\' to imported names (overrides removal)": "为导入的名称添加前导 '\\'（覆盖移除设置）",
   "Between 'use' groups (classes, functions, constants)": "'use' 组之间（类、函数、常量）",
   "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "导入组之间的空行（数量：空行 › 'use' 组之间）",
-  "Remove unused 'use' statements": "移除未使用的 'use' 语句"
+  "Remove unused 'use' statements": "移除未使用的 'use' 语句",
+  "In anonymous class": "在匿名类中",
+  "Anonymous class constructor arguments": "匿名类构造函数参数",
+  "Multiline 'match' arms": "多行 'match' 分支",
+  "Add 'public' to class constants without visibility": "为无可见性的类常量添加 'public'",
+  "One 'use' statement per trait": "每个 trait 一条 'use' 语句",
+  "Add '()' to 'new' without arguments": "为无参数的 'new' 添加 '()'",
+  "Indent body and closing marker (PHP 7.3+)": "缩进正文和结束标记 (PHP 7.3+)",
+  "Instantiation": "实例化",
+  "Traits": "Trait",
+  "Heredoc / nowdoc": "Heredoc / nowdoc"
 }

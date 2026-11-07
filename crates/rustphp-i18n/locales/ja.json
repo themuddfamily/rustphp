@@ -3306,5 +3306,15 @@
   "Add leading '\\' to imported names (overrides removal)": "インポートした名前に先頭の '\\' を付ける（削除設定より優先）",
   "Between 'use' groups (classes, functions, constants)": "'use' グループ間（クラス、関数、定数）",
   "Blank lines between import groups (count: Blank Lines › Between 'use' groups)": "インポートグループ間の空行（数: 空行 › 'use' グループ間）",
-  "Remove unused 'use' statements": "未使用の 'use' 文を削除"
+  "Remove unused 'use' statements": "未使用の 'use' 文を削除",
+  "In anonymous class": "匿名クラス内",
+  "Anonymous class constructor arguments": "匿名クラスのコンストラクター引数",
+  "Multiline 'match' arms": "複数行の 'match' アーム",
+  "Add 'public' to class constants without visibility": "可視性のないクラス定数に 'public' を追加",
+  "One 'use' statement per trait": "トレイトごとに 1 つの 'use' 文",
+  "Add '()' to 'new' without arguments": "引数のない 'new' に '()' を追加",
+  "Indent body and closing marker (PHP 7.3+)": "本体と終了マーカーをインデント (PHP 7.3+)",
+  "Instantiation": "インスタンス化",
+  "Traits": "トレイト",
+  "Heredoc / nowdoc": "Heredoc / nowdoc"
 }
