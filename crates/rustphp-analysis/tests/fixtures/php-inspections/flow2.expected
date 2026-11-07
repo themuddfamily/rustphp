@@ -1,0 +1,12 @@
+12:14 PhpForeachNonIterableInspection: foreach expects an array or object; this expression is int
+16:9 PhpLoopVariableOverwriteInspection: Loop value $row is overwritten before its value is read
+16:9 PhpUnusedLocalVariableInspection: Local variable '$row' is assigned but never read
+24:9 PhpSwitchFallthroughInspection: Nonempty switch case can fall through to the next case; add a terminator or an intentional fall-through comment
+53:10 PhpTernaryCoalescePrecedenceInspection: Mixed ternary and null-coalescing operators need explicit parentheses
+54:10 PhpTernaryCoalescePrecedenceInspection: Mixed ternary and null-coalescing operators need explicit parentheses
+61:9 PhpIncompatibleComparisonInspection: Values of types int and 'one' cannot be equal with '==='
+64:9 PhpIncompatibleComparisonInspection: Values of types string and int cannot be equal with '==='
+71:5 PhpUnusedMatchResultInspection: The value selected by this match expression is discarded
+75:16 PhpPregPatternInspection: Invalid PCRE pattern at decoded byte 9: missing closing parenthesis
+83:5 PhpUnreachableStatementInspection: Unreachable statement
+85:10 PhpUndefinedGotoLabelInspection: Undefined goto label 'missing'

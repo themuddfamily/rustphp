@@ -1,0 +1,9 @@
+22:15 PhpPossiblyUndefinedArrayOffsetInspection: Array offset ''name'' may not be defined
+23:15 PhpUndefinedArrayOffsetInspection: Array offset ''missing'' is not defined
+24:16 PhpIllegalStringOffsetInspection: Illegal string offset type ''key''
+27:15 PhpUndefinedArrayOffsetInspection: Array offset ''b'' is not defined
+28:11 PhpIllegalArrayKeyTypeInspection: Illegal array key type 'list{0: 1}'
+29:11 PhpIllegalArrayKeyTypeInspection: Illegal array key type 'stdClass'
+35:10 PhpArgumentTypeMismatchInspection: Expected parameter of type 'T of Countable', ''text'' provided
+37:37 PhpArgumentTypeMismatchInspection: Expected parameter of type 'int', 'int|null' provided
+45:12 PhpPossiblyUndefinedVariableInspection: Variable '$value' may be undefined
