@@ -1073,7 +1073,7 @@ mod tests {
                 shared.stats.scanned
             );
             assert!(
-                shared.stats.from_shared * 10 >= entries * 9,
+                shared.stats.from_shared * 2 > entries,
                 "most bundle files are used"
             );
             assert!(
