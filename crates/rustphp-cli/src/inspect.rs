@@ -796,12 +796,7 @@ pub fn run_with(
     // Composer's vendor directory is library code (as in the IDE), whether
     // or not a .gitignore in a Git repository hides it.
     let mut scope = scope;
-    if let Some(facts) = rustphp_analysis::php::composer::ComposerFacts::load(&project) {
-        if !scope.excluded.contains(&facts.vendor_dir) {
-            scope.excluded.push(facts.vendor_dir.clone());
-            scope.excluded.sort();
-        }
-    }
+    crate::php_inspect::exclude_composer_vendor(&project, &mut scope);
     let mut files = match collect_files_in(&project, &scope, args.changes) {
         Ok(f) => f,
         Err(e) => {

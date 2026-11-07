@@ -49,6 +49,17 @@ fn root_prefixes(root: &Path, has_composer: bool) -> Vec<(String, PathBuf)> {
     prefixes
 }
 
+/// Composer's vendor directory is library code (as in the IDE), whether or
+/// not a `.gitignore` in a Git repository hides it from the walk.
+pub fn exclude_composer_vendor(project: &Path, scope: &mut rustphp_project::ProjectScope) {
+    if let Some(facts) = rustphp_analysis::php::composer::ComposerFacts::load(project) {
+        if !scope.excluded.contains(&facts.vendor_dir) {
+            scope.excluded.push(facts.vendor_dir.clone());
+            scope.excluded.sort();
+        }
+    }
+}
+
 /// Cached diagnostics of one file.
 #[derive(Serialize, Deserialize)]
 struct CachedDiagnostic {

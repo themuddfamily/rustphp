@@ -185,6 +185,8 @@ pub fn run(
     } else {
         workspace.scope()
     };
+    let mut scope = scope;
+    crate::php_inspect::exclude_composer_vendor(&project, &mut scope);
     let files = match collect_php(&project, &scope, args.changes) {
         Ok(files) => files,
         Err(error) => {
@@ -365,5 +367,34 @@ mod tests {
         assert_ne!(code, 2, "{}", String::from_utf8_lossy(&err));
         let report = std::fs::read_to_string(output.path().join("inspections.txt")).unwrap();
         assert!(report.contains("PhpUndefinedClassInspection"), "{report}");
+    }
+
+    /// A Composer project outside Git: vendor/ is library code, not inspected.
+    #[test]
+    fn composer_vendor_is_not_inspected_without_git() {
+        let project = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("composer.json"), "{}").unwrap();
+        std::fs::create_dir_all(project.path().join("vendor/acme/lib")).unwrap();
+        std::fs::write(
+            project.path().join("vendor/acme/lib/Lib.php"),
+            "<?php\nnew VendorMissing();\n",
+        )
+        .unwrap();
+        std::fs::write(project.path().join("app.php"), "<?php\nnew AppMissing();\n").unwrap();
+        let args = InspectArgs {
+            project: project.path().to_path_buf(),
+            profile: "Default".into(),
+            output: output.path().to_path_buf(),
+            dir: None,
+            changes: false,
+            format: ReportFormat::Plain,
+            verbosity: 0,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_ne!(run(&args, &Settings::default(), &mut out, &mut err), 2);
+        let report = std::fs::read_to_string(output.path().join("inspections.txt")).unwrap();
+        assert!(report.contains("AppMissing"), "{report}");
+        assert!(!report.contains("VendorMissing"), "{report}");
     }
 }
