@@ -158,7 +158,7 @@ fn accept(kind: DevEnvironmentKind, variable: &str) {
     // A PHP script run through the interpreter uses the installed autoloader.
     let mut cfg = rustphp_run::php::script_config(&root.join("index.php"));
     cfg.type_options.as_mut().unwrap().php.interpreter_id = name.clone();
-    assert!(app.launch_php_configuration(&cfg, crate::run_context::RunMode::Run));
+    app.launch_config(cfg, crate::run_context::RunMode::Run);
     running_sessions_finish(&mut app, "index.php", |app| {
         app.run_panel
             .sessions
