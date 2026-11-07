@@ -960,7 +960,7 @@ mod connected_tests {
             .find(|(label, _)| label == "Find")
             .expect("rendered Find control")
             .1;
-        click(&mut app, &ctx, 1.1, find);
+        click(&mut app, &ctx, 0.1, find);
         let Dialog::Structural(state) = &app.dialog else {
             panic!("dialog unexpectedly closed")
         };
@@ -1006,7 +1006,7 @@ mod connected_tests {
             .find(|(label, _)| label == "Find")
             .expect("rendered Find control")
             .1;
-        click(&mut app, &ctx, 1.1, find);
+        click(&mut app, &ctx, 0.1, find);
         let Dialog::Structural(state) = &app.dialog else {
             panic!("structural dialog closed unexpectedly")
         };
