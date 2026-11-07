@@ -493,3 +493,35 @@ fn receiver_assertions_narrow_the_object_and_its_properties() {
         PhpType::union([PhpType::named("\\Checker"), PhpType::IntLiteral(0)])
     );
 }
+
+#[test]
+fn long_straight_line_scripts_keep_compact_exact_scope_snapshots() {
+    let mut text = String::from("<?php\n");
+    for i in 0..3000 {
+        text.push_str(&format!("$value_{i:04} = {i};\n"));
+    }
+    text.push_str("$last = 'x';\n");
+    let db = database(&text);
+    let path = Path::new("/project/flow.php");
+    let end = TextSize::new(text.len() as u32);
+    let vars = variables_at(&db, path, end);
+    assert_eq!(vars.len(), 3001);
+    assert!(vars
+        .iter()
+        .any(|(name, ty)| name == "last" && *ty == PhpType::StringLiteral("x".into())));
+    let middle = text.find("$value_1500").unwrap();
+    let vars = variables_at(&db, path, TextSize::new(middle as u32));
+    assert_eq!(vars.len(), 1500);
+    assert!(vars
+        .iter()
+        .any(|(name, ty)| name == "value_1499" && *ty == PhpType::IntLiteral(1499)));
+    // Snapshots share full environments: far fewer full copies than statements.
+    let root = db.parse(path).unwrap().syntax_node();
+    let unit = crate::php::query::unit_at(&db, path, &root, end);
+    assert!(unit.types.scopes.len() >= 3000);
+    assert!(
+        unit.types.scopes.full_snapshots() < 200,
+        "{} full snapshots",
+        unit.types.scopes.full_snapshots()
+    );
+}

@@ -838,6 +838,14 @@ impl Scopes {
         self.entries.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn full_snapshots(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|(_, snapshot)| matches!(snapshot, Snapshot::Full(_)))
+            .count()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
