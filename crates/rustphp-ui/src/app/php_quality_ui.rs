@@ -1452,13 +1452,19 @@ mod tests {
         std::fs::write(&file, &text).unwrap();
         app.tabs[index].state.doc.mark_saved();
         analyse(&mut app);
-        let state = &app.tabs[index].state;
-        let codes: Vec<&str> = state
+        let codes: Vec<String> = app.tabs[index]
+            .state
             .diagnostics()
             .iter()
-            .map(|d| d.code.as_str())
+            .map(|d| d.code.to_string())
             .collect();
-        assert!(!codes.contains(&"phpmd:UnusedLocalVariable"), "{codes:?}");
-        assert!(codes.contains(&"phpstan:return.type"), "{codes:?}");
+        assert!(
+            !codes.iter().any(|c| c == "phpmd:UnusedLocalVariable"),
+            "{codes:?}"
+        );
+        assert!(
+            codes.iter().any(|c| c == "phpstan:return.type"),
+            "{codes:?}"
+        );
     }
 }
