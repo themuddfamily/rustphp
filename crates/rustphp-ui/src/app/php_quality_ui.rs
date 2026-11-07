@@ -1424,7 +1424,7 @@ mod tests {
         let lines: Vec<(String, usize)> = state
             .diagnostics()
             .iter()
-            .map(|d| (d.code.clone(), state.doc.line_of(d.range.start()) + 1))
+            .map(|d| (d.code.to_string(), state.doc.line_of(d.range.start()) + 1))
             .collect();
         for expected in [
             ("phpcs:PSR1.Methods.CamelCapsMethodName.NotCamelCaps", 10),
