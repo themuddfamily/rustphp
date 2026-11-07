@@ -90,9 +90,31 @@ pub struct PhpOption {
 }
 
 impl PhpOption {
-    /// The `.editorconfig` key (`ij_php_space_before_if_parentheses`).
+    /// The `.editorconfig` key as rustphp exports it
+    /// (`ij_php_space_before_if_parentheses`; common options whose
+    /// rustphp key differs from their option name are mapped in
+    /// [`EDITORCONFIG_KEYS`]; generic IDE options use `ij_*`).
     pub fn editorconfig_key(&self) -> String {
+        if let Some((_, key)) = EDITORCONFIG_KEYS.iter().find(|(name, _)| *name == self.name) {
+            return key.to_string();
+        }
         format!("ij_php_{}", self.name.to_ascii_lowercase())
+    }
+
+    /// The legacy key RustPHP exported before matching rustphp's names
+    /// (`ij_php_` + the lower-cased option name); still accepted on import.
+    pub fn legacy_editorconfig_key(&self) -> String {
+        format!("ij_php_{}", self.name.to_ascii_lowercase())
+    }
+
+    /// The value of this option as the `.editorconfig` key stores it
+    /// (rustphp stores the blank-line-before-return flag as a count).
+    pub fn editorconfig_value(&self, value: &str) -> String {
+        match (self.name, value) {
+            ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "true") => "1".into(),
+            ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "false") => "0".into(),
+            _ => value.to_string(),
+        }
     }
 
     pub fn default_value(&self) -> String {
@@ -119,7 +141,11 @@ impl PhpOption {
                 .filter(|n| *n <= max)
                 .map(|n| n.to_string()),
             Kind::Choice { choices, .. } => {
-                let lower = value.to_ascii_lowercase();
+                let lower = match value.to_ascii_lowercase().as_str() {
+                    // Older schemes and exports.
+                    "alphabetical" => "alphabetic".to_string(),
+                    lower => lower.to_string(),
+                };
                 choices
                     .iter()
                     .find(|(name, number)| *name == lower || number.to_string() == value)
@@ -128,6 +154,54 @@ impl PhpOption {
         }
     }
 }
+
+/// Options whose rustphp `.editorconfig` key is not `ij_php_` + the
+/// lower-cased option name (from a rustphp 2024 export).
+pub const EDITORCONFIG_KEYS: &[(&str, &str)] = &[
+    ("USE_TAB_CHARACTER", "indent_style"),
+    ("INDENT_SIZE", "indent_size"),
+    ("TAB_SIZE", "tab_width"),
+    ("RIGHT_MARGIN", "max_line_length"),
+    ("CONTINUATION_INDENT_SIZE", "ij_continuation_indent_size"),
+    ("SMART_TABS", "ij_smart_tabs"),
+    ("WRAP_ON_TYPING", "ij_wrap_on_typing"),
+    ("FORMATTER_TAGS_ENABLED", "ij_formatter_tags_enabled"),
+    ("SPACE_AROUND_ASSIGNMENT_OPERATORS", "ij_php_spaces_around_assignment_operators"),
+    ("SPACE_AROUND_LOGICAL_OPERATORS", "ij_php_spaces_around_logical_operators"),
+    ("SPACE_AROUND_EQUALITY_OPERATORS", "ij_php_spaces_around_equality_operators"),
+    ("SPACE_AROUND_RELATIONAL_OPERATORS", "ij_php_spaces_around_relational_operators"),
+    ("SPACE_AROUND_BITWISE_OPERATORS", "ij_php_spaces_around_bitwise_operators"),
+    ("SPACE_AROUND_ADDITIVE_OPERATORS", "ij_php_spaces_around_additive_operators"),
+    ("SPACE_AROUND_MULTIPLICATIVE_OPERATORS", "ij_php_spaces_around_multiplicative_operators"),
+    ("SPACE_AROUND_SHIFT_OPERATORS", "ij_php_spaces_around_shift_operators"),
+    ("SPACE_AROUND_UNARY_OPERATOR", "ij_php_spaces_around_unary_operator"),
+    ("SPACE_AROUND_NULL_COALESCE_OPERATOR", "ij_php_spaces_around_null_coalesce_operator"),
+    ("SPACE_AROUND_ARROW", "ij_php_spaces_around_arrow"),
+    ("SPACE_AROUND_PIPE_IN_UNION_TYPE", "ij_php_spaces_around_pipe_in_union_type"),
+    ("SPACE_BEFORE_CLASS_LBRACE", "ij_php_space_before_class_left_brace"),
+    ("SPACE_BEFORE_METHOD_LBRACE", "ij_php_space_before_method_left_brace"),
+    ("SPACE_BEFORE_IF_LBRACE", "ij_php_space_before_if_left_brace"),
+    ("SPACE_BEFORE_ELSE_LBRACE", "ij_php_space_before_else_left_brace"),
+    ("SPACE_BEFORE_FOR_LBRACE", "ij_php_space_before_for_left_brace"),
+    ("SPACE_BEFORE_SWITCH_LBRACE", "ij_php_space_before_switch_left_brace"),
+    ("SPACE_BEFORE_TRY_LBRACE", "ij_php_space_before_try_left_brace"),
+    ("SPACE_WITHIN_PARENTHESES", "ij_php_spaces_within_parentheses"),
+    ("SPACE_WITHIN_BRACKETS", "ij_php_spaces_within_brackets"),
+    ("SPACE_WITHIN_ARRAY_INITIALIZER_BRACES", "ij_php_spaces_within_array_initializer_braces"),
+    ("BRACE_STYLE", "ij_php_block_brace_style"),
+    ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "ij_php_call_parameters_new_line_after_left_paren"),
+    ("CALL_PARAMETERS_RPAREN_ON_NEXT_LINE", "ij_php_call_parameters_right_paren_on_new_line"),
+    ("METHOD_PARAMETERS_LPAREN_ON_NEXT_LINE", "ij_php_method_parameters_new_line_after_left_paren"),
+    ("METHOD_PARAMETERS_RPAREN_ON_NEXT_LINE", "ij_php_method_parameters_right_paren_on_new_line"),
+    ("PLACE_SEMICOLON_ON_NEW_LINE_FOR_CHAIN", "ij_php_multiline_chained_calls_semicolon_on_new_line"),
+    ("ARRAY_INITIALIZER_LBRACE_ON_NEXT_LINE", "ij_php_array_initializer_new_line_after_left_brace"),
+    ("ARRAY_INITIALIZER_RBRACE_ON_NEXT_LINE", "ij_php_array_initializer_right_brace_on_new_line"),
+    ("DOWHILE_BRACE_FORCE", "ij_php_do_while_brace_force"),
+    ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "ij_php_align_assignments"),
+    ("KEEP_BLANK_LINES_BEFORE_RBRACE", "ij_php_keep_blank_lines_before_right_brace"),
+    ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "ij_php_blank_lines_before_return_statement"),
+    ("IMPORTS_SORT_ALGORITHM", "ij_php_import_sorting"),
+];
 
 const BRACES: &[(&str, i32)] = &[
     ("end_of_line", 1),
@@ -296,6 +370,7 @@ options! {
     "BLANK_LINES_AROUND_CONSTANTS", Php, BlankLines, "Minimum blank lines", "Around class constants", number(0);
     "BLANK_LINES_AROUND_METHOD", Common, BlankLines, "Minimum blank lines", "Around method", number(1);
     "BLANK_LINES_BEFORE_METHOD_BODY", Common, BlankLines, "Minimum blank lines", "Before method body", number(0);
+    "BLANK_LINES_BETWEEN_IMPORTS", Php, BlankLines, "Minimum blank lines", "Between 'use' groups (classes, functions, constants)", number(1);
     "BLANK_LINE_BEFORE_RETURN_STATEMENT", Php, BlankLines, "Minimum blank lines", "Before 'return' statement", flag(false);
     // ----- PHPDoc ----------------------------------------------------------
     "ALIGN_PHPDOC_PARAM_NAMES", Php, PhpDoc, "", "Align parameter/property names", flag(false);
@@ -330,10 +405,12 @@ options! {
     "FORCE_EMPTY_CLASSES_IN_ONE_LINE", Php, Other, "", "Force empty classes into one line", flag(false);
     "PLACE_ASSIGNMENT_SIGN_ON_NEXT_LINE", Php, Other, "", "Place assignment sign on next line when wrapping", flag(false);
     "FORMATTER_TAGS_ENABLED", Common, Other, "Formatter control", "Enable @formatter:off / @formatter:on markers", flag(false);
-    "IMPORTS_SORT_ALGORITHM", Php, Other, "Imports", "Sort 'use' statements", Kind::Choice { default: "alphabetical", choices: &[("alphabetical", 0), ("length", 1), ("none", 2)] };
+    "IMPORTS_SORT_ALGORITHM", Php, Other, "Imports", "Sort 'use' statements", Kind::Choice { default: "alphabetic", choices: &[("alphabetic", 0), ("length", 1), ("none", 2)] };
     "IMPORTS_GROUP_BY_TYPE", Php, Other, "Imports", "Group by type (classes, functions, constants)", flag(true);
-    "IMPORTS_BLANK_LINE_BETWEEN_GROUPS", Php, Other, "Imports", "Blank line between import groups", flag(true);
+    "IMPORTS_BLANK_LINE_BETWEEN_GROUPS", Php, Other, "Imports", "Blank lines between import groups (count: Blank Lines › Between 'use' groups)", flag(true);
     "IMPORTS_REMOVE_LEADING_SLASH", Php, Other, "Imports", "Remove leading '\\' from imported names", flag(true);
+    "IMPORTS_ADD_LEADING_SLASH", Php, Other, "Imports", "Add leading '\\' to imported names (overrides removal)", flag(false);
+    "IMPORTS_REMOVE_UNUSED", Php, Other, "Imports", "Remove unused 'use' statements", flag(true);
 }
 
 /// The option named `name`.
@@ -545,6 +622,14 @@ impl PhpStyle {
     }
 
     /// A "Set from…" preset (see [`PRESETS`]).
+    ///
+    /// Values follow the published standards (PSR-12, PER-CS 2.0, PSR-2,
+    /// the php-cs-fixer `@Symfony` rule set, Laravel Pint's `laravel`
+    /// preset, the Drupal / WordPress / Joomla / Magento 2 / Zend / CakePHP
+    /// / PEAR coding standards). Where a standard is silent the value stays
+    /// at RustPHP's default; rustphp's bundled presets are not available
+    /// for comparison, so some of those remaining values are informed
+    /// guesses (marked below).
     pub fn preset(name: &str) -> Option<PhpStyle> {
         let mut style = PhpStyle::default();
         let set = |style: &mut PhpStyle, pairs: &[(&str, &str)]| {
@@ -552,16 +637,28 @@ impl PhpStyle {
                 assert!(style.set(key, value), "preset {key}={value}");
             }
         };
-        // PSR-12 is the base of most presets (and the defaults).
+        // PSR-12 is the base of most presets (and of the defaults).
         let psr12: &[(&str, &str)] = &[
+            ("INDENT_SIZE", "4"),
+            ("TAB_SIZE", "4"),
+            ("CONTINUATION_INDENT_SIZE", "4"),
+            ("USE_TAB_CHARACTER", "false"),
             ("CLASS_BRACE_STYLE", "next_line"),
             ("METHOD_BRACE_STYLE", "next_line"),
             ("BRACE_STYLE", "end_of_line"),
             ("LAMBDA_BRACE_STYLE", "end_of_line"),
             ("SPACE_AFTER_TYPE_CAST", "true"),
-            ("BLANK_LINES_AFTER_IMPORTS", "1"),
-            ("BLANK_LINES_AFTER_OPENING_TAG", "1"),
+            ("SPACE_BEFORE_CLOSURE_LEFT_PARENTHESIS", "true"),
+            // PSR-12 does not cover arrow functions; rustphp writes `fn (`
+            // (guess).
             ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "true"),
+            ("SPACE_AROUND_UNARY_OPERATOR", "false"),
+            ("SPACE_AFTER_UNARY_NOT", "false"),
+            ("BLANK_LINES_AFTER_OPENING_TAG", "1"),
+            ("BLANK_LINES_BEFORE_PACKAGE", "1"),
+            ("BLANK_LINES_AFTER_PACKAGE", "1"),
+            ("BLANK_LINES_AFTER_IMPORTS", "1"),
+            ("BLANK_LINES_AROUND_METHOD", "1"),
             ("ALIGN_MULTILINE_PARAMETERS", "false"),
             ("CALL_PARAMETERS_WRAP", "on_every_item"),
             ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "true"),
@@ -569,11 +666,25 @@ impl PhpStyle {
             ("METHOD_PARAMETERS_WRAP", "on_every_item"),
             ("METHOD_PARAMETERS_LPAREN_ON_NEXT_LINE", "true"),
             ("METHOD_PARAMETERS_RPAREN_ON_NEXT_LINE", "true"),
+            ("KEEP_RPAREN_AND_LBRACE_ON_ONE_LINE", "true"),
+            ("IF_BRACE_FORCE", "always"),
+            ("FOR_BRACE_FORCE", "always"),
+            ("WHILE_BRACE_FORCE", "always"),
+            ("DOWHILE_BRACE_FORCE", "always"),
+            ("ELSE_ON_NEW_LINE", "false"),
+            ("CATCH_ON_NEW_LINE", "false"),
+            ("FINALLY_ON_NEW_LINE", "false"),
+            ("WHILE_ON_NEW_LINE", "false"),
             ("NEW_LINE_AFTER_PHP_OPENING_TAG", "true"),
             ("LOWER_CASE_BOOLEAN_CONST", "true"),
+            ("UPPER_CASE_BOOLEAN_CONST", "false"),
             ("LOWER_CASE_NULL_CONST", "true"),
+            ("UPPER_CASE_NULL_CONST", "false"),
             ("LOWER_CASE_KEYWORDS", "true"),
             ("ELSE_IF_STYLE", "combine"),
+            ("STATIC_BEFORE_VISIBILITY", "false"),
+            ("IMPORTS_SORT_ALGORITHM", "alphabetic"),
+            ("IMPORTS_REMOVE_LEADING_SLASH", "true"),
             ("RIGHT_MARGIN", "120"),
         ];
         match name {
@@ -583,11 +694,16 @@ impl PhpStyle {
                 set(
                     &mut style,
                     &[
-                        ("CONCAT_SPACES", "true"),
+                        // PER-CS 2.0: short arrays, trailing commas in every
+                        // multiline list, `fn(` without a space (as
+                        // php-cs-fixer's @PER-CS2.0 applies it).
+                        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
                         ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
                         ("COMMA_AFTER_LAST_PARAMETER", "true"),
                         ("COMMA_AFTER_LAST_ARGUMENT", "true"),
-                        ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "true"),
+                        ("COMMA_AFTER_LAST_CLOSURE_USE_VAR", "true"),
+                        ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "false"),
+                        ("CONCAT_SPACES", "true"),
                     ],
                 );
             }
@@ -596,8 +712,13 @@ impl PhpStyle {
                 set(
                     &mut style,
                     &[
-                        ("SPACE_AFTER_TYPE_CAST", "false"),
-                        ("CONCAT_SPACES", "false"),
+                        // PSR-2 predates the blank line after `<?php`, the
+                        // cast spacing and the closing-paren rules.
+                        ("BLANK_LINES_AFTER_OPENING_TAG", "0"),
+                        ("NEW_LINE_AFTER_PHP_OPENING_TAG", "false"),
+                        ("CALL_PARAMETERS_WRAP", "normal"),
+                        ("CALL_PARAMETERS_LPAREN_ON_NEXT_LINE", "false"),
+                        ("CALL_PARAMETERS_RPAREN_ON_NEXT_LINE", "false"),
                     ],
                 );
             }
@@ -606,12 +727,20 @@ impl PhpStyle {
                 set(
                     &mut style,
                     &[
-                        ("CONCAT_SPACES", "true"),
+                        // php-cs-fixer @Symfony: `concat_space: none`,
+                        // `cast_spaces: single`, trailing commas in multiline
+                        // arrays, `phpdoc_align` (vertical), a blank line
+                        // before `return`, `return` type `: void`.
+                        ("CONCAT_SPACES", "false"),
+                        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
                         ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
-                        ("PHPDOC_BLANK_LINE_BEFORE_TAGS", "false"),
-                        ("PHPDOC_BLANK_LINES_AROUND_PARAMETERS", "true"),
+                        ("PHPDOC_BLANK_LINE_BEFORE_TAGS", "true"),
+                        ("PHPDOC_BLANK_LINES_AROUND_PARAMETERS", "false"),
                         ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "true"),
                         ("ALIGN_PHPDOC_PARAM_NAMES", "true"),
+                        ("ALIGN_PHPDOC_COMMENTS", "true"),
+                        ("PHPDOC_GENERATE_RETURN_VOID", "true"),
+                        ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "true"),
                     ],
                 );
             }
@@ -620,56 +749,90 @@ impl PhpStyle {
                 set(
                     &mut style,
                     &[
-                        ("CONCAT_SPACES", "true"),
+                        // Laravel Pint `laravel` preset: `concat_space:
+                        // none`, `not_operator_with_successor_space`,
+                        // trailing commas in multiline arrays, short arrays,
+                        // a blank line before `return`, `fn (`, and two
+                        // spaces between PHPDoc tag, type and name.
+                        ("CONCAT_SPACES", "false"),
                         ("SPACE_AFTER_UNARY_NOT", "true"),
+                        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
                         ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
+                        ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "true"),
                         ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "true"),
+                        ("PHPDOC_PARAM_SPACES_BETWEEN_TAG_AND_TYPE", "2"),
+                        ("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME", "2"),
+                        ("PHPDOC_PARAM_SPACES_BETWEEN_NAME_AND_DESCRIPTION", "2"),
+                        ("ALIGN_PHPDOC_PARAM_NAMES", "false"),
                     ],
                 );
             }
             "Drupal" => set(
                 &mut style,
                 &[
+                    // Drupal coding standards: 2-space indent, K&R braces
+                    // with `else`/`catch` on a new line, upper-case
+                    // TRUE/FALSE/NULL, `$a . $b`, trailing commas in
+                    // multiline arrays, 80-column soft limit.
                     ("INDENT_SIZE", "2"),
                     ("TAB_SIZE", "2"),
                     ("CONTINUATION_INDENT_SIZE", "2"),
                     ("CLASS_BRACE_STYLE", "end_of_line"),
                     ("METHOD_BRACE_STYLE", "end_of_line"),
                     ("BRACE_STYLE", "end_of_line"),
+                    ("LAMBDA_BRACE_STYLE", "end_of_line"),
                     ("ELSE_ON_NEW_LINE", "true"),
                     ("CATCH_ON_NEW_LINE", "true"),
                     ("FINALLY_ON_NEW_LINE", "true"),
                     ("CONCAT_SPACES", "true"),
+                    ("SPACE_AFTER_TYPE_CAST", "true"),
                     ("LOWER_CASE_BOOLEAN_CONST", "false"),
                     ("UPPER_CASE_BOOLEAN_CONST", "true"),
                     ("LOWER_CASE_NULL_CONST", "false"),
                     ("UPPER_CASE_NULL_CONST", "true"),
+                    ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
                     ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
+                    ("ELSE_IF_STYLE", "combine"),
+                    ("BLANK_LINES_AFTER_OPENING_TAG", "1"),
                     ("RIGHT_MARGIN", "80"),
                 ],
             ),
             "WordPress" => set(
                 &mut style,
                 &[
+                    // WordPress PHP coding standards: tabs, K&R braces,
+                    // spaces inside parentheses and brackets, `! $x`,
+                    // `array()`, aligned `=>` and `=`, `elseif`, snake_case.
                     ("USE_TAB_CHARACTER", "true"),
                     ("CLASS_BRACE_STYLE", "end_of_line"),
                     ("METHOD_BRACE_STYLE", "end_of_line"),
                     ("BRACE_STYLE", "end_of_line"),
+                    ("LAMBDA_BRACE_STYLE", "end_of_line"),
                     ("SPACE_WITHIN_PARENTHESES", "true"),
                     ("SPACE_WITHIN_ARRAY_INITIALIZER_BRACES", "true"),
                     ("SPACES_AROUND_VAR_WITHIN_BRACKETS", "true"),
                     ("SPACE_AFTER_UNARY_NOT", "true"),
+                    ("SPACE_AFTER_TYPE_CAST", "true"),
+                    ("CONCAT_SPACES", "true"),
                     ("ALIGN_KEY_VALUE_PAIRS", "true"),
                     ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
                     ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "false"),
+                    ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
                     ("ELSE_IF_STYLE", "combine"),
                     ("VARIABLE_NAMING_STYLE", "snake_case"),
-                    ("RIGHT_MARGIN", "100"),
+                    ("LOWER_CASE_BOOLEAN_CONST", "true"),
+                    ("LOWER_CASE_NULL_CONST", "true"),
+                    // WordPress sets no hard limit; rustphp keeps 120
+                    // (guess).
+                    ("RIGHT_MARGIN", "120"),
                 ],
             ),
             "Joomla" => set(
                 &mut style,
                 &[
+                    // Joomla coding standards: tabs, Allman braces
+                    // everywhere, `else`/`catch` on a new line, a blank
+                    // line before `return`, 150 columns.
                     ("USE_TAB_CHARACTER", "true"),
                     ("CLASS_BRACE_STYLE", "next_line"),
                     ("METHOD_BRACE_STYLE", "next_line"),
@@ -678,18 +841,39 @@ impl PhpStyle {
                     ("ELSE_ON_NEW_LINE", "true"),
                     ("CATCH_ON_NEW_LINE", "true"),
                     ("FINALLY_ON_NEW_LINE", "true"),
+                    ("WHILE_ON_NEW_LINE", "true"),
+                    ("BLANK_LINE_BEFORE_RETURN_STATEMENT", "true"),
+                    ("CONCAT_SPACES", "true"),
+                    ("SPACE_AFTER_TYPE_CAST", "true"),
                     ("RIGHT_MARGIN", "150"),
                 ],
             ),
             "Magento2" => {
                 set(&mut style, psr12);
-                set(&mut style, &[("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true")]);
+                set(
+                    &mut style,
+                    &[
+                        // Magento 2 (PSR-12 based): `(int)$x` without a
+                        // space, short arrays, trailing commas in multiline
+                        // arrays, `$a . $b`.
+                        ("SPACE_AFTER_TYPE_CAST", "false"),
+                        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
+                        ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
+                        ("CONCAT_SPACES", "true"),
+                    ],
+                );
             }
             "Zend" => {
                 set(&mut style, psr12);
                 set(
                     &mut style,
-                    &[("CONCAT_SPACES", "true"), ("RIGHT_MARGIN", "120")],
+                    &[
+                        // Zend Framework / Laminas (PSR-12 based): `$a . $b`,
+                        // short arrays, 120-column hard limit.
+                        ("CONCAT_SPACES", "true"),
+                        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
+                        ("RIGHT_MARGIN", "120"),
+                    ],
                 );
             }
             "CakePHP" => {
@@ -697,8 +881,11 @@ impl PhpStyle {
                 set(
                     &mut style,
                     &[
+                        // CakePHP (PSR-12 based): `$a . $b`, `(int)$x`
+                        // without a space, short arrays, trailing commas.
                         ("CONCAT_SPACES", "true"),
-                        ("SPACE_AFTER_TYPE_CAST", "true"),
+                        ("SPACE_AFTER_TYPE_CAST", "false"),
+                        ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "true"),
                         ("COMMA_AFTER_LAST_ARRAY_ELEMENT", "true"),
                     ],
                 );
@@ -706,12 +893,18 @@ impl PhpStyle {
             "PEAR" => set(
                 &mut style,
                 &[
+                    // PEAR coding standards: class and function braces on
+                    // the next line, control braces on the same line,
+                    // `$a . $b`, `array()`, 75–85 columns.
                     ("CLASS_BRACE_STYLE", "next_line"),
                     ("METHOD_BRACE_STYLE", "next_line"),
                     ("BRACE_STYLE", "end_of_line"),
+                    ("LAMBDA_BRACE_STYLE", "end_of_line"),
                     ("CONCAT_SPACES", "true"),
-                    ("RIGHT_MARGIN", "85"),
+                    ("SPACE_AFTER_TYPE_CAST", "true"),
                     ("FORCE_SHORT_DECLARATION_ARRAY_STYLE", "false"),
+                    ("ALIGN_CONSECUTIVE_ASSIGNMENTS", "true"),
+                    ("RIGHT_MARGIN", "85"),
                 ],
             ),
             _ => return None,
@@ -734,10 +927,14 @@ impl PhpStyle {
             self.number("RIGHT_MARGIN"),
         ));
         for option in OPTIONS {
+            let key = option.editorconfig_key();
+            if !key.starts_with("ij_") {
+                // Standard keys were written above.
+                continue;
+            }
             out.push_str(&format!(
-                "{} = {}\n",
-                option.editorconfig_key(),
-                self.get(option.name)
+                "{key} = {}\n",
+                option.editorconfig_value(&self.get(option.name))
             ));
         }
         out
@@ -757,6 +954,9 @@ impl PhpStyle {
             "tab_width" => self.set("TAB_SIZE", value),
             "max_line_length" => self.set("RIGHT_MARGIN", value),
             _ => {
+                if let Some((name, _)) = EDITORCONFIG_KEYS.iter().find(|(_, k)| *k == key) {
+                    return self.set(name, value);
+                }
                 let Some(name) = key.strip_prefix("ij_php_") else {
                     return false;
                 };
@@ -953,11 +1153,31 @@ mod tests {
             "root = true\n\n[*.py]\nindent_size = 7\n\n{}",
             style.editorconfig()
         );
-        assert!(text.contains("ij_php_space_within_parentheses = true"));
+        assert!(text.contains("ij_php_spaces_within_parentheses = true"), "{text}");
         assert!(text.contains("indent_style = tab"));
+        assert!(!text.contains("ij_php_use_tab_character"), "standard key only");
+        assert!(text.contains("ij_php_block_brace_style = end_of_line"));
         let mut back = PhpStyle::default();
-        assert!(back.import_editorconfig(&text) >= OPTIONS.len());
+        assert_eq!(back.import_editorconfig(&text), OPTIONS.len());
         assert_eq!(back.values, style.values, "Python section ignored");
+        // Every option has exactly one key and the key reads back.
+        let mut keys: Vec<String> = OPTIONS.iter().map(|o| o.editorconfig_key()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), OPTIONS.len());
+        for option in OPTIONS {
+            let mut one = PhpStyle::default();
+            assert!(
+                one.import_editorconfig_property(&option.editorconfig_key(), "0"),
+                "{}",
+                option.name
+            );
+            assert!(
+                one.import_editorconfig_property(&option.legacy_editorconfig_key(), "0"),
+                "legacy {}",
+                option.name
+            );
+        }
         let mut partial = PhpStyle::default();
         assert_eq!(
             partial
@@ -965,6 +1185,60 @@ mod tests {
             1
         );
         assert!(!partial.flag("CONCAT_SPACES"));
+    }
+
+    #[test]
+    fn editorconfig_reads_rustphp_exports() {
+        // Keys as rustphp 2024 writes them (a Laravel-Lang/lang export).
+        let export = "[*.php]\nij_php_align_assignments = true\nij_php_blank_lines_before_return_statement = 1\nij_php_block_brace_style = end_of_line\nij_php_call_parameters_new_line_after_left_paren = true\nij_php_do_while_brace_force = always\nij_php_import_sorting = alphabetic\nij_php_keep_blank_lines_before_right_brace = 0\nij_php_namespace_brace_style = 2\nij_php_space_before_class_left_brace = true\nij_php_spaces_around_null_coalesce_operator = true\nij_php_spaces_within_parentheses = true\nij_php_multiline_chained_calls_semicolon_on_new_line = true\nij_php_blank_lines_between_imports = 2\nij_php_see_weight = 6\nij_continuation_indent_size = 8\n";
+        let mut style = PhpStyle::default();
+        assert_eq!(style.import_editorconfig(export), 14);
+        assert!(style.flag("ALIGN_CONSECUTIVE_ASSIGNMENTS"));
+        assert!(style.flag("BLANK_LINE_BEFORE_RETURN_STATEMENT"));
+        assert!(style.flag("SPACE_WITHIN_PARENTHESES"));
+        assert!(style.flag("PLACE_SEMICOLON_ON_NEW_LINE_FOR_CHAIN"));
+        assert_eq!(style.choice("NAMESPACE_BRACE_STYLE"), "next_line");
+        assert_eq!(style.number("KEEP_BLANK_LINES_BEFORE_RBRACE"), 0);
+        assert_eq!(style.number("BLANK_LINES_BETWEEN_IMPORTS"), 2);
+        assert_eq!(style.number("CONTINUATION_INDENT_SIZE"), 8);
+        let text = style.editorconfig();
+        assert!(text.contains("ij_php_blank_lines_before_return_statement = 1"), "{text}");
+        assert!(text.contains("ij_php_import_sorting = alphabetic"));
+        assert!(text.contains("ij_continuation_indent_size = 8"));
+        // The pre-rustphp-named key and the old sort value still import.
+        let mut legacy = PhpStyle::default();
+        assert_eq!(
+            legacy.import_editorconfig("[*.php]\nij_php_space_within_brackets = true\nij_php_imports_sort_algorithm = alphabetical\n"),
+            2
+        );
+        assert!(legacy.flag("SPACE_WITHIN_BRACKETS"));
+        assert_eq!(legacy.choice("IMPORTS_SORT_ALGORITHM"), "alphabetic");
+    }
+
+    #[test]
+    fn presets_follow_their_standards() {
+        let laravel = PhpStyle::preset("Laravel").unwrap();
+        assert!(!laravel.flag("CONCAT_SPACES") && laravel.flag("SPACE_AFTER_UNARY_NOT"));
+        assert_eq!(laravel.number("PHPDOC_PARAM_SPACES_BETWEEN_TYPE_AND_NAME"), 2);
+        assert!(laravel.flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE"));
+        let symfony = PhpStyle::preset("Symfony2").unwrap();
+        assert!(!symfony.flag("CONCAT_SPACES") && symfony.flag("BLANK_LINE_BEFORE_RETURN_STATEMENT"));
+        let per = PhpStyle::preset("PER Coding Style 2.0").unwrap();
+        assert!(per.flag("COMMA_AFTER_LAST_CLOSURE_USE_VAR") && !per.flag("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS"));
+        let psr2 = PhpStyle::preset("PSR-1/PSR-2").unwrap();
+        assert_eq!(psr2.number("BLANK_LINES_AFTER_OPENING_TAG"), 0);
+        assert!(!PhpStyle::preset("Magento2").unwrap().flag("SPACE_AFTER_TYPE_CAST"));
+        assert_eq!(PhpStyle::preset("Joomla").unwrap().number("RIGHT_MARGIN"), 150);
+        assert!(PhpStyle::preset("Joomla").unwrap().flag("WHILE_ON_NEW_LINE"));
+        assert!(PhpStyle::preset("PEAR").unwrap().flag("ALIGN_CONSECUTIVE_ASSIGNMENTS"));
+        assert!(PhpStyle::preset("Zend").unwrap().flag("FORCE_SHORT_DECLARATION_ARRAY_STYLE"));
+        assert!(!PhpStyle::preset("CakePHP").unwrap().flag("SPACE_AFTER_TYPE_CAST"));
+        assert!(PhpStyle::preset("WordPress").unwrap().flag("ALIGN_KEY_VALUE_PAIRS"));
+        assert!(PhpStyle::preset("Drupal").unwrap().flag("ELSE_ON_NEW_LINE"));
+        // Presets never touch the arrangement rules.
+        for name in PRESETS {
+            assert_eq!(PhpStyle::preset(name).unwrap().arrangement, Arrangement::default());
+        }
     }
 
     #[test]

@@ -343,7 +343,7 @@ fn choice_label(name: &str) -> String {
         "mixed" => "Mixed",
         "camel_case" => "camelCase",
         "snake_case" => "Snake case (snake_case)",
-        "alphabetical" => "Alphabetically",
+        "alphabetic" => "Alphabetically",
         "length" => "By length",
         "none" => "Do not sort",
         other => other,

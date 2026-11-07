@@ -41,20 +41,44 @@ impl Import {
             .unwrap_or_else(|| self.name.rsplit('\\').next().unwrap_or(&self.name))
     }
 
-    fn render(&self, strip_slash: bool) -> String {
+    fn render(&self, slash: LeadingSlash) -> String {
         let keyword = match self.kind {
             ImportKind::Class => "use ",
             ImportKind::Function => "use function ",
             ImportKind::Const => "use const ",
         };
-        let name = if strip_slash {
-            self.name.trim_start_matches('\\')
-        } else {
-            &self.name
-        };
+        let name = slash.apply(&self.name);
         match &self.alias {
             Some(alias) => format!("{keyword}{name} as {alias};"),
             None => format!("{keyword}{name};"),
+        }
+    }
+}
+
+/// What Optimize Imports does with the leading `\\` of imported names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeadingSlash {
+    Keep,
+    Remove,
+    Add,
+}
+
+impl LeadingSlash {
+    fn from_style(style: &PhpStyle) -> Self {
+        if style.flag("IMPORTS_ADD_LEADING_SLASH") {
+            LeadingSlash::Add
+        } else if style.flag("IMPORTS_REMOVE_LEADING_SLASH") {
+            LeadingSlash::Remove
+        } else {
+            LeadingSlash::Keep
+        }
+    }
+
+    fn apply(self, name: &str) -> String {
+        match self {
+            LeadingSlash::Keep => name.to_string(),
+            LeadingSlash::Remove => name.trim_start_matches('\\').to_string(),
+            LeadingSlash::Add => format!("\\{}", name.trim_start_matches('\\')),
         }
     }
 }
@@ -205,9 +229,9 @@ impl Statement {
         }
     }
 
-    fn render(&self, strip_slash: bool) -> String {
+    fn render(&self, slash: LeadingSlash) -> String {
         match self {
-            Statement::Single(import) => import.render(strip_slash),
+            Statement::Single(import) => import.render(slash),
             Statement::Group {
                 prefix,
                 kind,
@@ -219,11 +243,7 @@ impl Statement {
                     ImportKind::Const => "use const ",
                 };
                 let full_prefix = format!("{prefix}\\");
-                let prefix = if strip_slash {
-                    prefix.trim_start_matches('\\')
-                } else {
-                    prefix
-                };
+                let prefix = slash.apply(prefix);
                 let inner: Vec<String> = items
                     .iter()
                     .map(|item| {
@@ -393,9 +413,14 @@ pub fn unused_php_imports(text: &str) -> Vec<TextRange> {
 /// Optimize Imports: the edits that rewrite each namespace's import block.
 pub fn php_import_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>, PhpFormatError> {
     let root = check_syntax(text)?;
-    let strip = style.flag("IMPORTS_REMOVE_LEADING_SLASH");
+    let slash = LeadingSlash::from_style(style);
     let group = style.flag("IMPORTS_GROUP_BY_TYPE");
-    let blank = style.flag("IMPORTS_BLANK_LINE_BETWEEN_GROUPS");
+    let blank_lines = if style.flag("IMPORTS_BLANK_LINE_BETWEEN_GROUPS") {
+        style.number("BLANK_LINES_BETWEEN_IMPORTS").max(1)
+    } else {
+        0
+    };
+    let remove_unused = style.flag("IMPORTS_REMOVE_UNUSED");
     let sort = style.choice("IMPORTS_SORT_ALGORITHM");
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut edits = Vec::new();
@@ -414,7 +439,7 @@ pub fn php_import_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>, Ph
                 match statement {
                     Statement::Single(import) => {
                         let key = (import.kind, import.local_name().to_ascii_lowercase());
-                        if usage.uses(&import) && seen.insert(key) {
+                        if (!remove_unused || usage.uses(&import)) && seen.insert(key) {
                             kept.push(Statement::Single(import));
                         }
                     }
@@ -423,8 +448,10 @@ pub fn php_import_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>, Ph
                         kind,
                         items,
                     } => {
-                        let items: Vec<Import> =
-                            items.into_iter().filter(|i| usage.uses(i)).collect();
+                        let items: Vec<Import> = items
+                            .into_iter()
+                            .filter(|i| !remove_unused || usage.uses(i))
+                            .collect();
                         if !items.is_empty() {
                             kept.push(Statement::Group {
                                 prefix,
@@ -446,7 +473,7 @@ pub fn php_import_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>, Ph
                     std::cmp::Ordering::Equal
                 };
                 let by_name = match sort.as_str() {
-                    "alphabetical" => na.cmp(&nb),
+                    "alphabetic" => na.cmp(&nb),
                     "length" => na.len().cmp(&nb.len()).then(na.cmp(&nb)),
                     _ => std::cmp::Ordering::Equal,
                 };
@@ -469,12 +496,14 @@ pub fn php_import_edits(text: &str, style: &PhpStyle) -> Result<Vec<PhpEdit>, Ph
             let kind = statement.sort_key().0;
             if let Some(previous) = previous {
                 rendered.push_str(newline);
-                if group && blank && previous != kind {
-                    rendered.push_str(newline);
+                if group && previous != kind {
+                    for _ in 0..blank_lines {
+                        rendered.push_str(newline);
+                    }
                 }
                 rendered.push_str(&indent);
             }
-            rendered.push_str(&statement.render(strip));
+            rendered.push_str(&statement.render(slash));
             previous = Some(kind);
         }
         let mut range = TextRange::new(first.text_range().start(), last.text_range().end());

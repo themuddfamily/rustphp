@@ -687,6 +687,37 @@ fn optimize_imports_per_braced_namespace() {
     );
 }
 
+#[test]
+fn optimize_imports_honours_every_option() {
+    let text = "<?php\nnamespace App;\n\nuse \\Zed\\Z;\nuse function Foo\\bar;\nuse Acme\\Longer\\Name;\nuse Unused\\Thing;\nuse const Foo\\X;\n\nnew Z(new Name(), X, bar());\n";
+    let mut style = psr12();
+    // By length, no grouping, keep unused, add the leading slash.
+    style.set("IMPORTS_SORT_ALGORITHM", "length");
+    style.set("IMPORTS_GROUP_BY_TYPE", "false");
+    style.set("IMPORTS_REMOVE_UNUSED", "false");
+    style.set("IMPORTS_ADD_LEADING_SLASH", "true");
+    assert_eq!(
+        optimize_php_imports(text, &style).unwrap(),
+        "<?php\nnamespace App;\n\nuse \\Zed\\Z;\nuse const \\Foo\\X;\nuse \\Unused\\Thing;\nuse function \\Foo\\bar;\nuse \\Acme\\Longer\\Name;\n\nnew Z(new Name(), X, bar());\n"
+    );
+    // Grouped with two blank lines between groups, slashes kept as written.
+    let mut style = psr12();
+    style.set("BLANK_LINES_BETWEEN_IMPORTS", "2");
+    style.set("IMPORTS_REMOVE_LEADING_SLASH", "false");
+    assert_eq!(
+        optimize_php_imports(text, &style).unwrap(),
+        "<?php\nnamespace App;\n\nuse Acme\\Longer\\Name;\nuse \\Zed\\Z;\n\n\nuse function Foo\\bar;\n\n\nuse const Foo\\X;\n\nnew Z(new Name(), X, bar());\n"
+    );
+    // No blank line between groups, no sorting (declaration order kept).
+    let mut style = psr12();
+    style.set("IMPORTS_BLANK_LINE_BETWEEN_GROUPS", "false");
+    style.set("IMPORTS_SORT_ALGORITHM", "none");
+    assert_eq!(
+        optimize_php_imports(text, &style).unwrap(),
+        "<?php\nnamespace App;\n\nuse Zed\\Z;\nuse Acme\\Longer\\Name;\nuse function Foo\\bar;\nuse const Foo\\X;\n\nnew Z(new Name(), X, bar());\n"
+    );
+}
+
 // ----- Rearrange -------------------------------------------------------------
 
 #[test]
