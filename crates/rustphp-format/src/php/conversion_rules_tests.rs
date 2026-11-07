@@ -251,3 +251,12 @@ fn tight_concatenation_of_variables_ending_in_digits_stays_tight() {
     let source = "<?php\n\n$a = $x1.'a'.$y2;\n";
     assert_eq!(fmt_with(source, &preset("Laravel")), source);
 }
+
+#[test]
+fn phpdoc_descriptions_below_their_tag_are_not_aligned() {
+    let style = preset("Symfony2");
+    let source = "<?php\n\n/**\n * Summary.\n *\n * @param string $route_name\n *   For page-specific help, use the route name.\n * @param \\Drupal\\RouteMatchInterface $route_match\n *   The current route match.\n *\n * @return array\n *   A render array.\n */\nfunction f($route_name, $route_match)\n{\n}\n";
+    let out = fmt_with(source, &style);
+    assert!(out.contains(" *   For page-specific help, use the route name.\n"), "{out}");
+    assert!(out.contains(" *   A render array.\n"), "{out}");
+}
