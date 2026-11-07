@@ -21,6 +21,19 @@ const WORKERS_PER_FILE: usize = 48;
 const MARKER: &str = "RUSTPHP_PHP_MILLION ";
 const MISSING: &str = "$missing_λ";
 
+/// Resident set size of this process in MiB (Linux; 0 elsewhere).
+fn rss_mb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+        / 1024
+}
+
 /// Real PHP declarations, typed calls, branches, loops and exception flow.
 /// Physical lines are counted from the generated source, not extrapolated from
 /// a tiny sample or padded with comments/blank lines.
@@ -207,6 +220,7 @@ fn php_million_line_project_preserves_native_diagnostics_and_bounded_retention()
             .unwrap();
         assert_eq!(&hit.file.path, path);
     }
+    let rss_index = rss_mb();
     let warm = Instant::now();
     let (warm_index, warm_stats) =
         pool.install(|| PhpIndex::build(&input, &ParserScanner, Some(&index)));
@@ -260,6 +274,7 @@ fn php_million_line_project_preserves_native_diagnostics_and_bounded_retention()
             .collect()
     });
     let inspection_ms = inspection.elapsed().as_secs_f64() * 1000.0;
+    let rss_inspection = rss_mb();
     assert_eq!(findings.len(), FILES);
     let (retained_source_files, retained_source_bytes) = source.retained();
     assert!(retained_source_files > 0 && retained_source_files <= FILES);
@@ -310,6 +325,7 @@ fn php_million_line_project_preserves_native_diagnostics_and_bounded_retention()
         );
     }
     let reinspect_ms = reinspection.elapsed().as_secs_f64() * 1000.0;
+    let rss_reinspect = rss_mb();
     drop(db);
     assert_eq!(
         source.retained(),
@@ -326,6 +342,7 @@ fn php_million_line_project_preserves_native_diagnostics_and_bounded_retention()
             "retained_source_files": retained_source_files, "retained_source_bytes": retained_source_bytes,
             "parse_cache_eviction_proven": true, "all_sources_released": true,
             "parallel_serial_equivalent": true, "analysis_workers": workers,
+            "rss_mb": {"index": rss_index, "inspection": rss_inspection, "reinspect": rss_reinspect},
             "phase_ms": {"generation": generation_ms, "parser": parser_ms, "index": index_ms,
                 "warm_index": warm_index_ms, "inspection": inspection_ms, "reinspect": reinspect_ms}
         })
