@@ -1930,7 +1930,8 @@ mod tests {
             eprintln!("SKIP Docker Xdebug: image {image} is not available");
             return;
         }
-        let dir = crate::run_context::tests::ScratchDir::new("php-docker-debug");
+        // A snap Docker cannot bind-mount /tmp: a mountable scratch project.
+        let dir = super::acceptance_tests::Scratch::new("php-docker-debug");
         let script = dir.0.join("calc.php");
         std::fs::write(
             &script,

@@ -35,10 +35,10 @@ fn tools_dir() -> PathBuf {
 }
 
 /// A project directory Docker can bind-mount; removed on drop.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let base = std::env::var_os("RUSTPHP_DOCKER_SCRATCH")
             .map(PathBuf::from)
             .unwrap_or_else(|| tools_dir().join("docker-scratch"));
