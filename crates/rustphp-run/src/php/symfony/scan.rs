@@ -551,3 +551,88 @@ pub fn templates(dir: &Path) -> Vec<String> {
     out.sort();
     out
 }
+
+/// `@BundleAlias` roots of the bundles registered in `config/bundles.php`,
+/// located through Composer's `vendor/composer/autoload_psr4.php` (the
+/// directory of the bundle class file, as `Kernel::locateResource` resolves
+/// it). Bounded, static and never executes PHP.
+pub fn bundle_roots(root: &Path) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    let Ok(bundles) = std::fs::read_to_string(root.join("config/bundles.php")) else {
+        return out;
+    };
+    let Ok(psr4) = std::fs::read_to_string(root.join("vendor/composer/autoload_psr4.php")) else {
+        return out;
+    };
+    if bundles.len() > 256 * 1024 || psr4.len() > 4 * 1024 * 1024 {
+        return out;
+    }
+    let vendor = root.join("vendor");
+    let mut prefixes: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    for line in psr4.lines().take(20_000) {
+        let line = line.trim();
+        let Some((key, value)) = line.split_once("=>") else {
+            continue;
+        };
+        let key = key.trim().trim_matches('\'').replace("\\\\", "\\");
+        let mut dirs = Vec::new();
+        for part in value.split(',') {
+            let part = part.trim().trim_end_matches("),").trim_end_matches(')');
+            let (base, rest) = if let Some(rest) = part.strip_prefix("$vendorDir . '") {
+                (vendor.clone(), rest)
+            } else if let Some(rest) = part.strip_prefix("$baseDir . '") {
+                (root.to_path_buf(), rest)
+            } else if let Some(rest) = part.strip_prefix("array($vendorDir . '") {
+                (vendor.clone(), rest)
+            } else if let Some(rest) = part.strip_prefix("array($baseDir . '") {
+                (root.to_path_buf(), rest)
+            } else {
+                continue;
+            };
+            let rest = rest.trim_end_matches('\'').trim_end_matches("')");
+            let rest = rest.trim_end_matches('\'');
+            dirs.push(base.join(rest.trim_start_matches('/')));
+        }
+        if !key.is_empty() && !dirs.is_empty() {
+            prefixes.push((key, dirs));
+        }
+    }
+    let mut seen = 0;
+    for piece in bundles.split("::class") {
+        if seen >= 128 {
+            break;
+        }
+        let fqn: String = piece
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '\\'))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let fqn = fqn.trim_start_matches('\\');
+        let Some(short) = fqn.rsplit('\\').next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        seen += 1;
+        let Some((prefix, dirs)) = prefixes
+            .iter()
+            .filter(|(prefix, _)| fqn.starts_with(prefix.as_str()))
+            .max_by_key(|(prefix, _)| prefix.len())
+        else {
+            continue;
+        };
+        let relative = format!("{}.php", fqn[prefix.len()..].replace('\\', "/"));
+        for dir in dirs {
+            let file = dir.join(&relative);
+            if file.is_file() {
+                if let Some(parent) = file.parent() {
+                    out.entry(short.to_string())
+                        .or_insert_with(|| parent.to_path_buf());
+                }
+                break;
+            }
+        }
+    }
+    out
+}

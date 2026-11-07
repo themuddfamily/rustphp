@@ -49,7 +49,22 @@ fn skeleton_is_detected_and_enabled() {
 fn routes_from_attributes_annotations_yaml_xml_and_php() {
     let Some(root) = skeleton_root() else { return };
     let (_, project) = source_project(&root);
-    assert!(!project.route_incomplete, "{:?}", project.errors);
+    // Only the logout route loader service is dynamic; bundle resources resolve.
+    assert!(
+        !project
+            .errors
+            .iter()
+            .any(|e| e.contains("Unresolved routing resource")
+                || e.contains("No routing import matches")),
+        "{:?}",
+        project.errors
+    );
+    assert!(project.route("_wdt").is_some(), "bundle PHP routes");
+    let roots = scan::bundle_roots(&root);
+    assert!(
+        roots["FrameworkBundle"].ends_with("symfony/framework-bundle"),
+        "{roots:?}"
+    );
     let by_name = |name: &str| {
         project
             .route(name)

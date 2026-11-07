@@ -534,3 +534,65 @@ fn external_directory_walks_do_not_follow_links_outside_declared_root() {
     assert_eq!(route(&inventory, "declared").path, "/declared");
     assert!(inventory.routes.iter().all(|route| route.name != "outside"));
 }
+
+#[test]
+fn registered_bundle_aliases_resolve_through_the_composer_psr4_map() {
+    let root = fixture(&[
+        (
+            "config/bundles.php",
+            "<?php\nreturn [\n    Acme\\DemoBundle\\AcmeDemoBundle::class => ['all' => true],\n    Missing\\NopeBundle::class => ['all' => true],\n];\n",
+        ),
+        (
+            "vendor/composer/autoload_psr4.php",
+            "<?php\n$vendorDir = dirname(__DIR__);\n$baseDir = dirname($vendorDir);\nreturn array(\n    'Acme\\\\DemoBundle\\\\' => array($vendorDir . '/acme/demo-bundle/src'),\n    'App\\\\' => array($baseDir . '/src'),\n);\n",
+        ),
+        (
+            "vendor/acme/demo-bundle/src/AcmeDemoBundle.php",
+            "<?php namespace Acme\\DemoBundle; class AcmeDemoBundle {}",
+        ),
+        (
+            "vendor/acme/demo-bundle/src/Resources/config/routing.xml",
+            "<routes><route id=\"acme_demo\" path=\"/demo\"/></routes>",
+        ),
+        (
+            "config/routes.yaml",
+            "acme:\n  resource: '@AcmeDemoBundle/Resources/config/routing.xml'\n  prefix: /bundle\nlogout:\n  resource: security.route_loader.logout\n  type: service\n",
+        ),
+    ]);
+    let roots = crate::php::symfony::scan::bundle_roots(root.path());
+    assert_eq!(roots.len(), 1, "{roots:?}");
+    assert!(roots["AcmeDemoBundle"].ends_with("acme/demo-bundle/src"));
+    let inventory = load(root.path(), &settings(), &[]);
+    assert_eq!(route(&inventory, "acme_demo").path, "/bundle/demo");
+    // The loader service is reported once and never scanned from disk.
+    assert!(inventory.incomplete);
+    assert!(
+        inventory
+            .errors
+            .iter()
+            .any(|e| e.contains("loader service security.route_loader.logout")),
+        "{:?}",
+        inventory.errors
+    );
+    assert!(!inventory
+        .errors
+        .iter()
+        .any(|e| e.contains("No routing import matches")));
+    // An explicit root still wins over the located bundle.
+    let mut configured = settings();
+    configured
+        .route_import_roots
+        .insert("AcmeDemoBundle".into(), "config".into());
+    std::fs::write(
+        root.path().join("config/routing.xml"),
+        "<routes><route id=\"local\" path=\"/local\"/></routes>",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("config/routes.yaml"),
+        "acme:\n  resource: '@AcmeDemoBundle/routing.xml'\n",
+    )
+    .unwrap();
+    let inventory = load(root.path(), &configured, &[]);
+    assert_eq!(route(&inventory, "local").path, "/local");
+}
