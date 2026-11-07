@@ -417,7 +417,8 @@ impl IdeApp {
             }
             if transforms_allowed
                 && (self.settings.save_actions.prettier.enabled
-                    || self.settings.save_actions.eslint.enabled)
+                    || self.settings.save_actions.eslint.enabled
+                    || self.settings.save_actions.stylelint.enabled)
             {
                 let source = candidate.text();
                 let output = self.prepare_web_save_candidate(&path, &source)?;

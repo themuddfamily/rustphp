@@ -236,6 +236,10 @@ pub(crate) struct Frontend {
     new_mapping: String,
     /// `(package.json, its scripts)` of the npm tool window.
     packages: Option<(PathBuf, Packages)>,
+    /// The last inspected JS/TS/Vue document (unresolved alias imports):
+    /// `(document, version, when)`; rechecked when edited or every 2 s so
+    /// created / deleted files are noticed.
+    js_inspected: Option<(rustphp_text::DocumentId, u64, std::time::Instant)>,
 }
 
 fn is_package_json(path: Option<&Path>) -> bool {
@@ -900,10 +904,73 @@ impl IdeApp {
         false
     }
 
+    /// Unresolved aliased imports (`@/components/Missing.vue`) of the active
+    /// JavaScript / TypeScript / Vue file, as framework diagnostics.
+    fn frontend_js_inspections(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some(tab) = self.tabs.get(i) else { return };
+        let Some(path) = tab.state.path.clone() else {
+            return;
+        };
+        let script = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext,
+                    "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "jsx" | "tsx" | "vue" | "svelte"
+                )
+            });
+        if !script || usize::from(tab.state.doc.len()) > 2 * 1024 * 1024 {
+            return;
+        }
+        let root = self.project_root();
+        if !path.starts_with(&root) {
+            return;
+        }
+        let key = (tab.state.doc.identity(), tab.state.doc.version());
+        if self
+            .frontend
+            .js_inspected
+            .is_some_and(|(document, version, when)| {
+                (document, version) == key && when.elapsed() < std::time::Duration::from_secs(2)
+            })
+        {
+            return;
+        }
+        self.frontend.js_inspected = Some((key.0, key.1, std::time::Instant::now()));
+        let text = tab.state.doc.text();
+        let diagnostics: Vec<rustphp_core::Diagnostic> =
+            frontend::js_import_problems(&root, &path, &text)
+                .into_iter()
+                .map(|p| {
+                    rustphp_core::Diagnostic::new(
+                        p.range,
+                        rustphp_core::Severity::Error,
+                        "JSUnresolvedImport",
+                        p.message,
+                    )
+                })
+                .collect();
+        let tab = &mut self.tabs[i];
+        let previous = tab
+            .state
+            .framework_diagnostics
+            .as_ref()
+            .filter(|(version, _)| *version == tab.state.doc.version())
+            .map(|(_, d)| d);
+        if previous != Some(&diagnostics) {
+            tab.state.framework_diagnostics = Some((tab.state.doc.version(), diagnostics));
+        }
+    }
+
     /// Per frame: fetched versions reopen the completion popup.
     pub(super) fn poll_frontend(&mut self) {
         if self.project.is_some() {
             self.sync_template_data_languages();
+        }
+        if self.project.is_some() && !self.project_safe_mode() {
+            self.frontend_js_inspections();
         }
         if self.project.is_none() || self.project_safe_mode() {
             if let Some((_, handle)) = self.frontend.versions_job.take() {
@@ -1904,6 +1971,61 @@ mod tests {
             app.tabs[app.active.unwrap()].state.path.as_deref(),
             Some(path.as_path())
         );
+    }
+
+    #[test]
+    fn javascript_alias_imports_follow_tsconfig_paths_and_report_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("resources/js/components/Foo.vue");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "<template><p /></template>").unwrap();
+        let target = target.canonicalize().unwrap();
+        std::fs::write(
+            root.join("vite.config.js"),
+            "import laravel from 'laravel-vite-plugin';\nexport default { plugins: [laravel({ input: ['resources/js/app.js'] })], resolve: { alias: { '@components': path.resolve(__dirname, 'resources/js/components') } } };",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("jsconfig.json"),
+            "{\n  // aliases\n  \"compilerOptions\": { \"paths\": { \"@/*\": [\"resources/js/*\"], } },\n}",
+        )
+        .unwrap();
+        let source = "import Foo from '@/components/Foo.vue';\nimport Bar from '@components/Bar.vue';\nimport Foo2 from '@components/Foo.vue';\n";
+        let mut app = app(root, "resources/js/app.js", source);
+        app.poll_frontend();
+        let i = app.active.unwrap();
+        let unresolved: Vec<_> = app.tabs[i]
+            .state
+            .diagnostics()
+            .into_iter()
+            .filter(|d| d.code == "JSUnresolvedImport")
+            .collect();
+        assert_eq!(unresolved.len(), 1, "{unresolved:?}");
+        let bar = source.find("@components/Bar").unwrap();
+        assert_eq!(usize::from(unresolved[0].range.start()), bar);
+        assert!(unresolved[0].message.contains("resources/js/components"));
+        // Creating the file clears the problem on the next periodic check.
+        std::fs::write(root.join("resources/js/components/Bar.vue"), "").unwrap();
+        app.frontend.js_inspected = None;
+        app.poll_frontend();
+        assert!(!app.tabs[i]
+            .state
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "JSUnresolvedImport"));
+
+        for needle in ["@/components/Foo", "@components/Foo"] {
+            app.open_file(&root.join("resources/js/app.js"));
+            assert!(
+                app.frontend_navigation(TextSize::new((source.find(needle).unwrap() + 2) as u32))
+            );
+            assert_eq!(
+                app.tabs[app.active.unwrap()].state.path.as_deref(),
+                Some(target.as_path()),
+                "{needle}"
+            );
+        }
     }
 
     #[test]
