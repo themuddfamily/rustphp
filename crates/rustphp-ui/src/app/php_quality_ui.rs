@@ -1180,6 +1180,7 @@ mod tests {
     /// A scratch project inside the quality-tool fixture (tools in `vendor/bin`).
     fn project() -> Option<(tempfile::TempDir, PathBuf)> {
         let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
+            .or_else(|| std::env::var_os("RUSTPHP_PHP_QUALITY_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p5qt"));
         if !fixture.join("vendor/bin/phpstan").is_file() {
@@ -1384,5 +1385,80 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(app.tabs[index].state.doc.text().contains("class Sample\n{"));
+    }
+
+    /// Editor annotations from PHP_CodeSniffer, PHPStan and PHP Mess Detector
+    /// on their lines, then the PHPMD suppression quick-fix applied in the
+    /// editor silences that rule on the next (save) run.
+    #[test]
+    fn annotations_from_several_tools_and_phpmd_suppression_quick_fix() {
+        let Some((_dir, root)) = project() else {
+            return;
+        };
+        let mut settings = QualityToolsSettings::default();
+        settings.tool_mut(QualityTool::Phpcs).enabled = true;
+        settings.tool_mut(QualityTool::Phpstan).enabled = true;
+        settings.tool_mut(QualityTool::Phpstan).level = "8".into();
+        settings.tool_mut(QualityTool::Phpmd).enabled = true;
+        settings.save(&root).unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        let file = root.join("src/Sample.php");
+        app.open_file(&file);
+        let index = app.active.unwrap();
+        let analyse = |app: &mut IdeApp| {
+            assert!(app.start_php_quality(index), "the on-the-fly tools start");
+            let deadline = Instant::now() + Duration::from_secs(180);
+            while !app.php_quality.jobs.is_empty() {
+                assert!(Instant::now() < deadline, "quality tools did not finish");
+                app.poll_php_quality();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            assert!(
+                app.php_quality.last_errors.is_empty(),
+                "{:?}",
+                app.php_quality.last_errors
+            );
+        };
+        analyse(&mut app);
+        let state = &mut app.tabs[index].state;
+        let lines: Vec<(String, usize)> = state
+            .diagnostics()
+            .iter()
+            .map(|d| (d.code.clone(), state.doc.line_of(d.range.start()) + 1))
+            .collect();
+        for expected in [
+            ("phpcs:PSR1.Methods.CamelCapsMethodName.NotCamelCaps", 10),
+            ("phpstan:return.type", 7),
+            ("phpmd:UnusedLocalVariable", 6),
+        ] {
+            assert!(
+                lines.contains(&(expected.0.to_string(), expected.1)),
+                "{expected:?} in {lines:?}"
+            );
+        }
+        let fixes = crate::app::analysis_jobs::current_quick_fixes(state).into_owned();
+        let fix = fixes
+            .iter()
+            .flat_map(|(_, f)| f.iter())
+            .find(|f| f.title == "Suppress with @SuppressWarnings(PHPMD.UnusedLocalVariable)")
+            .cloned()
+            .expect("PHPMD suppression quick-fix");
+        state.apply_text_edits(fix.edits, &fix.title);
+        let text = state.doc.text();
+        assert!(
+            text.contains("    /**\n     * @SuppressWarnings(PHPMD.UnusedLocalVariable)\n     */\n    public function bad("),
+            "{text}"
+        );
+        std::fs::write(&file, &text).unwrap();
+        app.tabs[index].state.doc.mark_saved();
+        analyse(&mut app);
+        let state = &app.tabs[index].state;
+        let codes: Vec<&str> = state
+            .diagnostics()
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect();
+        assert!(!codes.contains(&"phpmd:UnusedLocalVariable"), "{codes:?}");
+        assert!(codes.contains(&"phpstan:return.type"), "{codes:?}");
     }
 }
