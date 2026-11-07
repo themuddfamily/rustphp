@@ -342,7 +342,7 @@ pub fn reference_at(path: &Path, text: &str, offset: usize) -> Option<Reference>
         .find(|r| r.range.start <= offset && offset <= r.range.end)
 }
 
-fn references(path: &Path, text: &str) -> Vec<Reference> {
+pub(crate) fn references(path: &Path, text: &str) -> Vec<Reference> {
     let mut references = if is_yaml(path) {
         yaml_references(text)
     } else {

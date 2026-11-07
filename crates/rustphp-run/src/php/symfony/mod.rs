@@ -5,6 +5,7 @@
 pub mod container_json;
 pub mod context;
 pub mod extras;
+pub mod fixes;
 pub mod route_config;
 pub mod runtime;
 pub mod scan;
