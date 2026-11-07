@@ -218,7 +218,7 @@ pub fn search_with_db_cancellable(
                         .types
                         .type_of(&expression)
                         .filter(|ty| ty.is_known())
-                        .map(|ty| type_names(db, &ty, filter.subtype))
+                        .map(|ty| type_names(db, ty, filter.subtype))
                         .unwrap_or_default();
                     type_cache.borrow_mut().insert(key, value.clone());
                     value
