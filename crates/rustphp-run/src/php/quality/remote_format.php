@@ -24,8 +24,10 @@ try {
     unset($argument);
     // All tool chatter goes to stderr. Stdout belongs exclusively to the
     // formatted source, so warnings can never be inserted into the editor.
-    $process = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => STDERR, 2 => STDERR], $pipes);
+    // An empty, closed stdin pipe: PHP_CodeSniffer 4 reads a /dev/null stdin as source.
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => STDERR, 2 => STDERR], $pipes);
     if (!is_resource($process)) { throw new RuntimeException('Cannot start remote PHP formatter'); }
+    fclose($pipes[0]);
     // Enforce the deadline on the remote host too: losing the SSH channel
     // must not leave a formatter and its private staging file indefinitely.
     $deadline = microtime(true) + max(1, (int) $argv[4]);

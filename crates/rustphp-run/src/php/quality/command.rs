@@ -123,9 +123,7 @@ pub fn tool_args(
             if analyze {
                 args.extend(["--report=json".into(), "-q".into(), "--no-colors".into()]);
             } else {
-                // No `-q`: PHP_CodeSniffer 4's quiet phpcbf prints the fixed
-                // file to stdout instead of rewriting it.
-                args.push("--no-colors".into());
+                args.extend(["-q".into(), "--no-colors".into()]);
             }
             if !custom.is_empty() {
                 args.push(format!("--standard={custom}"));
@@ -347,6 +345,9 @@ pub fn tool_command(
     if !config.memory_limit.trim().is_empty() && tool != QualityTool::Phpstan {
         php_options.push(format!("-dmemory_limit={}", config.memory_limit.trim()));
     }
+    // PHP_CodeSniffer 4 treats a `/dev/null` stdin as source to fix (phpcbf
+    // then prints the file instead of rewriting it): give it an empty pipe.
+    let input = (tool == QualityTool::Phpcs).then(Vec::new);
     let mut argv: Vec<String> = php_options.clone();
     argv.push(executable.to_string_lossy().into_owned());
     argv.extend(tool_args.iter().cloned());
@@ -371,7 +372,7 @@ pub fn tool_command(
                 cwd: line.cwd.unwrap_or_else(|| root.to_path_buf()),
                 env: line.env,
                 password_key: line.password_key,
-                input: None,
+                input,
                 mapper: PathMapper::new(
                     mappings
                         .iter()
@@ -398,7 +399,7 @@ pub fn tool_command(
                 env: Vec::new(),
                 mapper: PathMapper::default(),
                 password_key: None,
-                input: None,
+                input,
             })
         }
     }
