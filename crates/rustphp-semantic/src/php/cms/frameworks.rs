@@ -461,4 +461,44 @@ namespace CodeIgniter\HTTP { class IncomingRequest {} }
             Some(PhpType::named("App\\Models\\UserModel"))
         );
     }
+
+    #[test]
+    fn live_inference_types_framework_factory_calls() {
+        let source = MemorySource::new();
+        source.insert(
+            "/p/lib.php",
+            r"<?php
+namespace Cake\ORM\Locator { trait LocatorAwareTrait { public function fetchTable(?string $alias = null): \Cake\ORM\Table {} } }
+namespace Cake\ORM { class Table {} }
+namespace Cake\Controller { class Controller { use \Cake\ORM\Locator\LocatorAwareTrait; } }
+namespace App\Model\Table { class ArticlesTable extends \Cake\ORM\Table {} }
+namespace yii { class BaseYii { /** @return object */ public static function createObject($type) {} } }
+namespace { class Yii extends \yii\BaseYii {} }
+namespace App { class Mailer {} }
+",
+        );
+        let text = r"<?php
+namespace App\Controller;
+class ArticlesController extends \Cake\Controller\Controller {
+    function index() { $articles = $this->fetchTable('Articles'); $articles; $m = \Yii::createObject(\App\Mailer::class); $m; }
+}
+";
+        source.insert("/p/src/Controller/ArticlesController.php", text);
+        let db = PhpDb::new(Arc::new(source));
+        db.add_extension(Arc::new(FrameworkPlugins {
+            cakephp: Some("App".into()),
+            yii: true,
+            ..Default::default()
+        }));
+        let path = Path::new("/p/src/Controller/ArticlesController.php");
+        let at = |needle: &str| {
+            let offset = text.find(needle).unwrap() + 1;
+            crate::php::query::type_at(&db, path, rustphp_core::TextSize::new(offset as u32))
+        };
+        assert_eq!(
+            at("$articles;"),
+            Some(PhpType::named("App\\Model\\Table\\ArticlesTable"))
+        );
+        assert_eq!(at("$m;"), Some(PhpType::named("App\\Mailer")));
+    }
 }
