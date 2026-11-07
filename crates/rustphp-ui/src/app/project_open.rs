@@ -539,6 +539,7 @@ mod tests {
             OpenDecision::NewWindow
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn startup_terminal_waits_for_selected_interpreter_and_honors_activation() {
         let dir = tempfile::tempdir().unwrap();

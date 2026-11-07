@@ -949,8 +949,6 @@ impl IdeApp {
         let (installed, vulnerabilities) = self
             .packages_panel
             .inspection_snapshot(interpreter.as_deref());
-        #[cfg(not(feature = "python"))]
-        let (installed, vulnerabilities) = (None, Vec::new());
         let policy = rustphp_analysis::inspections::infrastructure::Policy::from_settings(
             &s.inspections.profiles,
             self.project.as_ref().map(|p| p.root.as_path()),
@@ -961,6 +959,7 @@ impl IdeApp {
         #[cfg_attr(not(feature = "python"), allow(unused_mut))]
         let mut framework = rustphp_analysis::inspections::framework_tools::Inputs {
             root: self.project.as_ref().map(|p| p.root.clone()),
+            #[cfg(feature = "python")]
             namespace_roots: self
                 .project
                 .as_ref()
@@ -983,9 +982,12 @@ impl IdeApp {
             document_policy: policy.clone(),
             disabled: s.inspections.disabled_inspections.clone(),
             trusted: !project_safe_mode && !self.tabs.iter().any(|t| t.state.doc.is_modified()),
+            #[cfg(feature = "python")]
             interpreter_checked: self.project.is_some(),
             interpreter,
+            #[cfg(feature = "python")]
             installed,
+            #[cfg(feature = "python")]
             vulnerabilities,
             schema_mappings: s
                 .data_files
@@ -994,6 +996,7 @@ impl IdeApp {
                 .filter(|mapping| mapping.enabled)
                 .map(|mapping| (mapping.pattern.clone(), mapping.schema.clone()))
                 .collect(),
+            #[cfg(feature = "python")]
             template_directories: self
                 .project
                 .as_ref()
@@ -1020,8 +1023,6 @@ impl IdeApp {
                         .collect()
                 })
                 .unwrap_or_default(),
-            #[cfg(not(feature = "python"))]
-            static_directories: Vec::new(),
             #[cfg(feature = "python")]
             template_engine: self
                 .project

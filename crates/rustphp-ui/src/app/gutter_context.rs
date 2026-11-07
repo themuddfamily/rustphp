@@ -92,12 +92,16 @@ impl IdeApp {
                 return;
             };
             if !path.is_dir()
-                && !path
-                    .extension()
-                    .is_some_and(|extension| extension == "py" || extension == "pyw")
+                && !path.extension().is_some_and(|extension| {
+                    cfg!(feature = "python") && (extension == "py" || extension == "pyw")
+                })
                 && !rustphp_run::php::is_php_script(&path)
             {
-                self.set_status("Select a PHP or Python file or a test directory");
+                self.set_status(if cfg!(feature = "python") {
+                    "Select a PHP or Python file or a test directory"
+                } else {
+                    "Select a PHP file or a test directory"
+                });
                 return;
             }
             let Some(stamp) = run_context::PathStamp::read(&path) else {
@@ -106,6 +110,10 @@ impl IdeApp {
             };
             let owner = self.context_run_owner();
             let configuration = run_context::config_for_path(&owner.root, &path);
+            if !run_context::offers_context_run(&owner.root, &path, &configuration) {
+                self.set_status("Nothing to run for the selection");
+                return;
+            }
             self.project_context_request(PathRequest {
                 owner,
                 path,

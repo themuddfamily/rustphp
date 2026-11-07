@@ -681,6 +681,7 @@ mod tests {
         (console.unwrap(), view, texts)
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn console_and_sciview_table_stay_in_their_own_rectangles() {
         let mut view = Workspace::default();
@@ -751,6 +752,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn safe_mode_refresh_keeps_snapshot_and_explains_without_contacting_kernel() {
         let mut app = IdeApp::new(Settings::default(), None);

@@ -1999,6 +1999,11 @@ fn pep8_rule(id: &str) -> Option<&'static Inspection> {
 fn pep8_rule(_id: &str) -> Option<&'static Inspection> {
     None
 }
+/// The profile id a reported code is configured under. With the `python`
+/// feature, the parser's `syntax` code answers to `PySyntaxError` and every
+/// `PEP8:Exxx`/`PEP8:Wxxx` code to `PyPep8`; PHP-only builds register neither
+/// Python id, so every code is its own profile id.
+#[cfg(feature = "python")]
 pub fn canonical_id(code: &str) -> &str {
     if code == "syntax" {
         "PySyntaxError"
@@ -2008,11 +2013,14 @@ pub fn canonical_id(code: &str) -> &str {
         code
     }
 }
+#[cfg(not(feature = "python"))]
+pub fn canonical_id(code: &str) -> &str {
+    code
+}
+/// Whether a reported `code` belongs to the inspection `selected` in a
+/// profile or Problems view filter (`*` selects every inspection).
 pub fn matches_inspection(selected: &str, code: &str) -> bool {
-    selected == "*"
-        || selected == code
-        || (selected == "PyPep8" && code.starts_with("PEP8:"))
-        || (selected == "PySyntaxError" && code == "syntax")
+    selected == "*" || selected == code || canonical_id(code) == selected
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Policy {
@@ -2068,7 +2076,7 @@ impl Policy {
             if level == HighlightingLevel::None {
                 return false;
             }
-            if matches!(code, "syntax" | "PySyntaxError") {
+            if code == "syntax" || (cfg!(feature = "python") && code == "PySyntaxError") {
                 return true;
             }
             if level == HighlightingLevel::Syntax {
@@ -2093,6 +2101,8 @@ impl Policy {
         let name = self.rule(code)?.severity.as_ref()?;
         self.severities.severity(name).map(|_| name.clone())
     }
+    /// The PEP 8 E501 line length configured in the profile.
+    #[cfg(feature = "python")]
     pub fn line_length(&self, fallback: usize) -> usize {
         self.rule("PEP8:E501")
             .and_then(|rule| rule.options.get("max_line_length"))

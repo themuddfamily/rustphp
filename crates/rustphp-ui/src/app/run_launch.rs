@@ -1913,6 +1913,7 @@ impl IdeApp {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).
     #[test]

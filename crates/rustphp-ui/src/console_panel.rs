@@ -2163,6 +2163,7 @@ mod console_preferences_tests {
 #[cfg(test)]
 mod scientific_console_tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn variables_pane_hides_ipython_internals_until_special_variables_are_shown() {
         let mut console = PythonConsole::default();

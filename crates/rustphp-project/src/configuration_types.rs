@@ -1373,6 +1373,7 @@ mod tests {
         ];
         assert_eq!(RunConfig::split_args(&quote_arguments(&args)), args);
     }
+    #[cfg(feature = "python")]
     #[test]
     fn targets_keywords_and_additional_arguments_are_not_lost_or_duplicated() {
         let mut spec = ConfigurationSpec::new(ConfigurationType::Pytest);

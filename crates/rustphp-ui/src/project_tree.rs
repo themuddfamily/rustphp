@@ -2211,10 +2211,9 @@ impl ProjectTree {
                 }
             });
             if entry.is_dir
-                || entry
-                    .path
-                    .extension()
-                    .is_some_and(|extension| extension == "py" || extension == "pyw")
+                || entry.path.extension().is_some_and(|extension| {
+                    cfg!(feature = "python") && (extension == "py" || extension == "pyw")
+                })
                 || rustphp_run::php::is_php_script(&entry.path)
             {
                 if let Some(stamp) = stamp {
@@ -2232,8 +2231,17 @@ impl ProjectTree {
                             ui.data_mut(|data| data.insert_temp(cache_id, configuration.clone()));
                             configuration
                         });
-                    for &context_action in crate::run_context::ContextAction::for_path(&entry.path)
-                    {
+                    let offered = crate::run_context::offers_context_run(
+                        &self.root,
+                        &entry.path,
+                        &configuration,
+                    );
+                    let actions: &[crate::run_context::ContextAction] = if offered {
+                        crate::run_context::ContextAction::for_path(&entry.path)
+                    } else {
+                        &[]
+                    };
+                    for &context_action in actions {
                         let label = match context_action {
                             crate::run_context::ContextAction::Launch(mode) => {
                                 format!("{} '{}'", mode.label(), configuration.name)

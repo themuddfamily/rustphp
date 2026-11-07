@@ -423,6 +423,7 @@ pub fn resolve(spec: &str, project: &Path, ide: &Settings) -> Result<Profile, St
 mod tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn registered_type_contracts_follow_the_type_checker_profile_group() {
         let mut groups = InspectionSettings {

@@ -766,6 +766,7 @@ mod tests {
         let script = new_config(ConfigurationType::PhpScript, root, &[]);
         assert_eq!(configuration_group(&script), "PHP Script");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn servers_are_grouped_by_actual_launch_semantics() {
         let mut config = RunConfig {

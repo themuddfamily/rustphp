@@ -773,7 +773,7 @@ fn discover_candidates(
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
 
@@ -812,6 +812,7 @@ mod tests {
             .any(|e| e.file_name().to_string_lossy().ends_with(".ran"))
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn untrusted_project_envs_are_not_candidates() {
         let root = fake_project("untrusted");
@@ -993,6 +994,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[cfg(unix)]
     #[test]
     fn untrusted_recorded_external_provider_is_never_executed() {

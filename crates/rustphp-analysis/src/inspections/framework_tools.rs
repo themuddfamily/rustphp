@@ -42,10 +42,16 @@ impl std::hash::Hash for SchemaSnapshot {
     }
 }
 
+/// Context captured by clients for framework/tool inspections. Fields that
+/// only feed Python consumers (Django/Jinja templates, pytest fixtures,
+/// interpreter package catalogues, namespace packages) exist only with the
+/// `python` feature; the PHP-only build keeps the language-neutral document,
+/// schema, template-highlighting, SQL and copyright inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Inputs {
     pub root: Option<PathBuf>,
     pub trusted: bool,
+    #[cfg(feature = "python")]
     pub namespace_roots: Vec<PathBuf>,
     pub warn_non_ascii_paths: bool,
     pub check_unused_ignore_patterns: bool,
@@ -54,34 +60,55 @@ pub struct Inputs {
     pub document_tools_generation: u64,
     pub project_revision: u64,
     pub sql_dialect: Option<String>,
+    #[cfg(feature = "python")]
     pub django_complete: bool,
+    #[cfg(feature = "python")]
     pub django_template_engine: bool,
     pub template_engine: String,
     pub template_data_language: String,
+    #[cfg(feature = "python")]
     pub template_directories: Vec<PathBuf>,
+    #[cfg(feature = "python")]
     pub static_directories: Vec<PathBuf>,
+    #[cfg(feature = "python")]
     pub template_tags: Vec<String>,
+    #[cfg(feature = "python")]
     pub template_libraries: Vec<(String, Vec<String>, Vec<String>)>,
+    #[cfg(feature = "python")]
     pub template_filters: Vec<String>,
+    #[cfg(feature = "python")]
     pub url_names: Vec<String>,
+    #[cfg(feature = "python")]
     pub settings_keys: Vec<String>,
+    #[cfg(feature = "python")]
     pub pending_migrations: Vec<String>,
+    #[cfg(feature = "python")]
     pub model_issues: Vec<(String, String, String)>,
+    #[cfg(feature = "python")]
     pub web_issues: Vec<(String, usize, String, String)>,
     pub document_policy: Option<super::infrastructure::Policy>,
     pub disabled: Vec<String>,
+    #[cfg(feature = "python")]
     /// False for library/CLI callers which did not capture interpreter selection.
     pub interpreter_checked: bool,
+    #[cfg(feature = "python")]
     pub interpreter_valid: Option<bool>,
+    #[cfg(feature = "python")]
     pub marker_environment: Vec<(String, String)>,
+    #[cfg(feature = "python")]
     pub active_extras: Vec<String>,
     pub interpreter: Option<PathBuf>,
+    #[cfg(feature = "python")]
     /// None means not loaded; an empty captured catalogue means no distributions.
     pub installed: Option<Vec<(String, String)>>,
+    #[cfg(feature = "python")]
     /// Already fetched advisories (package, affected installed version, advisory).
     pub vulnerabilities: Vec<(String, String, String)>,
+    #[cfg(feature = "python")]
     pub registered_marks: Vec<String>,
+    #[cfg(feature = "python")]
     pub plugin_fixtures: Vec<String>,
+    #[cfg(feature = "python")]
     /// Complete plugin fixture inventory; without it unknown plugin fixtures are
     /// not diagnosed simply because a plugin is unavailable to static discovery.
     pub fixtures_complete: bool,

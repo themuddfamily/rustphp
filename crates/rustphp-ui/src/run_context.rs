@@ -609,6 +609,64 @@ pub fn config_for_path(root: &Path, path: &Path) -> RunConfig {
     )
 }
 
+/// Whether the Project view should offer Run / Debug / Profile / Coverage
+/// entries for `path` resolved to `configuration`. Python test runners are
+/// never offered by the PHP-only build, and the Python-enabled build offers
+/// pytest for a directory of a Composer (PHP) project only when that
+/// directory holds Python sources, so PHP source roots do not read
+/// "Run 'pytest in src'".
+pub fn offers_context_run(root: &Path, path: &Path, configuration: &RunConfig) -> bool {
+    match &configuration.kind {
+        RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. } => {
+            python_tests_offered(root, path)
+        }
+        RunConfigKind::Python { .. } | RunConfigKind::PythonModule { .. } => {
+            cfg!(feature = "python")
+        }
+        _ => true,
+    }
+}
+
+#[cfg(not(feature = "python"))]
+fn python_tests_offered(_root: &Path, _path: &Path) -> bool {
+    false
+}
+
+#[cfg(feature = "python")]
+fn python_tests_offered(root: &Path, path: &Path) -> bool {
+    !path.is_dir() || !root.join("composer.json").is_file() || dir_has_python_sources(path)
+}
+
+/// Bounded scan (a few levels, a few thousand entries) for `.py` files.
+#[cfg(feature = "python")]
+fn dir_has_python_sources(dir: &Path) -> bool {
+    let mut pending = vec![(dir.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 4000 {
+                return false;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if depth < 4 && !name.starts_with('.') && name != "vendor" && name != "node_modules"
+                {
+                    pending.push((path, depth + 1));
+                }
+            } else if name.ends_with(".py") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// True when Project view entries at `path` can run tests (directories and
 /// test files): the menu then reads "Run 'pytest in …'".
 pub fn runs_tests(root: &Path, path: &Path) -> bool {
@@ -640,6 +698,37 @@ pub fn target_path(root: &Path, target: &str) -> PathBuf {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn php_source_roots_offer_no_pytest_context_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(root.path().join("composer.json"), r#"{"name":"acme/app"}"#).unwrap();
+        std::fs::write(src.join("Kernel.php"), "<?php\nclass Kernel {}\n").unwrap();
+        for dir in [root.path(), src.as_path()] {
+            let cfg = config_for_path(root.path(), dir);
+            assert!(
+                !offers_context_run(root.path(), dir, &cfg),
+                "{} must not offer {:?}",
+                dir.display(),
+                cfg.name
+            );
+        }
+        let php = src.join("Kernel.php");
+        assert!(offers_context_run(
+            root.path(),
+            &php,
+            &config_for_path(root.path(), &php)
+        ));
+        let script = root.path().join("tool.py");
+        std::fs::write(&script, "print(1)\n").unwrap();
+        assert_eq!(
+            offers_context_run(root.path(), &script, &config_for_path(root.path(), &script)),
+            cfg!(feature = "python"),
+            "Python scripts run only in the Python-enabled build"
+        );
+    }
 
     #[test]
     fn php_files_run_as_php_scripts() {
@@ -993,6 +1082,7 @@ if __name__ == "__main__":
         assert!(runs_tests(root, &root.join("tests")) && !runs_tests(root, &root.join("main.py")));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn doctest_configuration() {
         let cfg = doctest_config(Path::new("/proj/lib.py"));

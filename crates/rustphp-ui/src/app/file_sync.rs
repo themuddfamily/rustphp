@@ -651,6 +651,7 @@ mod tests {
             "test edit",
         );
     }
+    #[cfg(feature = "python")]
     #[test]
     fn python_save_rejects_editorconfig_utf16_but_cython_reload_is_generic() {
         let dir = Scratch::new();

@@ -669,7 +669,22 @@ mod tests {
         );
         assert_eq!(client.request("attach", json!({})).unwrap(), 2);
         std::thread::sleep(Duration::from_millis(300));
-        let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        // The released port can be briefly held by a concurrent socket (the
+        // client's own retrying connect, or a parallel test): retry the bind.
+        let listener = {
+            let mut attempt = 0;
+            loop {
+                match TcpListener::bind(format!("127.0.0.1:{port}")) {
+                    Ok(listener) => break listener,
+                    Err(error) if attempt < 100 => {
+                        attempt += 1;
+                        let _ = error;
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => panic!("bind 127.0.0.1:{port}: {error}"),
+                }
+            }
+        };
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let first = read_frame(&mut reader);
@@ -739,7 +754,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod reverse_peer_tests {
     use super::*;
     use std::io::Read;

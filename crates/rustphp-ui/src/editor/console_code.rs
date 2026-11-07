@@ -490,6 +490,7 @@ mod tests {
         assert_eq!(fragment_at_caret(&mut s), sent("print('hi')", Some((1, 0))));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn python_literals_and_runfile_commands() {
         assert_eq!(py_str_literal("plain"), "'plain'");

@@ -790,6 +790,7 @@ mod ci_tests {
             assert!(!crate::opens_window(&parse(arguments).unwrap().command));
         }
     }
+    #[cfg(feature = "python")]
     #[test]
     fn ci_keeps_exact_framework_argv_and_environment_values() {
         let cli = parse([

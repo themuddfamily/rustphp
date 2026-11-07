@@ -787,6 +787,7 @@ class TestTimeout(unittest.TestCase):
         std::thread::sleep(Duration::from_secs(3));
         assert!(!marker.exists(), "test descendant survived timeout");
     }
+    #[cfg(feature = "python")]
     #[test]
     fn report_failure_is_nonzero_and_settings_preserve_exact_quoted_arguments() {
         let directory = tempfile::tempdir().unwrap();

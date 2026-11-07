@@ -197,11 +197,15 @@ impl Cache {
                     })
                     .collect()
             } else {
+                #[cfg(feature = "python")]
+                let django_templates = inputs.django_template_engine;
+                #[cfg(not(feature = "python"))]
+                let django_templates = false;
                 parse(
                     &source,
                     language,
                     path,
-                    inputs.django_template_engine,
+                    django_templates,
                     key.ini_interpreter.as_deref(),
                 )
             };

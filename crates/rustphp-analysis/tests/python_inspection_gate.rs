@@ -132,3 +132,17 @@ fn php_only_registry_has_no_python_groups_or_codes() {
     assert!(infrastructure::inspection("PEP8:E999").is_none());
     assert_eq!(infrastructure::REGISTRY.len(), 23);
 }
+
+#[test]
+fn syntax_and_pep8_code_equivalence_exists_only_with_python() {
+    use rustphp_analysis::inspections::infrastructure::{canonical_id, matches_inspection};
+    let python = cfg!(feature = "python");
+    assert_eq!(canonical_id("syntax") == "PySyntaxError", python);
+    assert_eq!(canonical_id("PEP8:E501") == "PyPep8", python);
+    assert_eq!(matches_inspection("PyPep8", "PEP8:E501"), python);
+    assert_eq!(matches_inspection("PySyntaxError", "syntax"), python);
+    assert!(matches_inspection("syntax", "syntax"));
+    assert!(matches_inspection("*", "PhpUndefinedVariable"));
+    assert!(!matches_inspection("PEP8:E225", "PEP8:E501"));
+    assert_eq!(canonical_id("PhpUndefinedVariable"), "PhpUndefinedVariable");
+}

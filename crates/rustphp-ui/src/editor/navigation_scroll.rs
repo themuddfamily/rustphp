@@ -61,6 +61,7 @@ mod tests {
     use super::*;
     use crate::editor::{Caret, Language};
     use rustphp_core::{Position, TextSize};
+    #[cfg(feature = "python")]
     #[test]
     fn actual_python_page_movement_tracks_viewport_goal_unicode_and_selection() {
         let source="@decorate(\n    'α',\n)\ndef outer():\n    if True:\n        value = (\n            '界'\n        )\n        return value\noutside = 0";

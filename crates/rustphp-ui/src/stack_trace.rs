@@ -548,6 +548,7 @@ mod tests {
     const PHP: &str = include_str!("fixtures/stack_trace/php.txt");
     const PHP_FRAMEWORK_HTML: &str = include_str!("fixtures/stack_trace/php_framework_html.html");
     const NATIVE: &str = include_str!("fixtures/stack_trace/native.txt");
+    #[cfg(feature = "python")]
     #[test]
     fn python_chains_windows_paths_and_faulthandler_threads_keep_source_lines() {
         let parsed = parse(PYTHON);
