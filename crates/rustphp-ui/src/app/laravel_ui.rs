@@ -1902,8 +1902,9 @@ mod tests {
         assert!(opened.ends_with("app/Routing/Router.php"), "{opened:?}");
         let caret = usize::from(app.tabs[i].state.primary().head());
         let method = router.find("function get").unwrap() + "function ".len();
+        // The method name is selected; the caret sits at either end of it.
         assert!(
-            (method..method + 3).contains(&caret),
+            (method..=method + 3).contains(&caret),
             "caret {caret} is not on Router::get ({method})"
         );
     }
