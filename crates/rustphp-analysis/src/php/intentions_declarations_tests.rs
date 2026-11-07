@@ -270,5 +270,9 @@ fn debug_enum_match() {
             }
         }
     }
+    let options = Options { level: Some((8, 2)), ..Default::default() };
+    let at = text.find("match").unwrap();
+    let actions = intentions_at(&db, path, TextSize::from(at as u32), &options, &|_| Vec::new());
+    eprintln!("titles {:?}", actions.iter().map(|a| &a.title).collect::<Vec<_>>());
     panic!("debug");
 }

@@ -233,14 +233,14 @@ impl Cx<'_> {
     /// the arms do not name yet (`Case => null,` stubs).
     pub(super) fn enum_match_arms(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
         let Some(matched) = ast::MatchExpr::cast(node.clone()) else {
-            return;
+            { eprintln!("DBG return 1"); return; }
         };
         let Some(subject) = matched.subject() else {
-            return;
+            { eprintln!("DBG return 2"); return; }
         };
         let arms: Vec<ast::MatchArm> = matched.arms().collect();
         if arms.iter().any(|a| a.is_default()) {
-            return;
+            { eprintln!("DBG return 3"); return; }
         }
         // The enum is the one every arm names; the subject's type, when
         // known, must agree.
@@ -251,19 +251,19 @@ impl Cx<'_> {
             let exprs = arm.exprs();
             for condition in exprs.iter().take(exprs.len().saturating_sub(1)) {
                 let Expr::ClassConstFetch(fetch) = condition else {
-                    return;
+                    { eprintln!("DBG return 4"); return; }
                 };
                 let (Some(class_node), Some(case)) = (fetch.class(), fetch.name()) else {
-                    return;
+                    { eprintln!("DBG return 5"); return; }
                 };
                 let Some(resolved) = self.class_name_at(&class_node) else {
-                    return;
+                    { eprintln!("DBG return 6"); return; }
                 };
                 if case.name().eq_ignore_ascii_case("class") {
-                    return;
+                    { eprintln!("DBG return 7"); return; }
                 }
                 match &fqn {
-                    Some(known) if !known.eq_ignore_ascii_case(&resolved) => return,
+                    Some(known) if !known.eq_ignore_ascii_case(&resolved) => { eprintln!("DBG return match"); return }
                     Some(_) => {}
                     None => fqn = Some(resolved),
                 }
@@ -273,17 +273,17 @@ impl Cx<'_> {
         }
         let Some(fqn) = fqn else { return };
         let Some(class) = self.db.class(&fqn) else {
-            return;
+            { eprintln!("DBG return 8"); return; }
         };
         if class.kind != ClassKind::Enum {
-            return;
+            { eprintln!("DBG return 9"); return; }
         }
         if let Some(PhpType::Named {
             fqn: subject_fqn, ..
         }) = self.type_of(subject.syntax()).map(|t| t.without_null())
         {
             if !subject_fqn.eq_ignore_ascii_case(&fqn) {
-                return;
+                { eprintln!("DBG return 10"); return; }
             }
         }
         let missing: Vec<&str> = class
@@ -293,7 +293,7 @@ impl Cx<'_> {
             .map(|c| c.name.as_str())
             .collect();
         if missing.is_empty() {
-            return;
+            { eprintln!("DBG return 11"); return; }
         }
         let written_class = written_class.unwrap_or_else(|| {
             let names = self.names(node);
@@ -303,7 +303,7 @@ impl Cx<'_> {
             .filter(|t| t.kind().token() == Some(T::RBrace))
             .last()
         else {
-            return;
+            { eprintln!("DBG return 12"); return; }
         };
         let last_arm = arms.last().map(|a| trimmed(a.syntax()).0.end());
         let multiline = node.text().to_string().contains('\n');
