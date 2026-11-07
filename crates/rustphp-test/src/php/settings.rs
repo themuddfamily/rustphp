@@ -35,6 +35,33 @@ pub struct PhpTestFrameworkDefaults {
     pub coverage_driver: CoverageDriver,
     /// ParaTest / `pest --parallel`.
     pub parallel: bool,
+    /// Codeception executable and default `codeception.yml`.
+    #[serde(skip_serializing_if = "RunnerDefaults::is_empty")]
+    pub codeception: RunnerDefaults,
+    /// Behat executable and default `behat.yml`.
+    #[serde(skip_serializing_if = "RunnerDefaults::is_empty")]
+    pub behat: RunnerDefaults,
+    /// PHPSpec executable and default `phpspec.yml`.
+    #[serde(skip_serializing_if = "RunnerDefaults::is_empty")]
+    pub phpspec: RunnerDefaults,
+    /// Infection executable and default `infection.json5`.
+    #[serde(skip_serializing_if = "RunnerDefaults::is_empty")]
+    pub infection: RunnerDefaults,
+}
+
+/// Executable and default configuration file of a report-based framework
+/// (blank: `vendor/bin/<tool>` and the tool's own discovery).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunnerDefaults {
+    pub executable: String,
+    pub configuration: String,
+}
+
+impl RunnerDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.executable.trim().is_empty() && self.configuration.trim().is_empty()
+    }
 }
 
 /// Project defaults retain their legacy flat JSON representation. An absent
@@ -74,6 +101,35 @@ pub fn effective_interpreter(
             .map(Some)
             .ok_or_else(|| format!("PHP interpreter '{}' is not configured", explicit.trim()))
     }
+}
+
+/// [`resolve_options`] for any PHP framework: PHPUnit/Pest use their library
+/// profile, the report-based frameworks their executable and configuration.
+pub fn resolve_framework_options(
+    root: &Path,
+    framework: crate::Framework,
+    options: &mut PhpTestOptions,
+) -> Result<Option<rustphp_project::php::PhpInterpreter>, String> {
+    use crate::Framework;
+    if matches!(framework, Framework::PhpUnit | Framework::Pest) {
+        return resolve_options(root, framework == Framework::Pest, options);
+    }
+    let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
+    let selected = effective_interpreter(&registry, &options.interpreter)?;
+    if !options.framework_defaults_applied {
+        let settings = PhpTestFrameworks::load(root);
+        let profile = settings.effective(selected.as_ref().map(|i| i.name.as_str()));
+        if let Some(tool) = profile.runner_defaults(framework) {
+            let path = |text: &str| (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
+            if options.runner.is_none() {
+                options.runner = path(&tool.executable);
+            }
+            if options.configuration.is_none() {
+                options.configuration = path(&tool.configuration);
+            }
+        }
+    }
+    Ok(selected)
 }
 
 /// Resolve and snapshot defaults for every launch path, including gutter runs.
@@ -151,6 +207,54 @@ impl PhpTestFrameworks {
 }
 
 impl PhpTestFrameworkDefaults {
+    /// The executable/configuration defaults of a report-based framework.
+    pub fn runner_defaults(&self, framework: crate::Framework) -> Option<&RunnerDefaults> {
+        use crate::Framework;
+        match framework {
+            Framework::Codeception => Some(&self.codeception),
+            Framework::Behat => Some(&self.behat),
+            Framework::PhpSpec => Some(&self.phpspec),
+            Framework::Infection => Some(&self.infection),
+            _ => None,
+        }
+    }
+
+    /// The process options of a run configuration of `framework`: PHPUnit and
+    /// Pest use [`Self::options`]; the other frameworks take their own
+    /// executable and default configuration file (blank values keep them).
+    pub fn framework_options(
+        &self,
+        framework: crate::Framework,
+        configuration: &str,
+        bootstrap: &str,
+        groups: &str,
+        suite: &str,
+    ) -> PhpTestOptions {
+        let Some(tool) = self.runner_defaults(framework) else {
+            return self.options(
+                framework == crate::Framework::Pest,
+                configuration,
+                bootstrap,
+                groups,
+                suite,
+            );
+        };
+        let path = |text: &str| (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
+        PhpTestOptions {
+            runner: path(&tool.executable),
+            configuration: path(configuration).or_else(|| path(&tool.configuration)),
+            bootstrap: path(bootstrap),
+            test_suite: suite.trim().to_string(),
+            groups: groups
+                .split(',')
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .map(str::to_string)
+                .collect(),
+            ..Default::default()
+        }
+    }
+
     /// Merge only unset values. Resolved options are snapshots for reruns;
     /// coverage, profiling, debug and explicit run configuration fields survive.
     pub fn apply(&self, pest: bool, options: &mut PhpTestOptions) {

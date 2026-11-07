@@ -288,10 +288,10 @@ impl TestPanel {
         if !framework.is_php() {
             return Err("Python test execution requires the python feature".into());
         }
-        if matches!(framework, Framework::PhpUnit | Framework::Pest) {
-            rustphp_test::php::settings::resolve_options(
+        if framework.is_php() {
+            rustphp_test::php::settings::resolve_framework_options(
                 root,
-                framework == Framework::Pest,
+                framework,
                 options.php.get_or_insert_with(Default::default),
             )?;
         }

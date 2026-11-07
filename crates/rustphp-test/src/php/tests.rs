@@ -617,3 +617,97 @@ fn spec_and_cest_navigation_and_templates() {
     assert!(new.file().ends_with("CalcCest.php"));
     assert_eq!(discover_phpunit(&cest, "tests/CalcCest.php")[0].1.len(), 1);
 }
+
+#[test]
+fn report_frameworks_take_configured_executable_configuration_suite_and_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut settings = settings::PhpTestFrameworks::default();
+    settings.codeception = settings::RunnerDefaults {
+        executable: "tools/codecept.phar".into(),
+        configuration: "ci/codeception.yml".into(),
+    };
+    settings.phpspec.configuration = "phpspec.ci.yml".into();
+    settings.infection.executable = "tools/infection.phar".into();
+    settings.save(root).unwrap();
+    let saved = std::fs::read_to_string(settings::settings_path(root)).unwrap();
+    assert!(
+        !saved.contains("\"behat\""),
+        "empty tools are omitted: {saved}"
+    );
+    // Gutter/rerun options resolve the tool profile once.
+    let mut options = PhpTestOptions::default();
+    settings::resolve_framework_options(root, Framework::Codeception, &mut options).unwrap();
+    assert_eq!(options.runner, Some("tools/codecept.phar".into()));
+    assert_eq!(options.configuration, Some("ci/codeception.yml".into()));
+    let mut explicit = PhpTestOptions {
+        configuration: Some("own.yml".into()),
+        ..Default::default()
+    };
+    settings::resolve_framework_options(root, Framework::Codeception, &mut explicit).unwrap();
+    assert_eq!(explicit.configuration, Some("own.yml".into()));
+    // Run configuration fields override the defaults.
+    let profile = settings.effective(None);
+    let mut codecept =
+        profile.framework_options(Framework::Codeception, "", "", "slow, db", "Unit");
+    assert_eq!(codecept.configuration, Some("ci/codeception.yml".into()));
+    codecept.coverage = None;
+    let out = root.join("out");
+    let (_, args, _, _) = report_command(
+        Framework::Codeception,
+        Path::new("php"),
+        root,
+        &[],
+        &[],
+        &codecept,
+        true,
+        &out,
+    )
+    .unwrap();
+    assert_eq!(args[0], root.join("tools/codecept.phar").to_string_lossy());
+    let joined = args.join(" ");
+    assert!(joined.contains("-c ci/codeception.yml"), "{joined}");
+    assert!(joined.contains("-g slow -g db"), "{joined}");
+    assert_eq!(args.last().unwrap(), "Unit", "{joined}");
+    let spec = profile.framework_options(Framework::PhpSpec, "", "", "", "");
+    std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+    std::fs::write(root.join("vendor/bin/phpspec"), "").unwrap();
+    let (_, args, _, _) = report_command(
+        Framework::PhpSpec,
+        Path::new("php"),
+        root,
+        &[],
+        &[],
+        &spec,
+        true,
+        &out,
+    )
+    .unwrap();
+    assert!(
+        args.contains(&"--config=phpspec.ci.yml".to_string()),
+        "{args:?}"
+    );
+    let infection =
+        profile.framework_options(Framework::Infection, "infection.ci.json5", "", "", "");
+    let (_, args, _, _) = report_command(
+        Framework::Infection,
+        Path::new("php"),
+        root,
+        &[],
+        &[],
+        &infection,
+        true,
+        &out,
+    )
+    .unwrap();
+    assert_eq!(args[0], root.join("tools/infection.phar").to_string_lossy());
+    assert!(
+        args.contains(&"--configuration=infection.ci.json5".to_string()),
+        "{args:?}"
+    );
+    // PHPUnit/Pest keep their library profile.
+    assert!(profile
+        .framework_options(Framework::PhpUnit, "", "", "", "")
+        .runner
+        .is_none());
+}

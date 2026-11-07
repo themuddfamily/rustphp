@@ -19,18 +19,13 @@ use rustphp_test::{Framework, TestRunOptions};
 fn effective_test_frameworks(
     root: &Path,
     explicit: &str,
-    framework: Framework,
 ) -> Result<(Option<String>, PhpTestFrameworkDefaults), String> {
     let registry = rustphp_run::php::PhpInterpreterRegistry::load(root);
     let selected = framework_settings::effective_interpreter(&registry, explicit)?;
     let name = selected.map(|interpreter| interpreter.name);
-    let defaults = if matches!(framework, Framework::PhpUnit | Framework::Pest) {
-        PhpTestFrameworks::load(root)
-            .effective(name.as_deref())
-            .clone()
-    } else {
-        PhpTestFrameworkDefaults::default()
-    };
+    let defaults = PhpTestFrameworks::load(root)
+        .effective(name.as_deref())
+        .clone();
     Ok((name, defaults))
 }
 
@@ -274,15 +269,15 @@ impl IdeApp {
             _ => Framework::PhpUnit,
         };
         let (selected, frameworks) =
-            match effective_test_frameworks(&root, &spec.php.interpreter_id, framework) {
+            match effective_test_frameworks(&root, &spec.php.interpreter_id) {
                 Ok(settings) => settings,
                 Err(error) => {
                     self.set_status(error);
                     return true;
                 }
             };
-        let mut php = frameworks.options(
-            framework == Framework::Pest,
+        let mut php = frameworks.framework_options(
+            framework,
             &spec.php.test_configuration,
             &spec.php.test_bootstrap,
             &spec.php.test_groups,
@@ -370,12 +365,8 @@ impl IdeApp {
         }
         let mut options = last.options.clone();
         let php = options.php.get_or_insert_with(PhpTestOptions::default);
-        let selected = if matches!(last.framework, Framework::PhpUnit | Framework::Pest) {
-            framework_settings::resolve_options(&last.root, last.framework == Framework::Pest, php)
-        } else {
-            let registry = rustphp_run::php::PhpInterpreterRegistry::load(&last.root);
-            framework_settings::effective_interpreter(&registry, &php.interpreter)
-        };
+        let selected =
+            framework_settings::resolve_framework_options(&last.root, last.framework, php);
         let selected = match selected {
             Ok(selected) => selected,
             Err(error) => {
@@ -1435,24 +1426,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         framework_fixture(root);
-        let (name, profile) = effective_test_frameworks(root, "", Framework::PhpUnit).unwrap();
+        let (name, profile) = effective_test_frameworks(root, "").unwrap();
         assert_eq!(name.as_deref(), Some("Fixture PHP A"));
         assert_eq!(profile.phpunit_path, "a.phar");
-        let (_, profile) =
-            effective_test_frameworks(root, "Fixture PHP B", Framework::Pest).unwrap();
+        let (_, profile) = effective_test_frameworks(root, "Fixture PHP B").unwrap();
         assert_eq!(profile.phpunit_path, "b.phar");
-        assert!(
-            effective_test_frameworks(root, "missing interpreter", Framework::PhpUnit).is_err()
-        );
+        assert!(effective_test_frameworks(root, "missing interpreter").is_err());
         for framework in [
             Framework::Codeception,
             Framework::Behat,
             Framework::PhpSpec,
             Framework::Infection,
         ] {
-            let (_, profile) = effective_test_frameworks(root, "Fixture PHP B", framework).unwrap();
-            let options = profile.options(false, "custom.xml", "custom.php", "fast", "Unit");
-            assert!(options.runner.is_none());
+            let (_, profile) = effective_test_frameworks(root, "Fixture PHP B").unwrap();
+            let options =
+                profile.framework_options(framework, "custom.xml", "custom.php", "fast", "Unit");
+            assert!(
+                options.runner.is_none(),
+                "the PHPUnit phar never runs {framework:?}"
+            );
             assert_eq!(options.configuration, Some("custom.xml".into()));
             assert_eq!(options.bootstrap, Some("custom.php".into()));
         }
