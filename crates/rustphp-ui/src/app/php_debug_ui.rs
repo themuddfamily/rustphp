@@ -160,7 +160,7 @@ impl IdeApp {
     /// The project's PHP settings with the deployment servers that have a web
     /// URL appended as PHP servers (Settings › Deployment → Settings › PHP ›
     /// Servers). A working view: never saved back to `.rustphp/php.xml`.
-    fn php_settings_snapshot(&mut self) -> PhpProjectSettings {
+    pub(super) fn php_settings_snapshot(&mut self) -> PhpProjectSettings {
         let root = self.project.as_ref().map(|p| p.root.clone());
         self.settings_ui.php.ensure_loaded(root.as_deref());
         let mut settings = self.settings_ui.php.project.clone();
