@@ -3178,7 +3178,7 @@
   "A DBGp proxy request is still running": "Eine DBGp-Proxy-Anfrage läuft noch",
   "A team DBGp proxy (for example Xdebug's dbgpProxy) forwards engine connections carrying your IDE key to this IDE's listening port.": "Ein Team-DBGp-Proxy (zum Beispiel dbgpProxy von Xdebug) leitet Engine-Verbindungen mit Ihrem IDE-Schlüssel an den Port weiter, auf dem diese IDE lauscht.",
   "Abstract class": "Abstrakte Klasse",
-  "Add Docker Compose recipes": "Docker-Compose-Rezepte hinzufügen",
+  "Add Docker Compose recipes": "Rezepte für Docker Compose hinzufügen",
   "Add as PHP Server": "Als PHP-Server hinzufügen",
   "Add imports for pasted code?": "Importe für den eingefügten Code hinzufügen?",
   "Administrator:": "Administrator:",
