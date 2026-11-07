@@ -261,9 +261,74 @@ fn doc_lines(doc: &str) -> Vec<String> {
         .map(|l| {
             let t = l.trim_start();
             let t = t.strip_prefix('*').unwrap_or(t);
-            t.strip_prefix(' ').unwrap_or(t).trim_end().to_string()
+            html_to_markdown(t.strip_prefix(' ').unwrap_or(t).trim_end())
         })
         .collect()
+}
+
+/// The HTML that rustphp-stubs and legacy PHPDoc use inside descriptions
+/// (`<p>`, `<b>`, `<i>`, `<code>`, `<a href>`, `<br>`, entities) as Markdown;
+/// unknown tags are dropped. Tag names are matched case-insensitively.
+fn html_to_markdown(line: &str) -> String {
+    if !line.contains('<') && !line.contains('&') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let Some(end) = rest[i..].find('>') else {
+            out.push_str(&rest[i..]);
+            rest = "";
+            break;
+        };
+        let tag = &rest[i + 1..i + end];
+        rest = &rest[i + end + 1..];
+        let lower = tag.trim().trim_end_matches('/').trim().to_ascii_lowercase();
+        let name = lower.split_whitespace().next().unwrap_or("");
+        match name {
+            "p" | "/p" | "div" | "/div" | "ul" | "/ul" | "ol" | "/ol" | "blockquote"
+            | "/blockquote" | "pre" | "/pre" => {}
+            "br" => out.push_str("  \n"),
+            "li" => out.push_str("- "),
+            "/li" => {}
+            "b" | "/b" | "strong" | "/strong" => out.push_str("**"),
+            "i" | "/i" | "em" | "/em" => out.push('*'),
+            "code" | "/code" | "tt" | "/tt" | "var" | "/var" | "kbd" | "/kbd" => out.push('`'),
+            "a" => {
+                let href = lower
+                    .split_once("href=")
+                    .map(|(_, v)| v.trim_matches(['"', '\'']).split_whitespace().next())
+                    .and_then(|v| v)
+                    .unwrap_or("")
+                    .to_string();
+                let label_end = rest.to_ascii_lowercase().find("</a>").unwrap_or(rest.len());
+                let label = rest[..label_end].to_string();
+                rest = &rest[label_end..];
+                if href.is_empty() {
+                    out.push_str(&label);
+                } else {
+                    out.push_str(&format!("[{label}]({href})"));
+                }
+            }
+            "/a" => {}
+            _ if !lower.is_empty()
+                && lower.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') => {}
+            _ => {
+                // A bare `<` (e.g. `a < b`): not markup.
+                out.push('<');
+                out.push_str(tag);
+                out.push('>');
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 /// `{@link url text}` → `[text](url)`, `{@see X}` → `` `X` ``.
@@ -808,6 +873,21 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stub_html_descriptions_render_as_markdown() {
+        let md = super::render_doc(
+            "/**\n * Applies the <b>callback</b> to the elements.\n * <p>\n * Returns <code>a &lt; b</code> when 1 < 2.<br>\n * See <a href=\"https://php.net/x\">the manual</a>.\n * </p>\n * @param callable|null $callback <p>Callback to run.</p>\n */",
+        );
+        assert!(
+            md.contains("Applies the **callback** to the elements."),
+            "{md}"
+        );
+        assert!(md.contains("Returns `a < b` when 1 < 2."), "{md}");
+        assert!(md.contains("[the manual](https://php.net/x)"), "{md}");
+        assert!(md.contains("$callback` Callback to run."), "{md}");
+        assert!(!md.contains("<p>") && !md.contains("</p>"), "{md}");
+    }
+
     use super::*;
     use crate::php::db::MemorySource;
     use std::sync::Arc;
