@@ -120,7 +120,8 @@ fn associative_array_keys_align_when_enabled() {
 fn array_alignment_handles_partial_and_mixed_lists() {
     let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
     // Unkeyed items split the list into independently aligned runs.
-    let mixed = "<?php\n$values = [\n'a' => 1,\n'longer' => 2,\n$plain,\n'x' => 3,\n'yyyy' => 4,\n];\n";
+    let mixed =
+        "<?php\n$values = [\n'a' => 1,\n'longer' => 2,\n$plain,\n'x' => 3,\n'yyyy' => 4,\n];\n";
     let out = format_php(mixed, &style).unwrap();
     assert!(
         out.contains("    'a'      => 1,\n    'longer' => 2,\n    $plain,\n    'x'    => 3,\n    'yyyy' => 4,"),

@@ -1297,9 +1297,8 @@ impl<'a> Layout<'a> {
                     .and_then(|first| pairs.get(&first))
                     .filter(|&&(first, arrow)| {
                         self.gaps[first].contains('\n')
-                            && !(first + 1..=arrow).any(|i| {
-                                self.gaps[i].contains('\n') || self.is_comment(i)
-                            })
+                            && !(first + 1..=arrow)
+                                .any(|i| self.gaps[i].contains('\n') || self.is_comment(i))
                     });
                 match eligible {
                     Some(&(_, arrow)) => runs.last_mut().expect("run").push(arrow),
