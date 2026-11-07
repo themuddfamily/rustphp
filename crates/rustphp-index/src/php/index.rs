@@ -229,6 +229,18 @@ pub(super) fn walk(root: &Path, excluded: &[PathBuf], out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Declaration order: by origin, then real declarations before IDE-helper
+/// stubs (`_ide_helper.php`, `_ide_helper_models.php` redeclare models and
+/// facades as `extends \Eloquent`), then by path.
+fn file_order(a: &PhpFile, b: &PhpFile) -> std::cmp::Ordering {
+    let helper = |file: &PhpFile| {
+        file.path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("_ide_helper"))
+    };
+    (&a.origin, helper(a), &a.path).cmp(&(&b.origin, helper(b), &b.path))
+}
+
 impl PhpIndex {
     /// Indexes `input`, reusing the entries of `previous` whose size and
     /// modification time are unchanged. Phar roots go through
@@ -390,7 +402,7 @@ impl PhpIndex {
                 .collect();
             files.append(&mut scanned_phar);
         }
-        files.sort_by(|a, b| (&a.origin, &a.path).cmp(&(&b.origin, &b.path)));
+        files.sort_by(file_order);
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
@@ -421,8 +433,7 @@ impl PhpIndex {
             doc_types: symbols.doc_types,
             todos: symbols.todos,
         });
-        self.files
-            .sort_by(|a, b| (&a.origin, &a.path).cmp(&(&b.origin, &b.path)));
+        self.files.sort_by(file_order);
         self.rebuild_lookup();
     }
 
@@ -437,8 +448,7 @@ impl PhpIndex {
             .cloned()
             .collect();
         self.files.extend(extra);
-        self.files
-            .sort_by(|a, b| (&a.origin, &a.path).cmp(&(&b.origin, &b.path)));
+        self.files.sort_by(file_order);
         self.rebuild_lookup();
     }
 
@@ -739,7 +749,8 @@ impl PhpIndex {
         if format != FORMAT {
             return None;
         }
-        let files: Vec<PhpFile> = serde_json::from_str(body).ok()?;
+        let mut files: Vec<PhpFile> = serde_json::from_str(body).ok()?;
+        files.sort_by(file_order);
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
@@ -816,6 +827,25 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn real_declarations_rank_before_ide_helper_redeclarations() {
+        let mut index = PhpIndex::default();
+        index.insert(
+            "/p/_ide_helper_models.php".into(),
+            PhpOrigin::Project,
+            super::super::scan("<?php namespace App\\Models { class User extends \\Eloquent {} }"),
+        );
+        index.insert(
+            "/p/app/Models/User.php".into(),
+            PhpOrigin::Project,
+            super::super::scan("<?php namespace App\\Models; class User extends Base {}"),
+        );
+        let filter = PhpIndexFilter::default();
+        let hits = index.classes("App\\Models\\User", &filter);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file.path, Path::new("/p/app/Models/User.php"));
     }
 
     #[test]
