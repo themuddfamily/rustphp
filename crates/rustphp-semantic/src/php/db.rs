@@ -2249,6 +2249,41 @@ fn template_bound(db: &PhpDb, value: &PhpType, bound: &PhpType, depth: u8) -> bo
     }
 }
 
+/// IDE autocompletion stubs such as yii2-app's `config/__autocomplete.php`
+/// redeclare a framework class (`class Yii { @var … $app }`) only to add
+/// member types; the real declaration stays authoritative.
+fn is_autocomplete_stub(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("__autocomplete.php"))
+}
+
+/// `real` with the stub's members it does not declare itself (the stub's
+/// typed `$app` next to `Yii::createObject()` from `BaseYii`).
+fn merge_autocomplete_stub(real: &Arc<ClassInfo>, stub: &ClassInfo) -> Arc<ClassInfo> {
+    let mut merged = ClassInfo::clone(real);
+    for property in &stub.properties {
+        match merged
+            .properties
+            .iter_mut()
+            .find(|p| p.name == property.name)
+        {
+            Some(existing) => *existing = property.clone(),
+            None => merged.properties.push(property.clone()),
+        }
+    }
+    for method in &stub.methods {
+        if !merged
+            .methods
+            .iter()
+            .any(|m| m.name.eq_ignore_ascii_case(&method.name))
+        {
+            merged.methods.push(method.clone());
+        }
+    }
+    merged.mixins.extend(stub.mixins.iter().cloned());
+    Arc::new(merged)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2642,39 +2677,4 @@ class OverrideExample {
             Some(PhpType::IntLiteral(1))
         );
     }
-}
-
-/// IDE autocompletion stubs such as yii2-app's `config/__autocomplete.php`
-/// redeclare a framework class (`class Yii { @var … $app }`) only to add
-/// member types; the real declaration stays authoritative.
-fn is_autocomplete_stub(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("__autocomplete.php"))
-}
-
-/// `real` with the stub's members it does not declare itself (the stub's
-/// typed `$app` next to `Yii::createObject()` from `BaseYii`).
-fn merge_autocomplete_stub(real: &Arc<ClassInfo>, stub: &ClassInfo) -> Arc<ClassInfo> {
-    let mut merged = ClassInfo::clone(real);
-    for property in &stub.properties {
-        match merged
-            .properties
-            .iter_mut()
-            .find(|p| p.name == property.name)
-        {
-            Some(existing) => *existing = property.clone(),
-            None => merged.properties.push(property.clone()),
-        }
-    }
-    for method in &stub.methods {
-        if !merged
-            .methods
-            .iter()
-            .any(|m| m.name.eq_ignore_ascii_case(&method.name))
-        {
-            merged.methods.push(method.clone());
-        }
-    }
-    merged.mixins.extend(stub.mixins.iter().cloned());
-    Arc::new(merged)
 }
