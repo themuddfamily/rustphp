@@ -812,6 +812,7 @@ mod tests {
             .any(|e| e.file_name().to_string_lossy().ends_with(".ran"))
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn untrusted_project_envs_are_not_candidates() {
         let root = fake_project("untrusted");
@@ -993,6 +994,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[cfg(unix)]
     #[test]
     fn untrusted_recorded_external_provider_is_never_executed() {
@@ -1521,6 +1523,7 @@ pub fn discovery_receiver(
 #[cfg(all(test, not(feature = "python")))]
 mod disabled_candidate_tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn candidate_queries_do_not_consult_environment_or_filesystem_layouts() {
         let project = tempfile::tempdir().unwrap();

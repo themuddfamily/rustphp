@@ -1784,6 +1784,7 @@ mod tests {
 mod context_tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     #[test]
     fn pytest_context_runs_reuse_and_never_replace_stored_configs() {
         let root = Path::new("/p");
@@ -1942,6 +1943,7 @@ mod context_tests {
         assert_eq!(store.config_for_rerun("args", Some(&permanent)), Some(own));
     }
 
+    #[cfg(feature = "python")]
     /// A stored `-k` configuration of a test is not what the test's ▶ (or the
     /// Project view's Run on its directory) runs: its keywords could
     /// deselect the very test ("1 deselected", nothing run).
