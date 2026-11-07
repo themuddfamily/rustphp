@@ -411,7 +411,11 @@ pub(super) fn scan(files: &BTreeMap<PathBuf, String>) -> BTreeMap<String, Class>
                             metadata.tags.extend(tags.list());
                         }
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(tag) = autoconfigured_tag(&name) {
+                            metadata.tags.push(tag.into());
+                        }
+                    }
                 }
             }
             for member in class.members() {
@@ -488,7 +492,7 @@ pub(super) fn scan(files: &BTreeMap<PathBuf, String>) -> BTreeMap<String, Class>
                     };
                     metadata.methods.push(name.clone());
                     let function = ast::FunctionLike::MethodDecl(method.clone());
-                    let required = attributes(
+                    let method_attributes = attributes(
                         function
                             .syntax()
                             .children()
@@ -496,9 +500,18 @@ pub(super) fn scan(files: &BTreeMap<PathBuf, String>) -> BTreeMap<String, Class>
                         path,
                         &namespace,
                         &aliases,
-                    )
-                    .iter()
-                    .any(|(name, _)| name == "Symfony\\Contracts\\Service\\Attribute\\Required");
+                    );
+                    let required = method_attributes.iter().any(|(name, _)| {
+                        name == "Symfony\\Contracts\\Service\\Attribute\\Required"
+                    });
+                    // Method-level `#[AsEventListener]`/`#[AsTwigFilter]`… tag the class.
+                    for (attribute, _) in &method_attributes {
+                        if let Some(tag) = autoconfigured_tag(attribute) {
+                            if !metadata.tags.iter().any(|t| t == tag) {
+                                metadata.tags.push(tag.into());
+                            }
+                        }
+                    }
                     if name == "__construct" || required {
                         metadata.points.extend(method.params().filter_map(|param| {
                             point(path, source, &namespace, &aliases, &name, param)
@@ -510,4 +523,47 @@ pub(super) fn scan(files: &BTreeMap<PathBuf, String>) -> BTreeMap<String, Class>
         }
     }
     out
+}
+
+/// The container tag that autoconfiguration adds for a standard Symfony
+/// marker attribute (`AutoconfigureAttributePass` and the bundle extensions).
+/// Only when the definition is autoconfigured; see `ContainerModel::finish`.
+pub(crate) fn autoconfigured_tag(attribute: &str) -> Option<&'static str> {
+    Some(match attribute {
+        "Symfony\\Component\\EventDispatcher\\Attribute\\AsEventListener" => {
+            "kernel.event_listener"
+        }
+        "Symfony\\Component\\Console\\Attribute\\AsCommand" => "console.command",
+        "Symfony\\Component\\HttpKernel\\Attribute\\AsController" => "controller.service_arguments",
+        "Symfony\\Component\\HttpKernel\\Attribute\\AsTargetedValueResolver" => {
+            "controller.targeted_value_resolver"
+        }
+        "Symfony\\Component\\Messenger\\Attribute\\AsMessageHandler" => "messenger.message_handler",
+        "Symfony\\Component\\Scheduler\\Attribute\\AsSchedule" => "scheduler.schedule_provider",
+        "Symfony\\Component\\Scheduler\\Attribute\\AsCronTask"
+        | "Symfony\\Component\\Scheduler\\Attribute\\AsPeriodicTask" => "scheduler.task",
+        "Symfony\\Component\\RemoteEvent\\Attribute\\AsRemoteEventConsumer" => {
+            "remote_event.consumer"
+        }
+        "Symfony\\Component\\Serializer\\Attribute\\AsSerializerNormalizer" => {
+            "serializer.normalizer"
+        }
+        "Symfony\\Component\\Notifier\\Attribute\\AsNotifierChannel" => "notifier.channel",
+        "Symfony\\Component\\HttpKernel\\Attribute\\AsPinnedValueResolver" => {
+            "controller.targeted_value_resolver"
+        }
+        "Symfony\\Component\\Validator\\Attribute\\AsValidator" => "validator.constraint_validator",
+        "Symfony\\Component\\Security\\Http\\Attribute\\AsVoter" => "security.voter",
+        "Twig\\Attribute\\AsTwigFilter"
+        | "Twig\\Attribute\\AsTwigFunction"
+        | "Twig\\Attribute\\AsTwigTest" => "twig.attribute_extension",
+        "Doctrine\\Bundle\\DoctrineBundle\\Attribute\\AsEntityListener" => {
+            "doctrine.orm.entity_listener"
+        }
+        "Doctrine\\Bundle\\DoctrineBundle\\Attribute\\AsDoctrineListener" => {
+            "doctrine.event_listener"
+        }
+        "Doctrine\\Bundle\\DoctrineBundle\\Attribute\\AsMiddleware" => "doctrine.middleware",
+        _ => return None,
+    })
 }

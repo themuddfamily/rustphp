@@ -597,10 +597,19 @@ impl ContainerModel {
                 };
                 if let Some(id) = id {
                     if let Some(d) = self.resolved_id(&id) {
-                        if branch.iter().all(|required| {
-                            required == &d.service.class
-                                || self.all_interfaces(&d.service.class).contains(required)
-                        }) {
+                        // A service id named after the type (`Psr\Log\LoggerInterface`
+                        // → `monolog.logger`) is what Symfony autowires; when the
+                        // target class lies outside the scanned sources its
+                        // hierarchy cannot be checked, so the alias is trusted.
+                        let by_type_alias = branch.len() == 1
+                            && id == *ty
+                            && !self.classes.contains_key(&d.service.class);
+                        if by_type_alias
+                            || branch.iter().all(|required| {
+                                required == &d.service.class
+                                    || self.all_interfaces(&d.service.class).contains(required)
+                            })
+                        {
                             matches.insert(d.service.id.clone());
                         }
                     }
@@ -1142,7 +1151,10 @@ fn configurations(
     for (key, entry) in top {
         if let Some(key) = key {
             if matches!(key.as_str(), "services" | "parameters" | "imports") {
-                if !matches!(entry, ConfigValue::Array(_)) {
+                // An empty block (`parameters:` with no entries) is null/empty.
+                if !matches!(entry, ConfigValue::Array(_) | ConfigValue::Null)
+                    && entry.string() != Some("")
+                {
                     model.incomplete = true;
                 }
             } else if !key.starts_with("when@") {

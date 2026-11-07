@@ -537,4 +537,6 @@ pub fn load_with_console_and_container(
 }
 
 #[cfg(test)]
+mod skeleton_tests;
+#[cfg(test)]
 mod tests;

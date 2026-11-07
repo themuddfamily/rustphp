@@ -231,6 +231,13 @@ fn capture_graph(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, 
                 .insert(alias.trim_start_matches('@').to_string(), path);
         }
     }
+    // Registered bundles (`config/bundles.php`) located through the Composer
+    // PSR-4 map, as `Kernel::locateResource` does; explicit roots win.
+    for (alias, path) in super::scan::bundle_roots(&root) {
+        if let Ok(path) = std::fs::canonicalize(path) {
+            graph.aliases.entry(alias).or_insert(path);
+        }
+    }
     let mut captured = BTreeMap::new();
     let mut overlay_budget = MAX_TOTAL;
     for (path, text) in overlays {
@@ -661,6 +668,16 @@ impl Graph {
                     if import.resource == "routing.controllers" {
                         import.resource = self.root.join("src").to_string_lossy().into();
                         import.ty = "attribute".into();
+                    }
+                    if import.ty == "service" {
+                        // A route loader service (e.g. `security.route_loader.logout`)
+                        // runs project code: its routes stay unknown, nothing on disk
+                        // is scanned for it.
+                        self.problem(format!(
+                            "Routes of the loader service {} are unknown",
+                            import.resource
+                        ));
+                        continue;
                     }
                     if matches!(import.ty.as_str(), "attribute" | "annotation") {
                         self.attribute_imports = true;

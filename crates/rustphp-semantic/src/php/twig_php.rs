@@ -51,6 +51,14 @@ fn receiver_matches(p: &TwigProject<'_>, ty: &PhpType, base: &str) -> bool {
     }
 }
 fn args_named(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<ast::Expr>> {
+    let mut values = arg_slots(list, names)?;
+    while values.last().is_some_and(Option::is_none) {
+        values.pop();
+    }
+    values.into_iter().collect()
+}
+/// Positional/named arguments by parameter slot; skipped named parameters stay `None`.
+fn arg_slots(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<Option<ast::Expr>>> {
     let mut values: Vec<Option<ast::Expr>> = vec![None; names.len()];
     let mut next = 0;
     for arg in list?.args() {
@@ -69,10 +77,7 @@ fn args_named(list: Option<ast::ArgList>, names: &[&str]) -> Option<Vec<ast::Exp
         }
         values[slot] = Some(arg.value()?);
     }
-    while values.last().is_some_and(Option::is_none) {
-        values.pop();
-    }
-    values.into_iter().collect()
+    Some(values)
 }
 
 fn context_array(
@@ -566,61 +571,216 @@ pub(super) fn extensions(p: &TwigProject<'_>) -> Extensions {
             if !valid {
                 continue;
             }
-            if let PhpType::CallableSignature(signature) = &mut symbol.ty {
-                if signature.params.len() < injected {
-                    continue;
-                }
-                signature.params.drain(..injected);
-                if filter {
-                    if signature.params.is_empty() {
-                        continue;
-                    }
-                    signature.params.remove(0);
-                }
-                if variadic {
-                    if let Some(last) = signature.params.last_mut() {
-                        last.variadic = true;
-                        last.optional = true;
-                    }
-                }
-                symbol.detail = format!(
-                    "{} {}({}) → {}",
-                    if filter { "filter" } else { "function" },
-                    name,
-                    signature
-                        .params
-                        .iter()
-                        .map(|p| format!(
-                            "{}: {}{}",
-                            p.name.as_deref().unwrap_or("arg"),
-                            p.ty,
-                            if p.optional { " = …" } else { "" }
-                        ))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    signature.return_type
-                );
-            }
-            let key = (filter, name.clone());
-            let map = if filter {
-                &mut result.filters
-            } else {
-                &mut result.functions
-            };
-            // Registration order across services is not known: never pick an
-            // arbitrary conflicting extension implementation.
-            if conflicting.contains(&key) {
+            if !shape_signature(&mut symbol, filter, injected, variadic, &name) {
                 continue;
             }
-            if let Some(old) = map.get(&name) {
-                if old.ty != symbol.ty || old.locations != symbol.locations {
-                    map.remove(&name);
-                    conflicting.insert(key);
+            register(&mut result, &mut conflicting, filter, name, symbol);
+        }
+    }
+    attribute_extensions(p, &mut result, &mut conflicting, budget);
+    result
+}
+/// Registration order across services is not known: never pick an
+/// arbitrary conflicting extension implementation.
+fn register(
+    result: &mut Extensions,
+    conflicting: &mut std::collections::BTreeSet<(bool, String)>,
+    filter: bool,
+    name: String,
+    symbol: TwigSymbol,
+) {
+    let key = (filter, name.clone());
+    let map = if filter {
+        &mut result.filters
+    } else {
+        &mut result.functions
+    };
+    if conflicting.contains(&key) {
+        return;
+    }
+    if let Some(old) = map.get(&name) {
+        if old.ty != symbol.ty || old.locations != symbol.locations {
+            map.remove(&name);
+            conflicting.insert(key);
+        }
+    } else {
+        map.insert(name, symbol);
+    }
+}
+/// Drops injected environment/context/charset parameters and the filter
+/// value, marks the variadic tail and describes the Twig-visible signature.
+fn shape_signature(
+    symbol: &mut TwigSymbol,
+    filter: bool,
+    injected: usize,
+    variadic: bool,
+    name: &str,
+) -> bool {
+    if let PhpType::CallableSignature(signature) = &mut symbol.ty {
+        if signature.params.len() < injected {
+            return false;
+        }
+        signature.params.drain(..injected);
+        if filter {
+            if signature.params.is_empty() {
+                return false;
+            }
+            signature.params.remove(0);
+        }
+        if variadic {
+            if let Some(last) = signature.params.last_mut() {
+                last.variadic = true;
+                last.optional = true;
+            }
+        }
+        symbol.detail = format!(
+            "{} {}({}) → {}",
+            if filter { "filter" } else { "function" },
+            name,
+            signature
+                .params
+                .iter()
+                .map(|p| format!(
+                    "{}: {}{}",
+                    p.name.as_deref().unwrap_or("arg"),
+                    p.ty,
+                    if p.optional { " = …" } else { "" }
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+            signature.return_type
+        );
+    }
+    true
+}
+/// Twig 3.21 `#[AsTwigFilter]`/`#[AsTwigFunction]` methods on project classes
+/// (autoconfigured as `twig.attribute_extension` services by Symfony).
+fn attribute_extensions(
+    p: &TwigProject<'_>,
+    result: &mut Extensions,
+    conflicting: &mut std::collections::BTreeSet<(bool, String)>,
+    mut budget: usize,
+) {
+    for path in p.php_files.iter().take(2048) {
+        if p.cancelled() {
+            return;
+        }
+        let Some(text) = p.db.text(path) else {
+            continue;
+        };
+        if text.len() > 2 * 1024 * 1024
+            || !text.contains("AsTwigFilter") && !text.contains("AsTwigFunction")
+        {
+            continue;
+        }
+        if text.len() > budget {
+            break;
+        }
+        budget -= text.len();
+        let Some(parse) = p.db.parse(path) else {
+            continue;
+        };
+        let root = parse.syntax_node();
+        for method in root.descendants().filter_map(ast::MethodDecl::cast) {
+            if p.cancelled() {
+                return;
+            }
+            let Some(method_name) = method.name().map(|n| n.name()) else {
+                continue;
+            };
+            let names = NameContext::at(&root, method.syntax().text_range().start());
+            for attribute in method
+                .syntax()
+                .children()
+                .filter_map(ast::AttributeGroup::cast)
+                .flat_map(|g| g.attributes().collect::<Vec<_>>())
+            {
+                let Some(attribute_name) = attribute.name() else {
+                    continue;
+                };
+                let filter = match names
+                    .resolve_class_name(&attribute_name.text_name())
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "twig\\attribute\\astwigfilter" => true,
+                    "twig\\attribute\\astwigfunction" => false,
+                    _ => continue,
+                };
+                let Some(arguments) = arg_slots(
+                    attribute.args(),
+                    &[
+                        "name",
+                        "needsCharset",
+                        "needsEnvironment",
+                        "needsContext",
+                        "needsIsSandboxed",
+                        "isSafe",
+                        "isSafeCallback",
+                        "preEscape",
+                        "preservesSafety",
+                        "deprecationInfo",
+                        "isVariadic",
+                    ],
+                ) else {
+                    continue;
+                };
+                let Some(name) = arguments
+                    .first()
+                    .and_then(Option::as_ref)
+                    .and_then(|e| literal(&e.syntax().text().to_string()))
+                    .filter(|n| !n.is_empty() && !n.contains('*'))
+                else {
+                    continue;
+                };
+                let flag = |index: usize| -> Option<bool> {
+                    match arguments
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .map(|e| e.syntax().text().to_string())
+                    {
+                        None => Some(false),
+                        Some(value) => match value.trim() {
+                            "true" => Some(true),
+                            "false" | "null" => Some(false),
+                            _ => None,
+                        },
+                    }
+                };
+                let (Some(charset), Some(environment), Some(context), Some(variadic)) =
+                    (flag(1), flag(2), flag(3), flag(10))
+                else {
+                    continue;
+                };
+                let unit = query::unit_at(p.db, path, &root, method.syntax().text_range().start());
+                let Some(class) = unit.class else { continue };
+                let Some(member) = p.db.member(
+                    &PhpType::named(&class.fqn),
+                    MemberKind::Method,
+                    &method_name,
+                ) else {
+                    continue;
+                };
+                let Some(info) = member.method else { continue };
+                if member.visibility != Visibility::Public {
+                    continue;
                 }
-            } else {
-                map.insert(name, symbol);
+                let mut symbol = signature_symbol(
+                    &name,
+                    member.ty,
+                    &info.params,
+                    info.description,
+                    member.location,
+                );
+                let injected = [charset, environment, context]
+                    .iter()
+                    .filter(|flag| **flag)
+                    .count();
+                if !shape_signature(&mut symbol, filter, injected, variadic, &name) {
+                    continue;
+                }
+                register(result, conflicting, filter, name, symbol);
             }
         }
     }
-    result
 }
