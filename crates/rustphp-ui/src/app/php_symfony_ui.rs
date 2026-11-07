@@ -817,7 +817,7 @@ mod tests {
     fn fixture() -> Option<PathBuf> {
         let dir = std::env::var_os("RUSTPHP_SYMFONY_PROJECT")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp/rustpy-work/tmp/p8sf/app"));
+            .unwrap_or_else(|| PathBuf::from("/root/.local/share/rustphp-tools/symfony-app"));
         dir.join("bin/console").is_file().then_some(dir)
     }
 
