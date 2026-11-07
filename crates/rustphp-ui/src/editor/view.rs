@@ -2436,6 +2436,9 @@ pub fn show(
                 run(ui, Action::ExecuteInConsole);
                 run(ui, Action::RunFileInConsole);
             }
+            if is_php_file || state.language == super::Language::Php {
+                run(ui, Action::ExecuteInPhpConsole);
+            }
             if has_cells {
                 for action in [Action::RunCell,Action::RunCellAndAdvance,Action::RunCellsAbove,Action::DebugCell]{run(ui,action);}
             }
