@@ -1211,9 +1211,17 @@ impl IdeApp {
         let mut settings = LaravelSettings::load(&root);
         settings.remember(line);
         let _ = settings.save(&root);
-        if settings.sail && rustphp_run::php::framework_console::sail_script(&root).is_some() {
-            // Sail runs the command in the application container through the
-            // Artisan run configuration (no interpreter mapping needed).
+        let sail =
+            settings.sail && rustphp_run::php::framework_console::sail_script(&root).is_some();
+        let local = self.composer_launcher(&root).is_none()
+            && rustphp_project::php::PhpProjectSettings::load(&root)
+                .interpreter
+                .is_none();
+        if sail || local {
+            // Sail runs the command in the application container; a local
+            // `php artisan` runs as a temporary Artisan run configuration
+            // (Run tool window tab "artisan <command>", rerunnable, editable).
+            // Remote/Docker interpreters keep the path-mapped launcher below.
             if let Some(cfg) = self.artisan_run_config(line) {
                 self.launch_context(cfg, crate::run_context::RunMode::Run);
                 self.laravel_ui.checked = None;
