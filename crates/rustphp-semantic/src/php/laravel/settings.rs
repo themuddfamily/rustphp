@@ -21,6 +21,9 @@ pub struct LaravelSettings {
     pub model_helper_files: Vec<String>,
     /// Recently run Artisan command lines (newest first).
     pub history: Vec<String>,
+    /// Run Artisan through Laravel Sail (`vendor/bin/sail artisan …`) when
+    /// `vendor/bin/sail` exists.
+    pub sail: bool,
 }
 
 impl Default for LaravelSettings {
@@ -32,6 +35,7 @@ impl Default for LaravelSettings {
             use_ide_helpers: true,
             model_helper_files: vec!["_ide_helper_models.php".into()],
             history: Vec::new(),
+            sail: false,
         }
     }
 }
