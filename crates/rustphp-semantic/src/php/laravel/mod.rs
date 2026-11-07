@@ -459,6 +459,10 @@ pub(crate) fn php_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
+#[path = "skeleton_tests.rs"]
+mod skeleton_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -981,6 +981,15 @@ impl IdeApp {
                 ui.add(egui::TextEdit::singleline(&mut settings.artisan).desired_width(260.0));
                 ui.end_row();
             });
+        let sail = rustphp_run::php::framework_console::sail_script(&root);
+        ui.add_enabled(
+            sail.is_some(),
+            egui::Checkbox::new(
+                &mut settings.sail,
+                tr_static("Run Artisan through Laravel Sail (vendor/bin/sail artisan …)"),
+            ),
+        )
+        .on_disabled_hover_text(tr_static("vendor/bin/sail is not installed"));
         ui.checkbox(
             &mut settings.generator_dialogs,
             tr_static("make:* generators ask for the class name in a dialog"),
@@ -1144,6 +1153,50 @@ impl IdeApp {
         self.laravel_ui.artisan.commands = Some((self.project_root(), Vec::new()));
     }
 
+    /// An Artisan run configuration for a command line (`command [arguments]`),
+    /// through Sail when Settings › PHP › Frameworks › Laravel says so and
+    /// `vendor/bin/sail` exists.
+    pub(super) fn artisan_run_config(&self, line: &str) -> Option<RunConfig> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let root = self.project_root();
+        let settings = LaravelSettings::load(&root);
+        let artisan = settings.artisan_path(&root);
+        let (command, arguments) = line
+            .split_once(char::is_whitespace)
+            .map_or((line, ""), |(c, a)| (c, a.trim()));
+        Some(rustphp_run::php::framework_console::artisan_run_config(
+            &artisan,
+            &root,
+            command,
+            arguments,
+            settings.sail,
+        ))
+    }
+
+    /// Saves a command line as a permanent Artisan run configuration and opens
+    /// the Run/Debug Configurations dialog on it.
+    pub(super) fn create_artisan_run_configuration(&mut self, line: &str) {
+        let Some(mut cfg) = self.artisan_run_config(line) else {
+            return;
+        };
+        cfg.temporary = false;
+        let Some(project) = self.project.as_mut() else {
+            self.set_status("Open a project to create a run configuration");
+            return;
+        };
+        let name = project.run_configs.add_new(cfg);
+        let saved = project.run_configs.save(&project.root);
+        if let Err(error) = saved {
+            self.set_status(error.to_string());
+        } else {
+            self.set_status(format!("Created the Artisan run configuration \"{name}\""));
+        }
+        self.dialog = Dialog::RunConfigurations;
+    }
+
     /// Runs a command line in the Run tool window and remembers it.
     pub(super) fn run_artisan(&mut self, line: &str) {
         if self.project_safe_mode() {
@@ -1158,6 +1211,23 @@ impl IdeApp {
         let mut settings = LaravelSettings::load(&root);
         settings.remember(line);
         let _ = settings.save(&root);
+        let sail =
+            settings.sail && rustphp_run::php::framework_console::sail_script(&root).is_some();
+        let local = self.composer_launcher(&root).is_none()
+            && rustphp_project::php::PhpProjectSettings::load(&root)
+                .interpreter
+                .is_none();
+        if sail || local {
+            // Sail runs the command in the application container; a local
+            // `php artisan` runs as a temporary Artisan run configuration
+            // (Run tool window tab "artisan <command>", rerunnable, editable).
+            // Remote/Docker interpreters keep the path-mapped launcher below.
+            if let Some(cfg) = self.artisan_run_config(line) {
+                self.launch_context(cfg, crate::run_context::RunMode::Run);
+                self.laravel_ui.checked = None;
+            }
+            return;
+        }
         let command = match self.artisan_command(&root, &words) {
             Ok(command) => command,
             Err(error) => {
@@ -1215,6 +1285,7 @@ impl IdeApp {
         let history = LaravelSettings::load(&root).history;
         let theme = self.theme.clone();
         let mut run: Option<String> = None;
+        let mut save: Option<String> = None;
         let mut close = false;
         let mut start_generator: Option<artisan::ArtisanCommand> = None;
         let popup = &mut self.laravel_ui.artisan;
@@ -1421,6 +1492,32 @@ impl IdeApp {
                         run = Some(insert.clone());
                     }
                 }
+                ui.horizontal(|ui| {
+                    let ready = !popup.input.trim().is_empty();
+                    if ui
+                        .add_enabled(ready, egui::Button::new(tr_static("Run")))
+                        .clicked()
+                    {
+                        run = Some(popup.input.trim().to_string());
+                    }
+                    if ui
+                        .add_enabled(
+                            ready,
+                            egui::Button::new(tr_static("Create Run Configuration")),
+                        )
+                        .on_hover_text(tr_static(
+                            "Saves the command line as an Artisan run configuration (Ctrl+Enter)",
+                        ))
+                        .clicked()
+                        || (ready && enter && ui.input(|i| i.modifiers.command))
+                    {
+                        save = Some(popup.input.trim().to_string());
+                        run = None;
+                    }
+                    if ui.button(tr_static("Cancel")).clicked() {
+                        close = true;
+                    }
+                });
                 if escape {
                     close = true;
                 }
@@ -1457,7 +1554,11 @@ impl IdeApp {
                 run = Some(command.name);
             }
         }
-        if let Some(line) = run {
+        if let Some(line) = save {
+            self.laravel_ui.artisan.open = false;
+            self.laravel_ui.artisan.generator = None;
+            self.create_artisan_run_configuration(&line);
+        } else if let Some(line) = run {
             self.laravel_ui.artisan.open = false;
             self.laravel_ui.artisan.generator = None;
             self.run_artisan(&line);
@@ -1690,6 +1791,122 @@ mod tests {
             .status
             .as_ref()
             .is_some_and(|(message, _)| message.contains("not trusted")));
+    }
+
+    #[test]
+    fn artisan_run_configurations_are_created_from_the_popup_line() {
+        let dir = laravel_app();
+        let root = dir.path();
+        std::fs::write(root.join("artisan"), "#!/usr/bin/env php\n<?php\n").unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        let mut app = IdeApp::new(settings, Some(root.to_path_buf()));
+        let cfg = app.artisan_run_config("route:list --json").unwrap();
+        assert_eq!(cfg.name, "artisan route:list");
+        assert_eq!(cfg.kind_label(), "Artisan");
+        assert_eq!(
+            cfg.type_options.as_ref().map(|s| s.kind),
+            Some(rustphp_project::configuration_types::ConfigurationType::Artisan)
+        );
+        match &cfg.kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, &PathBuf::from("php"));
+                assert_eq!(args[0], root.join("artisan").to_string_lossy());
+                assert_eq!(args[1..], ["route:list".to_string(), "--json".to_string()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        app.create_artisan_run_configuration("route:list --json");
+        let project = app.project.as_ref().unwrap();
+        let stored = project
+            .run_configs
+            .configs
+            .iter()
+            .find(|c| c.name == "artisan route:list")
+            .expect("stored configuration");
+        assert!(!stored.temporary);
+        assert!(matches!(app.dialog, Dialog::RunConfigurations));
+        // Sail is used only when selected and installed.
+        let mut laravel = LaravelSettings::load(root);
+        laravel.sail = true;
+        laravel.save(root).unwrap();
+        assert!(
+            !app.artisan_run_config("migrate")
+                .unwrap()
+                .type_options
+                .unwrap()
+                .php
+                .sail
+        );
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::write(root.join("vendor/bin/sail"), "#!/usr/bin/env bash\n").unwrap();
+        let sail = app.artisan_run_config("migrate --seed").unwrap();
+        assert!(sail.type_options.as_ref().unwrap().php.sail);
+        match &sail.kind {
+            RunConfigKind::Program { program, args } => {
+                assert_eq!(program, &root.join("vendor/bin/sail"));
+                assert_eq!(
+                    args,
+                    &[
+                        "artisan".to_string(),
+                        "migrate".to_string(),
+                        "--seed".to_string()
+                    ]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Ctrl+B on `Route::get` lands on `Router::get()` behind the facade
+    /// (accessor `router` → the core container alias, through the PHP index).
+    #[test]
+    fn facade_method_navigation_opens_the_service_method() {
+        let dir = laravel_app();
+        let root = dir.path();
+        let cache = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "app/Support/Facades/Route.php",
+            "<?php\nnamespace Illuminate\\Support\\Facades;\n/**\n * @method static \\Illuminate\\Routing\\Route get(string $uri, $action = null)\n * @see \\Illuminate\\Routing\\Router\n */\nclass Route extends Facade\n{\n    protected static function getFacadeAccessor()\n    {\n        return 'router';\n    }\n}\n",
+        );
+        write(
+            "app/Support/Facades/Facade.php",
+            "<?php\nnamespace Illuminate\\Support\\Facades;\nabstract class Facade {}\n",
+        );
+        let router = "<?php\nnamespace Illuminate\\Routing;\nclass Router\n{\n    public function get($uri, $action = null)\n    {\n        return $this->addRoute(['GET', 'HEAD'], $uri, $action);\n    }\n    public function addRoute($methods, $uri, $action) {}\n}\n";
+        write("app/Routing/Router.php", router);
+        let src = "<?php\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/health', fn () => 'ok');\n";
+        let mut app = app_with(root, "routes/api.php", src);
+        app.php_index.sync(Some(root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PHP index did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let at = src.find("::get").unwrap() + 3;
+        assert!(
+            app.laravel_navigation(TextSize::new(at as u32)),
+            "facade navigation"
+        );
+        let i = app.active.unwrap();
+        let opened = app.tabs[i].state.path.clone().unwrap();
+        assert!(opened.ends_with("app/Routing/Router.php"), "{opened:?}");
+        let caret = usize::from(app.tabs[i].state.primary().head());
+        let method = router.find("function get").unwrap() + "function ".len();
+        // The method name is selected; the caret sits at either end of it.
+        assert!(
+            (method..=method + 3).contains(&caret),
+            "caret {caret} is not on Router::get ({method})"
+        );
     }
 
     #[test]

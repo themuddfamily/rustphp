@@ -47,6 +47,9 @@ pub enum ConfigurationType {
     PhpScript,
     /// A framework console command (artisan, bin/console, WP-CLI, Drush, bin/magento).
     PhpConsole,
+    /// A Laravel Artisan command (`php artisan <command> [arguments]`), optionally
+    /// through Laravel Sail (`vendor/bin/sail artisan …`).
+    Artisan,
     PhpBuiltInServer,
     PhpWebPage,
     PhpHttpRequest,
@@ -98,6 +101,7 @@ impl ConfigurationType {
         Self::HttpRequest,
         Self::PhpScript,
         Self::PhpConsole,
+        Self::Artisan,
         Self::PhpBuiltInServer,
         Self::PhpWebPage,
         Self::PhpHttpRequest,
@@ -148,6 +152,7 @@ impl ConfigurationType {
             Self::HttpRequest => "HTTP Request",
             Self::PhpScript => "PHP Script",
             Self::PhpConsole => "PHP Console Command",
+            Self::Artisan => "Artisan",
             Self::PhpBuiltInServer => "PHP Built-in Web Server",
             Self::PhpWebPage => "PHP Web Page",
             Self::PhpHttpRequest => "PHP HTTP Request (legacy)",
@@ -212,6 +217,7 @@ impl ConfigurationType {
             self,
             Self::PhpScript
                 | Self::PhpConsole
+                | Self::Artisan
                 | Self::PhpBuiltInServer
                 | Self::PhpWebPage
                 | Self::PhpHttpRequest
@@ -442,10 +448,10 @@ impl ConfigurationSpec {
             },
             request_line: 0,
             php: crate::php_run::PhpOptions {
-                console_tool: if kind == ConfigurationType::PhpConsole {
-                    "symfony".into()
-                } else {
-                    String::new()
+                console_tool: match kind {
+                    ConfigurationType::PhpConsole => "symfony".into(),
+                    ConfigurationType::Artisan => "artisan".into(),
+                    _ => String::new(),
                 },
                 ..Default::default()
             },
@@ -916,11 +922,38 @@ impl ConfigurationSpec {
                     args: command,
                 }
             }
-            PhpConsole => {
+            Artisan if self.php.sail => {
+                // vendor/bin/sail artisan <command> [arguments]: Sail runs the
+                // command inside the application container.
+                let sail = match self.php.console_script.trim() {
+                    "" | "artisan" => "vendor/bin/sail".to_string(),
+                    script => Path::new(script)
+                        .parent()
+                        .map(|dir| dir.join("vendor/bin/sail").to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "vendor/bin/sail".into()),
+                };
+                let resolved = match cfg.working_dir.as_deref() {
+                    Some(dir) if Path::new(&sail).is_relative() => dir.join(&sail),
+                    _ => PathBuf::from(&sail),
+                };
+                let mut command = vec!["artisan".to_string()];
+                command.extend(RunConfig::split_args(self.target.trim()));
+                command.append(&mut args);
+                RunConfigKind::Program {
+                    program: resolved,
+                    args: command,
+                }
+            }
+            PhpConsole | Artisan => {
                 // php [-d …] [options] <console> <command> [arguments], or the
                 // console program itself (`wp`, `drush` on PATH).
+                let tool = if self.kind == Artisan {
+                    "artisan"
+                } else {
+                    self.php.console_tool.trim()
+                };
                 let script = match self.php.console_script.trim() {
-                    "" => crate::php_run::console_default(self.php.console_tool.trim()),
+                    "" => crate::php_run::console_default(tool),
                     script => script,
                 };
                 if script.is_empty() {

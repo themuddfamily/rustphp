@@ -35,6 +35,9 @@ pub struct PhpOptions {
     pub use_xdebug: bool,
     pub xdebug_port: u16,
     pub ide_key: String,
+    /// Artisan: run through Laravel Sail (`vendor/bin/sail artisan …`, the
+    /// command runs in the application container).
+    pub sail: bool,
     /// Built-in server: document root (blank: the working directory).
     pub document_root: String,
     /// Built-in server: optional router script.
@@ -88,6 +91,7 @@ impl Default for PhpOptions {
             use_xdebug: false,
             xdebug_port: XDEBUG_PORT,
             ide_key: DEFAULT_IDE_KEY.into(),
+            sail: false,
             document_root: String::new(),
             router_script: String::new(),
             open_in_browser: false,
