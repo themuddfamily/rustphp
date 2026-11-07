@@ -28,6 +28,7 @@ pub mod quit_coordinator;
 pub mod report;
 pub mod style;
 pub mod template_format;
+#[cfg(feature = "python")]
 pub mod test;
 pub mod window_admission;
 pub mod window_registry;
@@ -119,6 +120,7 @@ pub fn run_headless(
         return Some(2);
     }
     let code = match command {
+        #[cfg(feature = "python")]
         Command::Test(args) => test::run(args, &rustphp_settings::Settings::load(), out, err),
         Command::Open(_)
         | Command::Diff(_)

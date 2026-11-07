@@ -38,6 +38,8 @@ pub struct Cli {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// `rustphp test`: CI runs of the Python test frameworks (Python build only).
+    #[cfg(feature = "python")]
     Test(TestArgs),
     Http(HttpArgs),
     /// Language server over stdio.
@@ -68,6 +70,7 @@ pub enum Command {
     Version,
 }
 
+#[cfg(feature = "python")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestArgs {
     /// Internal supervised framework detector; never opens a window.
@@ -283,7 +286,24 @@ impl fmt::Display for ArgError {
 
 impl std::error::Error for ArgError {}
 
+/// The subcommand names (shell completion uses the same list). The PHP-only
+/// build has no `test` command: it drives the Python test frameworks.
+#[cfg(not(feature = "python"))]
+pub const COMMANDS: &[&str] = &[
+    "http",
+    "diff",
+    "merge",
+    "format",
+    "inspect",
+    "lsp",
+    "remote-server",
+    "completions",
+    "install-launcher",
+    "diagnostics",
+    "help",
+];
 /// The subcommand names (shell completion uses the same list).
+#[cfg(feature = "python")]
 pub const COMMANDS: &[&str] = &[
     "test",
     "http",
@@ -490,6 +510,7 @@ where
         }
     }
     let command = match it.peek() {
+        #[cfg(feature = "python")]
         Some("test") => {
             it.next();
             parse_test(&mut it, &mut global)?
@@ -654,11 +675,19 @@ where
             Command::Open(_) | Command::Diff(_) | Command::Merge(_)
         )
     {
-        return Err(ArgError::new(None, "--headless requires a non-window command (format, inspect, test, http, lsp, help, completions, diagnostics or install-launcher)"));
+        return Err(ArgError::new(
+            None,
+            if cfg!(feature = "python") {
+                "--headless requires a non-window command (format, inspect, test, http, lsp, help, completions, diagnostics or install-launcher)"
+            } else {
+                "--headless requires a non-window command (format, inspect, http, lsp, help, completions, diagnostics or install-launcher)"
+            },
+        ));
     }
     Ok(Cli { global, command })
 }
 
+#[cfg(feature = "python")]
 fn parse_test(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
     let mut args = TestArgs {
         probe_framework: false,
@@ -781,8 +810,11 @@ mod ci_tests {
         ] {
             assert!(parse(arguments).is_err());
         }
+        #[cfg(feature = "python")]
+        assert!(!crate::opens_window(
+            &parse(["--headless", "test", "--help"]).unwrap().command
+        ));
         for arguments in [
-            vec!["--headless", "test", "--help"],
             vec!["--headless", "lsp"],
             vec!["format", "--headless", "a.py"],
             vec!["--headless", "inspect", ".", "Default", "out"],
@@ -833,6 +865,22 @@ mod ci_tests {
         assert!(!args.inherit_environment);
         assert_eq!(args.targets, ["tests/test_a.py::test_a"]);
     }
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn php_only_cli_has_no_python_test_command() {
+        assert!(!COMMANDS.contains(&"test"));
+        // `test` is an ordinary path to open; the Python-only flags are unknown.
+        assert!(matches!(parse(["test"]).unwrap().command, Command::Open(_)));
+        // Without the command its Python-only flags are not options of anything.
+        for arguments in [
+            vec!["--headless", "test"],
+            vec!["--headless", "test", "--framework=pytest"],
+            vec!["help", "test"],
+        ] {
+            assert!(parse(arguments.clone()).is_err(), "{arguments:?}");
+        }
+    }
+    #[cfg(feature = "python")]
     #[test]
     fn invalid_test_options_do_not_turn_into_open_requests() {
         for arguments in [

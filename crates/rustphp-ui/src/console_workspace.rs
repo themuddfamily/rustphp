@@ -55,6 +55,7 @@ impl ConsoleWorkspace {
         self.next += 1;
         self.active = self.tabs.len() - 1;
     }
+    #[cfg(feature = "python")]
     pub fn take_plot_request(&mut self) -> bool {
         let mut requested = false;
         for (_, console) in &mut self.tabs {
@@ -62,6 +63,7 @@ impl ConsoleWorkspace {
         }
         requested
     }
+    #[cfg(feature = "python")]
     pub fn scientific_debug_ready(&mut self) -> Option<(u64, String, u16, String)> {
         for (_, console) in &mut self.tabs {
             if console.scientific_debug_code.is_some() {
@@ -73,6 +75,7 @@ impl ConsoleWorkspace {
         }
         None
     }
+    #[cfg(feature = "python")]
     pub fn scientific_execute(&mut self, owner: u64, code: &str) -> bool {
         if let Some((_, console)) = self
             .tabs
@@ -85,11 +88,13 @@ impl ConsoleWorkspace {
             false
         }
     }
+    #[cfg(feature = "python")]
     pub fn scientific_capture(&mut self, enabled: bool, interactive: bool) {
         for (_, console) in &mut self.tabs {
             console.configure_scientific_capture(enabled, interactive);
         }
     }
+    #[cfg(feature = "python")]
     pub fn scientific_outputs(
         &mut self,
     ) -> (
@@ -119,6 +124,7 @@ impl ConsoleWorkspace {
         }
         (tables, plots)
     }
+    #[cfg(feature = "python")]
     pub fn scientific_refresh(
         &mut self,
         owner: u64,
@@ -130,6 +136,7 @@ impl ConsoleWorkspace {
             .find(|(_, console)| console.service_id() == Some(owner))
             .is_some_and(|(_, console)| console.scientific_refresh(name, options))
     }
+    #[cfg(feature = "python")]
     pub fn scientific_owner_running(&self, owner: u64) -> bool {
         self.tabs
             .iter()
@@ -203,6 +210,7 @@ impl ConsoleWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn plot_notification_from_inactive_console_routes_once_without_losing_selection() {
         let mut workspace = ConsoleWorkspace::default();

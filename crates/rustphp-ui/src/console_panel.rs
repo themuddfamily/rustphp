@@ -27,6 +27,7 @@ pub struct PythonConsole {
     semantic_key: Option<(String, u64, usize)>,
     semantic_diagnostics: Vec<rustphp_core::Diagnostic>,
     pub plots_requested: bool,
+    #[cfg(feature = "python")]
     scientific_plot_events: Vec<(String, String)>,
     scientific_capture: bool,
     scientific_interactive: bool,
@@ -93,6 +94,7 @@ impl Default for PythonConsole {
             semantic_key: None,
             semantic_diagnostics: Vec::new(),
             plots_requested: false,
+            #[cfg(feature = "python")]
             scientific_plot_events: Vec::new(),
             scientific_capture: true,
             scientific_interactive: true,
@@ -493,6 +495,7 @@ impl PythonConsole {
     }
 
     /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
+    #[cfg(feature = "python")]
     pub fn scientific_debug(&mut self, code: String) -> bool {
         if !self.pending_source.is_empty() || self.scientific_debug_code.is_some() {
             return false;
@@ -505,6 +508,7 @@ impl PythonConsole {
             false
         }
     }
+    #[cfg(feature = "python")]
     pub fn configure_scientific_capture(&mut self, enabled: bool, interactive: bool) {
         if self.scientific_capture != enabled || self.scientific_interactive != interactive {
             self.scientific_capture = enabled;
@@ -514,9 +518,11 @@ impl PythonConsole {
             }
         }
     }
+    #[cfg(feature = "python")]
     pub fn take_scientific_plots(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.scientific_plot_events)
     }
+    #[cfg(feature = "python")]
     pub fn scientific_refresh(&mut self, name: &str, options: serde_json::Value) -> bool {
         if !self.pending_source.is_empty() {
             return false;
@@ -566,17 +572,20 @@ impl PythonConsole {
                 ConsoleEvent::Plot {
                     mime, data_base64, ..
                 } => {
-                    self.scientific_plot_events
-                        .push((mime.clone(), data_base64.clone()));
-                    while self.scientific_plot_events.len() > 64
-                        || self
-                            .scientific_plot_events
-                            .iter()
-                            .map(|(_, data)| data.len())
-                            .sum::<usize>()
-                            > 32 * 1024 * 1024
+                    #[cfg(feature = "python")]
                     {
-                        self.scientific_plot_events.remove(0);
+                        self.scientific_plot_events
+                            .push((mime.clone(), data_base64.clone()));
+                        while self.scientific_plot_events.len() > 64
+                            || self
+                                .scientific_plot_events
+                                .iter()
+                                .map(|(_, data)| data.len())
+                                .sum::<usize>()
+                                > 32 * 1024 * 1024
+                        {
+                            self.scientific_plot_events.remove(0);
+                        }
                     }
                     self.plots.push((mime, data_base64));
                     while self.plots.len() > 8
@@ -718,6 +727,7 @@ impl PythonConsole {
     fn forget_requests(&mut self) {
         self.scientific_debug_code = None;
         self.debugger_endpoint = None;
+        #[cfg(feature = "python")]
         self.scientific_plot_events.clear();
         self.pending_exec = None;
         self.pending_source.clear();
@@ -1007,7 +1017,7 @@ impl PythonConsole {
                 self.edit_variable = Some((name, value));
             }
         }
-        if !self.plots.is_empty() && ui.button("Open Plots / SciView").clicked() {
+        if crate::PYTHON && !self.plots.is_empty() && ui.button("Open Plots / SciView").clicked() {
             self.plots_requested = true;
         }
         if self.show_variables {
@@ -1399,7 +1409,7 @@ impl PythonConsole {
             theme.text_dim,
         );
         crate::a11y::keyboard_context_menu(&resp, available).show(|ui| {
-            if ui.button("View as table (SciView)").clicked() {
+            if crate::PYTHON && ui.button("View as table (SciView)").clicked() {
                 to_inspect.push(format!("##table##{key}"));
                 ui.close();
             }

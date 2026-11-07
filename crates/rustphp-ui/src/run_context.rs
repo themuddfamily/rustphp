@@ -503,7 +503,7 @@ pub fn config_for_target(root: &Path, path: &Path, target: &GutterTarget) -> Run
             &std::fs::read_to_string(path).unwrap_or_default(),
             id,
         ),
-        GutterTarget::Script => RunConfig::for_script(path),
+        GutterTarget::Script => script_config(path),
         GutterTarget::Test { id, .. } => test_config(id, root),
         GutterTarget::Doctest => doctest_config(path),
         GutterTarget::SelectedDoctest { qualified } => {
@@ -531,7 +531,22 @@ pub fn file_config(root: &Path, path: &Path, text: &str) -> RunConfig {
     if rustphp_test::is_test_file_in(root, path) && !located_tests(root, path, text).is_empty() {
         return RunConfig::for_pytest(&relative(root, path), root);
     }
-    RunConfig::for_script(path)
+    script_config(path)
+}
+
+/// A non-PHP file run as a script: a Python script in the Python build; the
+/// PHP-only build keeps the entry but refuses to launch it.
+fn script_config(path: &Path) -> RunConfig {
+    let mut cfg = RunConfig::for_script(path);
+    if !crate::PYTHON {
+        cfg.unavailable = Some(format!(
+            "{} is not a PHP file; only PHP files run in this build",
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        ));
+    }
+    cfg
 }
 
 /// "Run/Debug context configuration" for the caret line: the innermost test
@@ -728,6 +743,15 @@ pub(crate) mod tests {
             cfg!(feature = "python"),
             "Python scripts run only in the Python-enabled build"
         );
+    }
+
+    #[test]
+    fn non_php_scripts_are_inert_in_the_php_only_build() {
+        let root = Path::new("/project");
+        let cfg = file_config(root, &root.join("tool.py"), "print(1)\n");
+        assert_eq!(cfg.unavailable.is_some(), !cfg!(feature = "python"));
+        let php = file_config(root, &root.join("index.php"), "<?php echo 1;\n");
+        assert!(php.unavailable.is_none());
     }
 
     #[test]
@@ -1309,6 +1333,8 @@ impl PathRequest {
 #[cfg(test)]
 mod context_action_tests {
     use super::*;
+    // pytest configurations load inert in the PHP-only build.
+    #[cfg(feature = "python")]
     #[test]
     fn modify_reuses_selected_settings_and_create_persists_distinct_permanent_target() {
         let directory = tempfile::tempdir().unwrap();

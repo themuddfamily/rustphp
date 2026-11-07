@@ -316,6 +316,9 @@ impl IdeApp {
         if project_safe_mode {
             return Some(SAFE_MODE.into());
         }
+        if let Some(why) = &cfg.unavailable {
+            return Some(why.clone());
+        }
         if is_test_kind(cfg) {
             return None;
         }
@@ -794,7 +797,9 @@ impl IdeApp {
         let Some(cfg) = self.process_test_cfg(cfg) else {
             return;
         };
+        #[cfg_attr(not(feature = "python"), allow(unused_mut))]
         let mut launch = self.launch_cfg(&cfg);
+        #[cfg(feature = "python")]
         self.prepare_scientific_debug(&mut launch);
         self.report_env_errors(&launch);
         let Some(p) = &self.project else { return };
@@ -1026,11 +1031,12 @@ impl IdeApp {
             && crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line))
         {
             // A `#%%` cell runs in the Python Console (console_exec.rs).
+            #[cfg(feature = "python")]
             if mode == RunMode::Debug {
                 self.scientific_debug_cell(i, line);
-            } else {
-                self.run_cell(i, line, false);
+                return;
             }
+            self.run_cell(i, line, false);
             return;
         }
         let Some(path) = self.tabs[i].state.path.clone() else {

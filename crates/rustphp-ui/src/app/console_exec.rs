@@ -158,6 +158,7 @@ impl IdeApp {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
+        #[cfg(feature = "python")]
         self.py_console.configure_scientific_capture(
             self.settings.scientific.show_plots,
             self.settings.scientific.capture_interactive,
@@ -347,6 +348,7 @@ impl IdeApp {
             let mut preferences = self.settings.python_console.clone();
             preferences.add_content_roots = cfg.add_content_roots;
             preferences.add_source_roots = cfg.add_source_roots;
+            #[cfg(feature = "python")]
             self.py_console.configure_scientific_capture(
                 self.settings.scientific.show_plots,
                 self.settings.scientific.capture_interactive,

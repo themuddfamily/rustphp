@@ -146,7 +146,9 @@ pub use rustphp_run::redirect_input::{
 };
 mod task_trackers;
 
+#[cfg(feature = "python")]
 mod scientific_export;
+#[cfg(feature = "python")]
 mod scientific_panel;
 
 mod data_archive;

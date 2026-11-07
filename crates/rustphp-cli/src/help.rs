@@ -128,7 +128,7 @@ Behavior › System Settings). --new-window always starts a separate window.
 
 Examples:
   rustphp ~/projects/app
-  rustphp --line 42 --column 7 src/app/models.py
+  rustphp --line 42 --column 7 src/Controller/HomeController.php
   git config --global core.editor 'rustphp --wait'
 ";
 
@@ -214,6 +214,7 @@ Exit status: 0 when no problem has the Error severity, 1 when some do, 2 when th
 inspection could not run (bad arguments, unknown profile, unwritable output).
 ";
 
+#[cfg(feature = "python")]
 const TEST: &str = "\
 Usage: rustphp test [--headless] [options] [<target> ...] [-- <framework-argument> ...]
 
@@ -308,7 +309,19 @@ report.json inside the archive. Output contains the archive path.
 Exit status: 0 on success, 1 when the archive cannot be written, 2 for bad options.
 ";
 
+/// Commands only the Python-enabled CLI has (`test` drives the Python test
+/// frameworks); the PHP-only CLI's help never mentions them.
+pub const PYTHON_ONLY_COMMANDS: &[&str] = if cfg!(feature = "python") {
+    &[]
+} else {
+    &["test"]
+};
+
 pub fn usage(command: Option<&str>) -> String {
+    usage_hiding(command, &[])
+}
+
+fn full_usage(command: Option<&str>) -> String {
     let text = match command {
         None => MAIN,
         Some("open") => OPEN,
@@ -317,6 +330,7 @@ pub fn usage(command: Option<&str>) -> String {
         Some("http") => HTTP,
         Some("format") => FORMAT,
         Some("inspect") => INSPECT,
+        #[cfg(feature = "python")]
         Some("test") => TEST,
         Some("remote-server") => REMOTE_SERVER,
         Some("lsp") => LSP,
@@ -332,9 +346,12 @@ pub fn usage(command: Option<&str>) -> String {
 /// [`usage`] for a distribution that leaves out the `hidden` commands: usage lines are
 /// dropped from the main help, and asking for one of them shows the main help.
 pub fn usage_hiding(command: Option<&str>, hidden: &[&str]) -> String {
+    let hidden: Vec<&str> = hidden.iter().chain(PYTHON_ONLY_COMMANDS).copied().collect();
+    let hidden = hidden.as_slice();
     let command = command.filter(|c| !hidden.contains(c));
-    let text = usage(command);
-    if command.is_some() {
+    let text = full_usage(command);
+    // Topics without a page of their own (`help help`, …) show the main help.
+    if command.is_some() && text != full_usage(None) {
         return text;
     }
     text.lines()
@@ -361,10 +378,37 @@ mod tests {
             assert!(!main.contains(&format!("rustphp {c}")), "{c}: {main}");
             assert_eq!(usage_hiding(Some(c), &hidden), main);
         }
-        assert!(main.contains("rustphp diff <left>") && main.contains("rustphp test [options]"));
+        assert!(main.contains("rustphp diff <left>"));
+        assert_eq!(
+            main.contains("rustphp test [options]"),
+            cfg!(feature = "python")
+        );
         assert_eq!(main.lines().count() + 3, usage(None).lines().count());
         assert_eq!(usage_hiding(Some("diff"), &hidden), usage(Some("diff")));
         assert_eq!(usage_hiding(None, &[]), usage(None));
+    }
+
+    #[test]
+    fn php_only_help_has_no_python_commands_or_flags() {
+        let texts: Vec<String> = [None, Some("open"), Some("test")]
+            .into_iter()
+            .chain(crate::args::COMMANDS.iter().copied().map(Some))
+            .map(usage)
+            .collect();
+        for text in &texts {
+            for python in [
+                "rustphp test",
+                "pytest",
+                "--framework",
+                "--python-option",
+                ".py ",
+            ] {
+                assert!(
+                    cfg!(feature = "python") || !text.contains(python),
+                    "{python}: {text}"
+                );
+            }
+        }
     }
 
     #[test]

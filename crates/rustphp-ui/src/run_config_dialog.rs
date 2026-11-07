@@ -43,18 +43,25 @@ pub struct DialogInput<'a> {
     pub behat_discovery: Option<&'a rustphp_test::php::behat::Discovery>,
 }
 
-/// Configuration kinds offered by the "+" menu.
+/// Configuration kinds offered by the "+" menu. The untyped Python kinds
+/// exist only in the Python build; the PHP-only build still loads stored
+/// Python configurations, as inert entries (see [`RunConfig::from_stored`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewKind {
+    #[cfg(feature = "python")]
     Python,
+    #[cfg(feature = "python")]
     Pytest,
+    #[cfg(feature = "python")]
     Unittest,
+    #[cfg(feature = "python")]
     Doctest,
     Shell,
     Typed(ConfigurationType),
 }
 
 impl NewKind {
+    #[cfg(feature = "python")]
     pub const ALL: [NewKind; 5] = [
         NewKind::Python,
         NewKind::Pytest,
@@ -62,12 +69,18 @@ impl NewKind {
         NewKind::Doctest,
         NewKind::Shell,
     ];
+    #[cfg(not(feature = "python"))]
+    pub const ALL: [NewKind; 1] = [NewKind::Shell];
 
     pub fn label(self) -> &'static str {
         match self {
+            #[cfg(feature = "python")]
             NewKind::Python => "Python",
+            #[cfg(feature = "python")]
             NewKind::Pytest => "pytest",
+            #[cfg(feature = "python")]
             NewKind::Unittest => "unittest",
+            #[cfg(feature = "python")]
             NewKind::Doctest => "Doctests",
             NewKind::Shell => "Shell Script",
             NewKind::Typed(kind) => kind.label(),
@@ -79,57 +92,24 @@ fn names(store: &RunConfigStore) -> Vec<&str> {
     store.configs.iter().map(|c| c.name.as_str()).collect()
 }
 
-/// A new permanent configuration of `kind` with a unique name.
-/// Python-only configuration types (PyCharm heritage).
-fn python_only(kind: ConfigurationType) -> bool {
-    use ConfigurationType as T;
-    matches!(
-        kind,
-        T::Python
-            | T::PythonModule
-            | T::Pytest
-            | T::Unittest
-            | T::Doctest
-            | T::Nose
-            | T::Nose2
-            | T::Trial
-            | T::Tox
-            | T::Behave
-            | T::Lettuce
-            | T::DjangoServer
-            | T::DjangoTests
-            | T::DjangoTask
-            | T::Flask
-            | T::FastApi
-            | T::Pyramid
-            | T::Web2py
-            | T::AppEngine
-            | T::Sphinx
-            | T::Docutils
-            | T::Jupyter
-            | T::PythonDebugServer
-            | T::AttachProcess
-            | T::Conda
-            | T::ConsoleFile
-    )
-}
-
 /// The "+ Add" menu: PHP types first, then the shared ones; the PHP-only
 /// build leaves out the Python types.
 fn add_menu_kinds() -> Vec<ConfigurationType> {
     let all = ConfigurationType::ALL.iter().copied();
     let php = all.clone().filter(|kind| kind.is_php());
     let rest =
-        all.filter(|kind| !kind.is_php() && (cfg!(feature = "python") || !python_only(*kind)));
+        all.filter(|kind| !kind.is_php() && (cfg!(feature = "python") || !kind.is_python_only()));
     php.chain(rest).collect()
 }
 
+/// A new permanent configuration of `kind` with a unique name.
 pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConfig {
     if let NewKind::Typed(kind) = kind {
         let cfg = rustphp_project::configuration_types::new_config(kind, root, &names(store));
         return rustphp_project::run_workflow::Templates::load(root).apply(&cfg);
     }
     let (base, kind_value, parameters) = match kind {
+        #[cfg(feature = "python")]
         NewKind::Python => (
             "Unnamed",
             RunConfigKind::Python {
@@ -137,6 +117,7 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
             },
             String::new(),
         ),
+        #[cfg(feature = "python")]
         NewKind::Pytest => (
             "pytest",
             RunConfigKind::Pytest {
@@ -145,6 +126,7 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
             },
             String::new(),
         ),
+        #[cfg(feature = "python")]
         NewKind::Unittest => (
             "Unittests",
             RunConfigKind::Unittest {
@@ -152,6 +134,7 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
             },
             String::new(),
         ),
+        #[cfg(feature = "python")]
         NewKind::Doctest => (
             "Doctests",
             RunConfigKind::PythonModule {
@@ -181,6 +164,10 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
 /// Adds a copy of the configuration `name` ("name (1)", permanent) and selects it.
 pub fn copy_config(store: &mut RunConfigStore, name: &str) -> Option<String> {
     let mut copy = store.configs.iter().find(|c| c.name == name)?.clone();
+    if copy.unavailable.is_some() {
+        // Inert entries are kept as stored; a copy could not be edited or run.
+        return None;
+    }
     copy.name = RunConfig::unique_name(name, &names(store));
     copy.temporary = false;
     let new_name = copy.name.clone();
@@ -202,6 +189,9 @@ pub fn validate(cfg: &RunConfig, store: &RunConfigStore, root: &Path) -> Option<
     }
     if store.configs.iter().filter(|c| c.name == cfg.name).count() > 1 {
         return Some(format!("Another configuration is named '{}'", cfg.name));
+    }
+    if let Some(why) = &cfg.unavailable {
+        return Some(why.clone());
     }
     if let Some(spec) = &cfg.type_options {
         return spec.validate().err().or_else(|| cfg.input_problem(root));
@@ -386,7 +376,12 @@ pub fn show(
                         .max_height(440.0)
                         .show(ui, |ui| {
                             let cfg = &mut store.configs[idx];
-                            changed |= form(ui, theme, cfg, &mut st, &other_names, input);
+                            if cfg.unavailable.is_some() {
+                                // Inert entry: nothing to edit; the reason shows below.
+                                ui.label(format!("{} ({})", cfg.name, cfg.kind_label()));
+                            } else {
+                                changed |= form(ui, theme, cfg, &mut st, &other_names, input);
+                            }
                         });
                     if st.config != store.configs[idx].name {
                         // Renamed: keep the selection on it.
@@ -1013,6 +1008,40 @@ mod tests {
             cfg!(feature = "python")
         );
         assert!(kinds.len() <= ConfigurationType::ALL.len());
+    }
+
+    #[test]
+    fn php_only_build_offers_no_python_kinds_and_keeps_stored_ones_inert() {
+        let labels: Vec<&str> = NewKind::ALL.iter().map(|kind| kind.label()).collect();
+        assert_eq!(
+            labels
+                .iter()
+                .any(|label| ["Python", "pytest", "unittest", "Doctests"].contains(label)),
+            cfg!(feature = "python")
+        );
+        let root = Path::new("/proj");
+        let text = serde_json::json!({"configs": [
+            serde_json::to_value(RunConfig {
+                temporary: false,
+                ..RunConfig::for_pytest("tests", root)
+            })
+            .unwrap(),
+            {"name": "Mystery", "kind": {"type": "hologram"}}
+        ]})
+        .to_string();
+        let mut store: RunConfigStore = serde_json::from_str(&text).unwrap();
+        assert_eq!(store.configs.len(), 2);
+        let mystery = &store.configs[1];
+        assert!(validate(mystery, &store, root).is_some_and(|why| why.contains("kept unchanged")));
+        assert_eq!(copy_config(&mut store, "Mystery"), None);
+        let pytest = store.configs[0].clone();
+        assert_eq!(
+            validate(&pytest, &store, root).is_some(),
+            !cfg!(feature = "python")
+        );
+        if !cfg!(feature = "python") {
+            assert_eq!(pytest.kind_label(), "Python — unavailable");
+        }
     }
 
     #[cfg(feature = "python")]

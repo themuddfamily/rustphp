@@ -133,7 +133,7 @@ pub fn show(ui: &mut egui::Ui, session: &mut DebugSession) -> Option<(std::path:
             }
         }
         if session.backend.data_view.is_some() {
-            if ui.button("Open in SciView").clicked() {
+            if crate::PYTHON && ui.button("Open in SciView").clicked() {
                 session.backend.scientific_requested = true;
             }
             show_table(ui, session);

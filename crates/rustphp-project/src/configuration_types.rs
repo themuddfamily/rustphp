@@ -230,6 +230,39 @@ impl ConfigurationType {
                 | Self::Infection
         )
     }
+    /// Python-only configuration types (PyCharm heritage): the PHP-only build
+    /// neither offers nor runs them, but loads and saves them unchanged.
+    pub fn is_python_only(self) -> bool {
+        matches!(
+            self,
+            Self::Python
+                | Self::PythonModule
+                | Self::Pytest
+                | Self::Unittest
+                | Self::Doctest
+                | Self::Nose
+                | Self::Nose2
+                | Self::Trial
+                | Self::Tox
+                | Self::Behave
+                | Self::Lettuce
+                | Self::DjangoServer
+                | Self::DjangoTests
+                | Self::DjangoTask
+                | Self::Flask
+                | Self::FastApi
+                | Self::Pyramid
+                | Self::Web2py
+                | Self::AppEngine
+                | Self::Sphinx
+                | Self::Docutils
+                | Self::Jupyter
+                | Self::PythonDebugServer
+                | Self::AttachProcess
+                | Self::Conda
+                | Self::ConsoleFile
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
