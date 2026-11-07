@@ -39,6 +39,7 @@ impl IdeApp {
         self.refresh_rector_preview();
     }
 
+    #[cfg(test)]
     pub(super) fn rector_preview_running(&self) -> bool {
         self.rector_preview.job.is_some()
     }
