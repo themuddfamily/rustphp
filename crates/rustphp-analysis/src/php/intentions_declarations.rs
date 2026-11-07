@@ -238,26 +238,18 @@ impl Cx<'_> {
         let Some(subject) = matched.subject() else {
             return;
         };
-        let Some(ty) = self.type_of(subject.syntax()) else {
-            return;
-        };
-        let PhpType::Named { fqn, .. } = ty.without_null() else {
-            return;
-        };
-        let Some(class) = self.db.class(&fqn) else {
-            return;
-        };
-        if class.kind != ClassKind::Enum {
-            return;
-        }
         let arms: Vec<ast::MatchArm> = matched.arms().collect();
         if arms.iter().any(|a| a.is_default()) {
             return;
         }
+        // The enum is the one every arm names; the subject's type, when
+        // known, must agree.
+        let mut fqn: Option<String> = None;
         let mut covered: Vec<String> = Vec::new();
         let mut written_class: Option<String> = None;
         for arm in &arms {
-            for condition in arm.exprs().iter().take(arm.exprs().len().saturating_sub(1)) {
+            let exprs = arm.exprs();
+            for condition in exprs.iter().take(exprs.len().saturating_sub(1)) {
                 let Expr::ClassConstFetch(fetch) = condition else {
                     return;
                 };
@@ -267,11 +259,31 @@ impl Cx<'_> {
                 let Some(resolved) = self.class_name_at(&class_node) else {
                     return;
                 };
-                if !resolved.eq_ignore_ascii_case(&fqn) {
+                if case.name().eq_ignore_ascii_case("class") {
                     return;
+                }
+                match &fqn {
+                    Some(known) if !known.eq_ignore_ascii_case(&resolved) => return,
+                    Some(_) => {}
+                    None => fqn = Some(resolved),
                 }
                 written_class.get_or_insert_with(|| name_text(&class_node));
                 covered.push(case.name());
+            }
+        }
+        let Some(fqn) = fqn else { return };
+        let Some(class) = self.db.class(&fqn) else {
+            return;
+        };
+        if class.kind != ClassKind::Enum {
+            return;
+        }
+        if let Some(PhpType::Named {
+            fqn: subject_fqn, ..
+        }) = self.type_of(subject.syntax()).map(|t| t.without_null())
+        {
+            if !subject_fqn.eq_ignore_ascii_case(&fqn) {
+                return;
             }
         }
         let missing: Vec<&str> = class

@@ -2481,7 +2481,7 @@ impl Cx<'_> {
         }
     }
 
-    fn switch_to_match(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
+    fn switch_to_match(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
         if let Some(action) = conversions::switch_to_match(self, node) {
             out.push(action);
         }
@@ -2894,17 +2894,21 @@ impl Cx<'_> {
             ">=" => Some("<=".into()),
             _ => None,
         };
+        let array_like = |ty: Option<PhpType>| {
+            ty.is_some_and(|ty| {
+                ty.members().iter().any(|member| {
+                    matches!(
+                        member,
+                        PhpType::Array { .. } | PhpType::Shape(_) | PhpType::Collection(_)
+                    )
+                })
+            })
+        };
         let array_sum = op.text() == "+"
             && (matches!(lhs, Expr::ArrayExpr(_))
                 || matches!(rhs, Expr::ArrayExpr(_))
-                || matches!(
-                    self.type_of(lhs.syntax()),
-                    Some(PhpType::Array { .. } | PhpType::Shape(_))
-                )
-                || matches!(
-                    self.type_of(rhs.syntax()),
-                    Some(PhpType::Array { .. } | PhpType::Shape(_))
-                ));
+                || array_like(self.type_of(lhs.syntax()))
+                || array_like(self.type_of(rhs.syntax())));
         if let Some(m) = mirrored {
             if node.text_range().contains_range(op.text_range())
                 && pure_operand(lhs.syntax())
