@@ -396,6 +396,36 @@ mod tests {
         );
     }
 
+    /// A namespaced helper at the root of a Composer project (Laravel's
+    /// `_ide_helper_models.php`) is outside every PSR-4 root, as in the IDE.
+    #[test]
+    fn psr4_roots_follow_composer_and_project_structure() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("composer.json"),
+            r#"{"require":{"php":"^8.2"},"autoload":{"psr-4":{"App\\":"app/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.path().join("app/Models")).unwrap();
+        let helper = project.path().join("_ide_helper_models.php");
+        let text = "<?php\nnamespace App\\Models;\n\nclass User\n{\n}\n";
+        std::fs::write(&helper, text).unwrap();
+        let inspector = PhpInspector::new(project.path(), None, None, "default");
+        assert!(inspector
+            .diagnostics(&helper, text)
+            .iter()
+            .all(|d| d.code.as_str() != "PhpPsr4MismatchInspection"));
+        // Inside the PSR-4 root the check still applies.
+        let wrong = project.path().join("app/Models/Wrong.php");
+        let text = "<?php\nnamespace App\\Other;\n\nclass Wrong\n{\n}\n";
+        std::fs::write(&wrong, text).unwrap();
+        assert!(inspector
+            .diagnostics(&wrong, text)
+            .iter()
+            .any(|d| d.code.as_str() == "PhpPsr4MismatchInspection"));
+        assert_eq!(inspector.level, (8, 2));
+    }
+
     #[test]
     fn namespace_only_dependency_changes_invalidate_unchanged_file_results() {
         let project = tempfile::tempdir().unwrap();
