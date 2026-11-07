@@ -394,19 +394,13 @@ impl Cx<'_> {
         // describe a secret and values that read as prose are not secrets.
         const DESCRIPTIVE: &[&str] = &[
             "_hint",
-            "_message",
-            "_label",
-            "_title",
-            "_text",
             "_table",
             "_algorithm",
             "_algo",
-            "_type",
             "_policy",
             "_length",
             "_class",
             "_form",
-            "_option",
             "_placeholder",
             "_description",
         ];
