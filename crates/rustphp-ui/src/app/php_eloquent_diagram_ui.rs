@@ -549,4 +549,46 @@ mod tests {
         assert!(app.eloquent_diagram.job.is_none());
         assert_eq!(app.diagram_panel.title, "Newer diagram");
     }
+
+    /// Real Laravel application (with `_ide_helper_models.php`): the captured
+    /// diagram contains its models and their literal relations.
+    /// `RUSTPHP_ELOQUENT_PROJECT=<laravel app with App\Models\Post> cargo test -p rustphp-ui real_laravel_eloquent -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real Laravel project (RUSTPHP_ELOQUENT_PROJECT)"]
+    fn real_laravel_eloquent_entity_diagram() {
+        let root = PathBuf::from(std::env::var_os("RUSTPHP_ELOQUENT_PROJECT").unwrap());
+        let cache = tempfile::tempdir().unwrap();
+        let build = Arc::new(crate::php_index::build(&root, &[], cache.path(), None));
+        let mut paths: Vec<_> = build
+            .index
+            .files()
+            .iter()
+            .filter(|f| !matches!(f.origin, rustphp_index::php::PhpOrigin::Stub(_)))
+            .map(|f| f.path.clone())
+            .collect();
+        paths.sort_by_key(|p| (p.components().any(|c| c.as_os_str() == "vendor"), p.clone()));
+        let filter = build.plan.filter.clone();
+        let source: Arc<dyn PhpSource> = Arc::new(IndexSource {
+            index: build,
+            filter,
+        });
+        let context = CaptureContext {
+            cached: None,
+            model_helpers: ModelHelperPolicy::from_project(&root, true),
+        };
+        let graph = capture(
+            source,
+            &root,
+            paths,
+            BTreeMap::new(),
+            BTreeSet::new(),
+            context,
+            rustphp_core::CancellationToken::new(),
+        );
+        let nodes: Vec<_> = graph.nodes.iter().map(|n| n.class.clone()).collect();
+        eprintln!("nodes {nodes:?}\nissues {:?}", graph.issues);
+        assert!(nodes.iter().any(|n| n == "App\\Models\\User"), "{nodes:?}");
+        assert!(nodes.iter().any(|n| n == "App\\Models\\Post"), "{nodes:?}");
+        assert!(!graph.relations.is_empty(), "{:?}", graph.issues);
+    }
 }
