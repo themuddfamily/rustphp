@@ -22,6 +22,13 @@ use crate::php::{
     PhpDb, PhpType,
 };
 use rustphp_core::TextSize;
+
+fn generic(fqn: &str, args: Vec<PhpType>) -> PhpType {
+    PhpType::Named {
+        fqn: fqn.into(),
+        args,
+    }
+}
 use std::{collections::BTreeMap, sync::Arc, sync::OnceLock};
 
 const ROOT: &str = "/root/.local/share/rustphp-tools/laravel-app";
@@ -347,7 +354,7 @@ fn scopes_factories_and_collections_type_on_the_real_models() {
     let path = root.join("app/demo.php");
     let src = "<?php\nuse App\\Models\\User;\n$q = User::query()->active();\n$w = User::where('name', 'x')->active()->whereEmail('a');\n$u = User::factory()->create();\n$n = User::factory()->count(3)->create();\n$all = User::query()->active()->get();\n$first = $all->first();\n";
     db.set_overlay(&path, src);
-    let builder = format!("{:?}", query::generic(BUILDER, vec![PhpType::named(USER)]));
+    let builder = format!("{:?}", generic(BUILDER, vec![PhpType::named(USER)]));
     assert_eq!(at(&db, &path, src, "$q ="), format!("Some({builder})"));
     assert_eq!(at(&db, &path, src, "$w ="), format!("Some({builder})"));
     assert_eq!(
@@ -356,7 +363,7 @@ fn scopes_factories_and_collections_type_on_the_real_models() {
     );
     let collection = format!(
         "{:?}",
-        query::generic(COLLECTION, vec![PhpType::Int, PhpType::named(USER)])
+        generic(COLLECTION, vec![PhpType::Int, PhpType::named(USER)])
     );
     assert_eq!(at(&db, &path, src, "$n ="), format!("Some({collection})"));
     assert_eq!(at(&db, &path, src, "$all ="), format!("Some({collection})"));
@@ -366,7 +373,7 @@ fn scopes_factories_and_collections_type_on_the_real_models() {
     );
     let active = db
         .member(
-            &query::generic(BUILDER, vec![PhpType::named(USER)]),
+            &generic(BUILDER, vec![PhpType::named(USER)]),
             MemberKind::Method,
             "active",
         )
@@ -384,7 +391,7 @@ fn scopes_factories_and_collections_type_on_the_real_models() {
 
 #[test]
 fn asset_mix_and_vite_paths_resolve_against_public_and_resources() {
-    use crate::php::frontend::assets::{
+    use crate::php::frontend::{
         asset_problems, asset_query_at, candidates_for_query, resolve_query,
     };
     let Some(root) = root() else { return };
