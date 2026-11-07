@@ -14322,6 +14322,10 @@ impl eframe::App for IdeApp {
                     "concurrency" => settings_ui::SettingsPage::Concurrency,
                     "project-structure" => settings_ui::SettingsPage::ProjectStructure,
                     "notifications" => settings_ui::SettingsPage::Notifications,
+                    "php-frameworks" => settings_ui::SettingsPage::PhpSection(
+                        php_settings_ui::PhpSection::Frameworks,
+                    ),
+                    "file-watchers" => settings_ui::SettingsPage::FileWatchers,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;
