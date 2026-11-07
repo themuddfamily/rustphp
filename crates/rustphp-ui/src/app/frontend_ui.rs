@@ -1883,7 +1883,7 @@ mod tests {
             .port();
         std::fs::write(
             work.join("Dockerfile"),
-            "FROM node:22-alpine\nRUN apk add --no-cache openssh-server && ssh-keygen -A && echo 'node:*' | chpasswd -e && ln -sf /usr/local/bin/node /usr/bin/node && ln -sf /usr/local/bin/npm /usr/bin/npm && printf 'PasswordAuthentication no\\nAuthorizedKeysFile /etc/ssh/authorized/%%u\\n' >> /etc/ssh/sshd_config\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-e\"]\n",
+            "FROM node:22-alpine\nRUN apk add --no-cache openssh-server && ssh-keygen -A && echo 'node:*' | chpasswd -e && ln -sf /usr/local/bin/node /usr/bin/node && ln -sf /usr/local/bin/npm /usr/bin/npm && sed -i 's#^AuthorizedKeysFile.*#AuthorizedKeysFile /etc/ssh/authorized/%u#' /etc/ssh/sshd_config && echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-e\"]\n",
         )
         .unwrap();
         std::fs::write(
