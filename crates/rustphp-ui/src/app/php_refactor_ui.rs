@@ -1217,8 +1217,8 @@ mod tests {
         let ranges = introduced_name_ranges(&edits, "label");
         assert_eq!(ranges.len(), 2);
         assert_eq!(ranges[0], TextRange::new(11.into(), 16.into()));
-        // 33 bytes were inserted before the second edit; its `$` is at 63.
-        assert_eq!(ranges[1], TextRange::new(64.into(), 69.into()));
+        // 32 bytes were inserted before the second edit; its `$` is at 62.
+        assert_eq!(ranges[1], TextRange::new(63.into(), 68.into()));
     }
 
     #[test]
