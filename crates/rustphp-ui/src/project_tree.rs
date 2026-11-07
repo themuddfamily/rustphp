@@ -170,6 +170,9 @@ struct PaintRow {
 thread_local! {
     /// How often this thread rebuilt the shown rows (tests: cached painting).
     static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many rows this thread painted (tests: per-frame work is bounded
+    /// by the viewport, not the tree size).
+    static ROWS_PAINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A row as shown, in display order (folders expanded).
@@ -1396,6 +1399,8 @@ impl ProjectTree {
                     );
                     ui.scroll_to_rect(rect, align);
                 }
+                #[cfg(test)]
+                ROWS_PAINTED.with(|painted| painted.set(painted.get() + range.len()));
                 for row in &rows[range] {
                     self.row(ui, theme, &style, row, &mut action, focused);
                 }
@@ -2943,6 +2948,10 @@ mod tests {
         ROW_BUILDS.with(|builds| builds.get())
     }
 
+    fn rows_painted() -> usize {
+        ROWS_PAINTED.with(|painted| painted.get())
+    }
+
     #[test]
     fn painting_an_unchanged_tree_stats_nothing_and_reuses_its_rows() {
         let (root, mut tree) = project("paint-no-stat");
@@ -3052,12 +3061,18 @@ mod tests {
         assert!(tree.visible_rows().len() > 10_000);
         let ctx = egui::Context::default();
         paint_frame(&ctx, &mut tree, vec![], 800.0).drop_without_applying_deltas();
-        let builds = row_builds();
-        let mut times = Vec::new();
+        let (stamps, builds) = (stamp_reads(), row_builds());
         for _ in 0..15 {
-            let start = std::time::Instant::now();
+            let painted = rows_painted();
             let output = paint_frame(&ctx, &mut tree, vec![], 800.0);
-            times.push(start.elapsed());
+            // Per-frame work is bounded by the 800 px viewport (~40 rows plus
+            // overscan), independent of the 10k-row tree. This replaces a
+            // wall-clock budget that failed under parallel test load.
+            let painted = rows_painted() - painted;
+            assert!(
+                (1..=100).contains(&painted),
+                "a frame of a 10k-row tree paints {painted} rows"
+            );
             let texts = output
                 .shapes
                 .iter()
@@ -3066,13 +3081,8 @@ mod tests {
             assert!(texts < 400, "only rows in view are painted ({texts} texts)");
             output.drop_without_applying_deltas();
         }
-        assert_eq!(row_builds(), builds);
-        times.sort();
-        let median = times[times.len() / 2];
-        assert!(
-            median < std::time::Duration::from_millis(16),
-            "a frame of a 10k-row tree takes {median:?}"
-        );
+        assert_eq!(row_builds(), builds, "no frame rebuilds the rows");
+        assert_eq!(stamp_reads(), stamps, "no frame stats a path");
     }
 
     #[test]
