@@ -100,7 +100,7 @@ fn laravel_sqlite_source_completes_columns_resolves_and_runs_injected_sql() {
     assert!(labels.contains(&"posts"));
     assert!(!labels.contains(&"title"), "columns of unreferenced tables");
 
-    // Placeholders are highlighted as parameters; resolved tables and
+    // Placeholders are highlighted as SQL variables; resolved tables and
     // placeholders are not reported, the missing table is.
     let spans = app.tabs[i].state.highlight_spans().to_vec();
     for placeholder in ["?", ":name"] {
@@ -167,6 +167,7 @@ fn php_function_rule_from_settings_persists_and_injects_the_parameter() {
     let mut state = EditorState::from_text(source, Language::Php);
     state.path = Some("/project/repo.php".into());
     app.push_tab(state);
+    app.sync_editor_preferences();
     caret_at(&mut app, source.find("SELECT").unwrap() + 2);
     let i = app.active.unwrap();
     assert_eq!(
