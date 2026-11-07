@@ -95,6 +95,11 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
 
 #[path = "intentions_inferred.rs"]
 mod inferred;
+#[path = "intentions_imports.rs"]
+mod imports;
+#[cfg(test)]
+#[path = "intentions_imports_tests.rs"]
+mod imports_tests;
 
 #[cfg(test)]
 #[path = "intentions_inferred_tests.rs"]
@@ -682,49 +687,56 @@ impl Cx<'_> {
     }
 
     fn use_decl_intentions(&mut self, decl: &ast::UseDecl, out: &mut Vec<PhpIntention>) {
-        // Split a group use.
+        let kind_of = |d: &ast::UseDecl| match d.kind() {
+            ast::UseKind::Function => "function ",
+            ast::UseKind::Const => "const ",
+            _ => "",
+        };
+        // Split a group use; comments stay with their clause.
         if let Some(group) = decl.groups().next() {
             let prefix = group
                 .prefix()
                 .map(|p| name_text(p.syntax()))
                 .unwrap_or_default();
-            let keyword = match decl.kind() {
-                ast::UseKind::Function => "function ",
-                ast::UseKind::Const => "const ",
-                _ => "",
-            };
+            let keyword = kind_of(decl);
             let indent = line_indent(self.text, decl.syntax().text_range().start());
-            let lines: Vec<String> = group
-                .clauses()
-                .filter_map(|c| {
+            let (clauses, orphans) = imports::group_clauses(self.text, decl, &group);
+            let lines: Vec<String> = clauses
+                .iter()
+                .filter_map(|(c, commented)| {
                     let name = name_text(c.name()?.syntax());
+                    let own = match c.own_kind() {
+                        Some(ast::UseKind::Function) => "function ",
+                        Some(ast::UseKind::Const) => "const ",
+                        _ => "",
+                    };
                     let alias = c
                         .alias()
                         .map(|a| format!(" as {}", a.name()))
                         .unwrap_or_default();
-                    Some(format!(
-                        "use {keyword}{}\\{name}{alias};",
-                        prefix.trim_end_matches('\\')
-                    ))
+                    let statement = imports::Commented {
+                        text: format!(
+                            "use {keyword}{own}{}\\{name}{alias};",
+                            prefix.trim_end_matches('\\')
+                        ),
+                        ..commented.clone()
+                    };
+                    Some(statement.render(&indent))
                 })
+                .chain(orphans.iter().map(|comment| format!("{indent}{comment}")))
                 .collect();
             if !lines.is_empty() {
+                let (range, _) = trimmed(decl.syntax());
                 out.push(edit(
                     "Split into separate 'use' statements",
-                    vec![(
-                        decl.syntax().text_range(),
-                        lines.join(&format!("\n{indent}")),
-                    )],
+                    vec![(range, lines.join("\n").trim_start().to_string())],
                 ));
             }
         }
-        // Group single `use` statements of the same namespace.
+        // Group single `use` statements of the same namespace. With comments
+        // the group is written one clause per line so that every comment
+        // keeps its clause (a trailing comma needs PHP 7.2).
         if decl.groups().next().is_none() && decl.clauses().count() == 1 {
-            let kind_of = |d: &ast::UseDecl| match d.kind() {
-                ast::UseKind::Function => "function ",
-                ast::UseKind::Const => "const ",
-                _ => "",
-            };
             let clause_of = |d: &ast::UseDecl| -> Option<(String, String)> {
                 let c = d.clauses().next()?;
                 let fqn = name_text(c.name()?.syntax())
@@ -755,23 +767,50 @@ impl Cx<'_> {
                         })
                         .collect();
                     if members.len() >= 2 {
+                        let nodes: Vec<PhpSyntaxNode> =
+                            members.iter().map(|(d, _)| d.syntax().clone()).collect();
+                        let (commented, orphans) = imports::statements(self.text, &scope, &nodes);
                         let names: Vec<String> = members.iter().map(|(_, n)| n.clone()).collect();
-                        let grouped = format!("use {keyword}{prefix}\\{{{}}};", names.join(", "));
+                        let with_comments = commented
+                            .iter()
+                            .any(|c| !c.leading.is_empty() || c.trailing.is_some())
+                            || !orphans.is_empty();
+                        let indent = line_indent(self.text, nodes[0].text_range().start());
+                        let grouped = if with_comments {
+                            let inner = format!("{indent}    ");
+                            let last = names.len() - 1;
+                            let lines: Vec<String> = names
+                                .iter()
+                                .zip(&commented)
+                                .enumerate()
+                                .map(|(i, (name, c))| {
+                                    let comma = if i < last || self.options.level() >= (7, 2) {
+                                        ","
+                                    } else {
+                                        ""
+                                    };
+                                    imports::Commented {
+                                        text: format!("{name}{comma}"),
+                                        ..c.clone()
+                                    }
+                                    .render(&inner)
+                                })
+                                .chain(orphans.iter().map(|o| format!("{inner}{o}")))
+                                .collect();
+                            format!(
+                                "use {keyword}{prefix}\\{{\n{}\n{indent}}};",
+                                lines.join("\n")
+                            )
+                        } else {
+                            format!("use {keyword}{prefix}\\{{{}}};", names.join(", "))
+                        };
                         let mut edits = Vec::new();
-                        for (i, (d, _)) in members.iter().enumerate() {
+                        for (i, c) in commented.iter().enumerate() {
                             if i == 0 {
-                                edits.push((d.syntax().text_range(), grouped.clone()));
+                                edits.push((trimmed(&nodes[0]).0, grouped.clone()));
                             } else {
-                                // The whole line of the statement.
-                                let start = usize::from(d.syntax().text_range().start());
-                                let line_start = self.text[..start].rfind('\n').unwrap_or(start);
-                                edits.push((
-                                    TextRange::new(
-                                        TextSize::from(line_start as u32),
-                                        d.syntax().text_range().end(),
-                                    ),
-                                    String::new(),
-                                ));
+                                // The whole lines of the statement and its comments.
+                                edits.push((imports::line_range(self.text, c), String::new()));
                             }
                         }
                         out.push(edit(format!("Group 'use' statements of '{prefix}'"), edits));
@@ -806,8 +845,9 @@ impl Cx<'_> {
         if !contiguous {
             return;
         }
-        let mut lines: Vec<String> = Vec::new();
-        for u in &uses {
+        let (commented, orphans) = imports::statements(self.text, &scope, &uses);
+        let mut lines: Vec<imports::Commented> = Vec::new();
+        for (u, c) in uses.iter().zip(commented) {
             if unused.iter().any(|r| u.text_range().contains_range(*r)) {
                 // Keep multi-clause statements whose other clauses are used.
                 let clauses = ast::UseDecl::cast(u.clone())
@@ -817,23 +857,37 @@ impl Cx<'_> {
                     continue;
                 }
             }
-            lines.push(trimmed(u).1);
+            lines.push(c);
         }
-        let sort_key = |l: &String| {
-            let rank = if l.starts_with("use function") {
+        let sort_key = |l: &imports::Commented| {
+            let rank = if l.text.starts_with("use function") {
                 1
-            } else if l.starts_with("use const") {
+            } else if l.text.starts_with("use const") {
                 2
             } else {
                 0
             };
-            (rank, l.to_ascii_lowercase())
+            (rank, l.text.to_ascii_lowercase())
         };
         lines.sort_by_key(sort_key);
-        lines.dedup();
+        lines.dedup_by(|a, b| a.text == b.text);
         let indent = line_indent(self.text, first.text_range().start());
-        let new = lines.join(&format!("\n{indent}"));
-        let range = TextRange::new(first.text_range().start(), last.text_range().end());
+        let start = trimmed(first).0.start();
+        let end = lines
+            .iter()
+            .map(|l| l.range.end())
+            .max()
+            .unwrap_or(TextSize::from(0))
+            .max(trimmed(last).0.end());
+        let new = lines
+            .iter()
+            .map(|l| l.render(&indent))
+            .chain(orphans.iter().map(|o| format!("{indent}{o}")))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_start()
+            .to_string();
+        let range = TextRange::new(start, end);
         if new != self.text[range] {
             out.push(edit("Optimize imports", vec![(range, new)]));
         }
