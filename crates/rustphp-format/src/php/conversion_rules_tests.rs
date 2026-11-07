@@ -245,3 +245,9 @@ fn a_comment_after_the_last_item_is_stable_when_a_trailing_comma_is_added() {
     let out = fmt_with(source, &per);
     assert!(out.contains("\"\\x00\",\n            /*\n            self::b($c)\n            */\n"), "{out}");
 }
+
+#[test]
+fn tight_concatenation_of_variables_ending_in_digits_stays_tight() {
+    let source = "<?php\n\n$a = $x1.'a'.$y2;\n";
+    assert_eq!(fmt_with(source, &preset("Laravel")), source);
+}

@@ -2035,8 +2035,9 @@ impl<'a> Layout<'a> {
                 self.kind(dot) == T::Dot
                     && dot > 0
                     && dot + 1 < self.items.len()
-                    && (text(dot - 1).ends_with(|c: char| c.is_ascii_digit())
-                        || text(dot + 1).starts_with(|c: char| c.is_ascii_digit()))
+                    && ((matches!(self.kind(dot - 1), T::LNumber | T::DNumber)
+                        && text(dot - 1).ends_with(|c: char| c.is_ascii_digit()))
+                        || matches!(self.kind(dot + 1), T::LNumber | T::DNumber))
             };
             if hazard(a) || hazard(b) {
                 return " ".into();
