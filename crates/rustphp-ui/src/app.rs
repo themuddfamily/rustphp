@@ -11194,6 +11194,9 @@ impl IdeApp {
                             let _ = self.settings.save();
                         }
                         GitEvent::OpenFile(p) => self.open_file(&p),
+                        GitEvent::OpenFileAt(p, line) => {
+                            self.goto_file_line(&p, line.saturating_sub(1))
+                        }
                         GitEvent::GitignoreTemplates(dir) => self.open_gitignore_templates(dir),
                         GitEvent::ApplyDiff(edit) => {
                             let path = edit.path.clone();

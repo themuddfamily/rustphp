@@ -212,10 +212,14 @@ pub fn bind_launch_owned(
     lookup: &dyn PhpInterpreterLookup,
     project_root: &Path,
 ) -> Result<BoundLaunch, String> {
+    // Sail runs `vendor/bin/sail artisan …`, which executes PHP inside the
+    // application container: the program is the Sail script, never a PHP
+    // interpreter to substitute.
     let Some(spec) = lowered
         .type_options
         .clone()
         .filter(|spec| spec.kind.is_php())
+        .filter(|spec| !(spec.kind == ConfigurationType::Artisan && spec.php.sail))
     else {
         return Ok(BoundLaunch {
             config: lowered,
