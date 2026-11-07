@@ -1080,6 +1080,7 @@ impl IdeApp {
             .collect::<Vec<_>>();
         let end = usize::from(snapshot.caret);
         let start = protocol::word_start(&snapshot.source, end, key.1 == "php");
+        let items = filter_web_items(items, snapshot.source.get(start..end).unwrap_or_default());
         let values = items
             .iter()
             .map(|item| CompletionItem {
@@ -1627,6 +1628,33 @@ fn file_uri(path: &Path) -> Result<String, String> {
 /// `@vue/language-server` 2.x needs `typescript.tsdk` (the TypeScript `lib`
 /// directory) in its initialization options; use the project's installed
 /// TypeScript unless the settings name one.
+/// Server items matching the typed word (`filterText`, else `label`; case
+/// insensitive prefix), in the server's `sortText` order. Servers such as
+/// vue-language-server return every tag and component for the position.
+fn filter_web_items(items: Vec<Value>, prefix: &str) -> Vec<Value> {
+    let prefix = prefix.to_lowercase();
+    let mut items: Vec<Value> = items
+        .into_iter()
+        .filter(|item| {
+            prefix.is_empty()
+                || item["filterText"]
+                    .as_str()
+                    .or_else(|| item["label"].as_str())
+                    .is_some_and(|text| text.to_lowercase().starts_with(&prefix))
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let key = |item: &Value| {
+            item["sortText"]
+                .as_str()
+                .or_else(|| item["label"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        key(a).cmp(&key(b))
+    });
+    items
+}
 fn vue_initialization(root: &Path, initialization: &mut Value) {
     if initialization.pointer("/typescript/tsdk").is_some() {
         return;
@@ -2133,6 +2161,27 @@ mod fixtures {
         app.safe_mode = true;
         assert!(!app.web_current(&current, false));
     }
+    #[test]
+    fn server_completion_items_are_filtered_by_the_typed_word_in_sort_order() {
+        let items = vec![
+            json!({"label": "html", "sortText": "0"}),
+            json!({"label": "Greeting", "sortText": "1"}),
+            json!({"label": "GreetingCard", "filterText": "GreetingCard", "sortText": "0"}),
+            json!({"label": "grid"}),
+        ];
+        let labels = |items: Vec<Value>| {
+            items
+                .iter()
+                .map(|i| i["label"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(filter_web_items(items.clone(), "Gre")),
+            ["GreetingCard", "Greeting"]
+        );
+        assert_eq!(labels(filter_web_items(items, "")).len(), 4);
+    }
+
     #[test]
     fn vue_server_receives_the_project_typescript_sdk() {
         let dir = tempfile::tempdir().unwrap();
