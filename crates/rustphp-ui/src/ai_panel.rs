@@ -24,6 +24,9 @@ pub struct AiPanel {
     /// Where finished replies go instead of the chat (e.g. the commit message box).
     pub redirect: Option<Redirect>,
     redirect_buf: String,
+    /// The exact request the next Send would make (system prompt, history
+    /// and editor/project context), shown on demand; nothing is sent.
+    pub prompt_preview: Option<String>,
 }
 
 impl Default for AiPanel {
@@ -39,6 +42,7 @@ impl Default for AiPanel {
             focus_input: false,
             redirect: None,
             redirect_buf: String::new(),
+            prompt_preview: None,
         }
     }
 }
@@ -54,6 +58,21 @@ pub enum AiPanelEvent {
     InsertAtCaret(String),
     ReplaceSelection(String),
     OpenSettings,
+    /// Show the request the typed message would send, without sending it.
+    PreviewPrompt(String),
+}
+
+/// Plain-text rendering of a request for the prompt preview.
+pub fn render_request(req: &ChatRequest) -> String {
+    let mut out = format!("System:\n{}\n", req.system.trim_end());
+    for message in &req.messages {
+        let role = match message.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+        };
+        out.push_str(&format!("\n{role}:\n{}\n", message.content.trim_end()));
+    }
+    out
 }
 
 impl AiPanel {
@@ -241,6 +260,25 @@ impl AiPanel {
                 ui.add_space(6.0);
             }
         });
+        let mut close_preview = false;
+        if let Some(preview) = &self.prompt_preview {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Prompt preview (not sent)").strong());
+                if ui.small_button("Close preview").clicked() {
+                    close_preview = true;
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("ai_prompt_preview")
+                .max_height(220.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(preview).monospace().small());
+                });
+        }
+        if close_preview {
+            self.prompt_preview = None;
+        }
         if let Some(s) = &self.status {
             let is_err = !s.contains("tokens") && s != "Stopped";
             ui.label(
@@ -264,6 +302,13 @@ impl AiPanel {
             resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.include_context, "Use editor context");
+            if ui
+                .small_button("Preview prompt")
+                .on_hover_text("Show the request Send would make, including the editor and PHP project context, without sending it")
+                .clicked()
+            {
+                events.push(AiPanelEvent::PreviewPrompt(self.input.trim().to_string()));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.is_busy() {
                     if ui.button("Stop").clicked() {

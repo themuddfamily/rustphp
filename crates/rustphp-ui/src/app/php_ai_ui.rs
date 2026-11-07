@@ -220,4 +220,39 @@ mod tests {
             Some("public function send(string $to): void")
         );
     }
+
+    #[test]
+    fn prompt_preview_renders_the_php_chat_request_without_sending() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("composer.json"),
+            r#"{"require": {"php": "^8.3", "laravel/framework": "^11.0"}}"#,
+        )
+        .unwrap();
+        let code = "<?php\nnamespace App\\Models;\n\nclass Post extends Model\n{\n    public function title(): string\n    {\n        return $this->title;\n    }\n}\n";
+        let path = dir.path().join("Post.php");
+        std::fs::write(&path, code).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(dir.path());
+        settings.php_language_server.automatic = false;
+        let mut app = IdeApp::new(settings, Some(dir.path().into()));
+        app.open_file(&path);
+        let i = app.active.unwrap();
+        app.tabs[i]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+                code.find("return").unwrap() as u32,
+            ))]);
+        let preview = crate::ai_panel::render_request(&app.ai_chat_request("Explain this method"));
+        assert!(preview.starts_with("System:\n"), "{preview}");
+        assert!(preview.contains("\nUser:\n"), "{preview}");
+        assert!(preview.contains("Namespace: App\\Models"), "{preview}");
+        assert!(preview.contains("class Post extends Model"), "{preview}");
+        assert!(preview.contains("laravel/framework ^11.0"), "{preview}");
+        assert!(preview.contains("Explain this method"), "{preview}");
+        assert!(!app.ai_panel.is_busy(), "the preview starts no request");
+        app.ai_panel.include_context = false;
+        let bare = crate::ai_panel::render_request(&app.ai_chat_request("Hi"));
+        assert!(!bare.contains("laravel/framework"), "{bare}");
+    }
 }
