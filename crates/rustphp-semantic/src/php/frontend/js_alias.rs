@@ -570,7 +570,11 @@ pub fn js_import_specifier_at(text: &str, offset: usize) -> Option<(&str, Range<
         return None;
     }
     // The opening quote of a string: an even count of quotes before it.
-    if text[line_start..quote].matches(delimiter).count() % 2 != 0 {
+    if !text[line_start..quote]
+        .matches(delimiter)
+        .count()
+        .is_multiple_of(2)
+    {
         return None;
     }
     let specifier = &text[quote + 1..close];
