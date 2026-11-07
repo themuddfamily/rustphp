@@ -1,0 +1,15 @@
+{
+    "require-dev": {
+        "behat/behat": "^3.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "App\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "": "features/bootstrap/"
+        }
+    }
+}

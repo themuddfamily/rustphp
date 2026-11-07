@@ -102,6 +102,9 @@ impl Drop for TestProfile {
 
 struct CreateTest {
     test: NewTest,
+    /// The subject file (to recompute defaults when the flavour changes).
+    subject: PathBuf,
+    source: String,
     directory: String,
     methods: Vec<(String, bool)>,
 }
@@ -719,16 +722,14 @@ impl IdeApp {
             .map(|tab| tab.state.doc.text())
             .or_else(|| std::fs::read_to_string(&subject).ok())
             .unwrap_or_default();
-        let flavour = if rustphp_test::php::detect_php_framework(&root) == Some(Framework::Pest) {
-            TestFlavour::Pest
-        } else {
-            TestFlavour::PhpUnit
-        };
+        let flavour = TestFlavour::default_for(&root);
         let test = NewTest::for_subject(&root, &subject, &source, flavour);
         self.php_tests.create = Some(CreateTest {
             directory: test.directory.display().to_string(),
             methods: test.methods.iter().map(|m| (m.clone(), false)).collect(),
             test,
+            subject,
+            source,
         });
     }
 
@@ -737,9 +738,15 @@ impl IdeApp {
         let Some(state) = &mut self.php_tests.create else {
             return;
         };
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let mut open = true;
         let mut create = false;
         let mut cancel = false;
+        let flavour_before = state.test.flavour;
         egui::Window::new(crate::i18n::tr_static("Create Test"))
             .collapsible(false)
             .resizable(true)
@@ -810,6 +817,17 @@ impl IdeApp {
                     cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                 });
             });
+        if state.test.flavour != flavour_before {
+            // Switching the flavour keeps an edited directory but moves the
+            // default one (PHPSpec specs live under `spec/`, Cests under tests).
+            let previous =
+                NewTest::for_subject(&root, &state.subject, &state.source, flavour_before);
+            let next =
+                NewTest::for_subject(&root, &state.subject, &state.source, state.test.flavour);
+            if state.directory.trim() == previous.directory.display().to_string() {
+                state.directory = next.directory.display().to_string();
+            }
+        }
         if cancel || !open {
             self.php_tests.create = None;
             return;

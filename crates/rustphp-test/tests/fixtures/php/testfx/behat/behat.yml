@@ -1,0 +1,14 @@
+default:
+  suites:
+    default:
+      paths: [ "%paths.base%/features/calc.feature" ]
+      contexts:
+        - FeatureContext
+
+ci:
+  suites:
+    default:
+      paths: [ "%paths.base%/features" ]
+      contexts:
+        - FeatureContext
+        - CiContext
