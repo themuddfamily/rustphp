@@ -466,7 +466,10 @@ fn handle_inner(
                     value
                 })
                 .collect();
-            Ok(json!({"isIncomplete": completion.more_on_second_press, "items": items}))
+            // While the project index (vendor, stubs) is still being built the
+            // list lacks inherited and library members: clients ask again.
+            let indexing = state.project.read().is_none();
+            Ok(json!({"isIncomplete": completion.more_on_second_press || indexing, "items": items}))
         }
         "textDocument/signatureHelp" => {
             let Some(help) = rustphp_semantic::php::signature::signature_help(&db, &path, at()?)
