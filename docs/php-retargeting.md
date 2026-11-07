@@ -660,3 +660,48 @@ unittest). Compile-gating them now is not reasonable:
 They will be gated crate by crate as the native PHP engines replace them (P4),
 when their callers move to the PHP seams. Until then, the guards above keep the
 default build from reaching them.
+
+### Final gating pass (2026-11-07)
+
+The PHP-only graph (`cargo tree -p rustphp -e features`) contains no `python`
+feature and no `rustphp-notebook`. On top of the passes above, the PHP-only build
+now compiles out:
+
+- SciView: `scientific_panel`, `scientific_export` and `app/scientific_ui` (data
+  viewer, plots, scientific layout, `#%%` "Run Cells Above"/"Debug Cell"), the
+  `IdeApp::scientific` state field, the console's SciView plumbing
+  (`ConsoleWorkspace::scientific_*`, plot hand-off) and the SciView buttons.
+  `BottomTool::SciView` and the SciView actions stay as inert enum values so saved
+  layouts and keymaps still load; they are hidden and do nothing.
+- Python run configurations: `NewKind` has no Python/pytest/unittest/Doctests
+  kinds and the "+ Add" menu lists no Python configuration type. Stored
+  configurations are read one by one (`RunConfig::from_stored`): Python ones load
+  as inert entries labelled "Python — unavailable", configurations of an unknown
+  type load as "unknown type" and are written back verbatim, and neither can be
+  edited, copied or launched. Non-PHP files are no longer run as Python scripts.
+- CLI: no `test` command (it only drives pytest/unittest/nose/trial/tox/behave/
+  lettuce), so no `--framework`, `--interpreter`, `--python-option` or `--junit`
+  flags, no help text and no completion entries; `rustphp test` is an ordinary
+  path to open.
+- Settings: the Python Stubs page and the "Python code style pages" section of
+  Code Style.
+
+What stays shared, and why:
+
+- Python CST/AST types (`rustphp-syntax`) and the `rustphp-semantic` analysis
+  types: the editor core is typed on `rustphp_syntax::Parse` (folding, brace
+  matching, reparse, injections). PHP-only builds return lossless `ERROR` trees
+  with an explicit diagnostic, and no tab gets `Language::Python`.
+- The DAP client and session model (`rustphp-debug`): the Xdebug DBGp bridge and
+  JavaScript adapters drive the same session, breakpoints, frames and variables.
+  The debugpy launch/attach entry points fail with `PYTHON_UNAVAILABLE` and the
+  embedded Python sources are empty.
+- The console session model (`rustphp-console`) and console panel: the shared
+  DAP REPL uses it; starting a Python helper fails with "not available".
+- Index infrastructure (`rustphp-index`): the native PHP scan and persistence;
+  Python extraction and interpreter-library walking are compiled out.
+- `RunConfigKind::Python`/`Pytest`/`Unittest` and the Python `ConfigurationType`
+  values (`rustphp-project`): they are the serialised form of existing
+  configurations, so PHP-only builds keep reading and saving them unchanged.
+- Settings schema modules (`python_style`, `python_console`, `scientific`, …) in
+  `rustphp-settings`: they keep settings files round-tripping between builds.

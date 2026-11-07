@@ -797,6 +797,7 @@ impl IdeApp {
         let Some(cfg) = self.process_test_cfg(cfg) else {
             return;
         };
+        #[cfg_attr(not(feature = "python"), allow(unused_mut))]
         let mut launch = self.launch_cfg(&cfg);
         #[cfg(feature = "python")]
         self.prepare_scientific_debug(&mut launch);
