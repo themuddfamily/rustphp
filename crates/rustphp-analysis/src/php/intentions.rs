@@ -20,6 +20,27 @@
 //!
 //! Every intention is a title with text edits of the current file, or a
 //! new file to create.
+//!
+//! Semantic-safety rules of the conversions (each is a precondition; the
+//! intention is not offered otherwise):
+//! - concatenation → interpolation: only plain variables and property
+//!   chains (`$a`, `$a->b->c`) are interpolated; calls, array accesses and
+//!   other expressions keep `sprintf()` / concatenation.
+//! - `strpos(...) !== false` → `str_contains()`: PHP ≥ 8.0, exactly two
+//!   positional arguments.
+//! - `switch` → `match`: PHP ≥ 8.0; every non-empty case is one statement
+//!   ending in `break` or a `return`; direct `match` only for homogeneous
+//!   literal labels (strict equality equals loose equality), otherwise the
+//!   loose comparison is kept through `match (true)` on a frozen subject.
+//! - closure → arrow function: a single `return` body, no by-reference
+//!   capture or return, and every free variable of the body is a parameter
+//!   or captured with `use` (arrow functions capture implicitly).
+//! - positional → named arguments: PHP ≥ 8.0, a statically known callee
+//!   (function, constructor, `self`/final method), no variadic or spread.
+//! - flip binary operands: both operands free of side effects (no calls,
+//!   assignments, `++`/`--`, `new`); `&&`/`||` are only flipped between
+//!   such operands because evaluation order changes; `+` is not flipped for
+//!   arrays (array union is not commutative).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -105,6 +126,9 @@ mod declarations_tests;
 #[cfg(test)]
 #[path = "intentions_create_tests.rs"]
 mod create_tests;
+#[cfg(test)]
+#[path = "intentions_safety_tests.rs"]
+mod safety_tests;
 #[cfg(test)]
 #[path = "intentions_imports_tests.rs"]
 mod imports_tests;
@@ -1021,6 +1045,7 @@ impl Cx<'_> {
                     ],
                     _ => &[],
                 };
+                let mut kinds_done = true;
                 if !kinds.is_empty() {
                     let written = name_text(&name);
                     if matches!(
@@ -1049,8 +1074,16 @@ impl Cx<'_> {
                             | "parent"
                             | "static"
                     );
+                    let type_position = matches!(
+                        kind(&parent),
+                        Some(N::ImplementsClause | N::ExtendsClause | N::NamedType)
+                    );
                     if !primitive {
                         let fqn = self.names(&parent).resolve_class_name(&written);
+                        if self.db.class(&fqn).is_some() && !type_position {
+                            // Members of the known class: handled below.
+                            kinds_done = false;
+                        }
                         if self.db.class(&fqn).is_none() {
                             for candidate in kinds {
                                 if matches!(*candidate, NewClassLike::Enum)
@@ -1064,7 +1097,9 @@ impl Cx<'_> {
                             }
                         }
                     }
-                    return;
+                    if kinds_done {
+                        return;
+                    }
                 }
             }
         }
@@ -2456,6 +2491,35 @@ impl Cx<'_> {
         if by_ref_use || func.by_ref() {
             return;
         }
+        // Arrow functions capture every outer variable by value; a closure
+        // only sees its parameters and `use` list, so a body naming another
+        // variable (undefined in the closure) would change meaning.
+        let visible: Vec<String> = func
+            .params()
+            .filter_map(|p| p.name())
+            .chain(closure.uses().flat_map(|u| {
+                ast::significant_tokens(u.syntax())
+                    .filter(|t| t.kind().token() == Some(T::Variable))
+                    .map(|t| t.text().trim_start_matches('$').to_string())
+                    .collect::<Vec<_>>()
+            }))
+            .collect();
+        let free_variable = own_descendants(body.syntax())
+            .filter_map(ast::Variable::cast)
+            .any(|v| {
+                let name = v.name();
+                !name.is_empty()
+                    && name != "this"
+                    && !visible.contains(&name)
+                    && !v
+                        .syntax()
+                        .ancestors()
+                        .take_while(|a| a != node)
+                        .any(|a| matches!(kind(&a), Some(N::Closure | N::ArrowFunction)))
+            });
+        if free_variable {
+            return;
+        }
         let params = node
             .children()
             .find(|c| kind(c) == Some(N::ParamList))
@@ -2763,7 +2827,7 @@ impl Cx<'_> {
         }
     }
 
-    fn binary_conversions(&self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
+    fn binary_conversions(&mut self, node: &PhpSyntaxNode, out: &mut Vec<PhpIntention>) {
         let Some(binary) = ast::BinaryExpr::cast(node.clone()) else {
             return;
         };
@@ -2783,6 +2847,9 @@ impl Cx<'_> {
                         .trim_start_matches('\\')
                         .eq_ignore_ascii_case("strpos")
                 });
+                let positional = call
+                    .args()
+                    .is_none_or(|a| a.args().all(|x| x.name().is_none() && !x.is_spread()));
                 let args: Vec<String> = call
                     .args()
                     .map(|a| {
@@ -2792,7 +2859,7 @@ impl Cx<'_> {
                             .collect()
                     })
                     .unwrap_or_default();
-                if is_strpos && args.len() == 2 {
+                if is_strpos && positional && args.len() == 2 {
                     let negate = if op.text() == "===" { "!" } else { "" };
                     out.push(edit(
                         "Replace with 'str_contains()'",
@@ -2814,8 +2881,23 @@ impl Cx<'_> {
             ">=" => Some("<=".into()),
             _ => None,
         };
+        let array_sum = op.text() == "+"
+            && (matches!(lhs, Expr::ArrayExpr(_))
+                || matches!(rhs, Expr::ArrayExpr(_))
+                || matches!(
+                    self.type_of(lhs.syntax()),
+                    Some(PhpType::Array { .. } | PhpType::Shape(_))
+                )
+                || matches!(
+                    self.type_of(rhs.syntax()),
+                    Some(PhpType::Array { .. } | PhpType::Shape(_))
+                ));
         if let Some(m) = mirrored {
-            if node.text_range().contains_range(op.text_range()) {
+            if node.text_range().contains_range(op.text_range())
+                && pure_operand(lhs.syntax())
+                && pure_operand(rhs.syntax())
+                && !array_sum
+            {
                 out.push(edit(
                     format!("Flip '{}'", op.text()),
                     vec![(node.text_range(), format!("{r} {m} {l}"))],
@@ -2856,10 +2938,9 @@ impl Cx<'_> {
                         }
                         format.push_str(&inner.replace('%', "%%"));
                     }
-                    Expr::Variable(_)
-                    | Expr::PropertyFetch(_)
-                    | Expr::ArrayDimFetch(_)
-                    | Expr::MethodCall(_) => {
+                    Expr::Variable(_) | Expr::PropertyFetch(_)
+                        if simple_interpolation_target(p.syntax()) =>
+                    {
                         let text = trimmed(p.syntax()).1;
                         interpolated.push_str(&format!("{{{text}}}"));
                         format.push_str("%s");
@@ -3100,6 +3181,70 @@ impl Cx<'_> {
             .collect();
         out.push(edit("Use named arguments", edits));
     }
+}
+
+/// `$a` or a property chain (`$a->b->c`) that string interpolation accepts
+/// unchanged: no calls, array access, nullsafe or dynamic member names.
+fn simple_interpolation_target(node: &PhpSyntaxNode) -> bool {
+    match kind(node) {
+        Some(N::Variable) => {
+            let text = node.text().to_string();
+            text.strip_prefix('$').is_some_and(|name| {
+                !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !name.as_bytes()[0].is_ascii_digit()
+            })
+        }
+        Some(N::PropertyFetch) => {
+            let Some(fetch) = ast::PropertyFetch::cast(node.clone()) else {
+                return false;
+            };
+            fetch.name().is_some()
+                && fetch
+                    .object()
+                    .is_some_and(|o| simple_interpolation_target(o.syntax()))
+        }
+        _ => false,
+    }
+}
+
+/// An operand whose evaluation has no side effects: variables, literals,
+/// constants, property / array reads of such operands, and operators over
+/// them. Calls, assignments, `++`/`--`, `new`, `yield`, `clone`, `include`
+/// and `print` are effects.
+fn pure_operand(node: &PhpSyntaxNode) -> bool {
+    node.descendants().all(|n| {
+        !matches!(
+            kind(&n),
+            Some(
+                N::FuncCall
+                    | N::MethodCall
+                    | N::NullsafeMethodCall
+                    | N::StaticCall
+                    | N::NewExpr
+                    | N::AssignExpr
+                    | N::PrefixExpr
+                    | N::PostfixExpr
+                    | N::YieldExpr
+                    | N::YieldFromExpr
+                    | N::CloneExpr
+                    | N::IncludeExpr
+                    | N::PrintExpr
+                    | N::Closure
+                    | N::ArrowFunction
+                    | N::MatchExpr
+                    | N::ThrowExpr
+                    | N::ExitExpr
+                    | N::VariableVariable
+            )
+        ) || (matches!(kind(&n), Some(N::PrefixExpr))
+            && ast::PrefixExpr::cast(n.clone()).and_then(|p| p.op()).is_some_and(|t| {
+                matches!(
+                    t.kind().token(),
+                    Some(T::Bang | T::Minus | T::Plus | T::Tilde)
+                )
+            }))
+    })
 }
 
 fn flatten_concat(expr: &Expr, out: &mut Vec<Expr>) {
