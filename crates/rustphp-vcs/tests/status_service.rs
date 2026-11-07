@@ -258,3 +258,43 @@ fn frame_side_calls_are_fast_on_a_large_repository() {
         "frame-side call took {worst:?}"
     );
 }
+
+/// Before/after on a real checkout (not run by default):
+/// `RUSTPHP_STATUS_TIMING_REPO=<work tree> cargo test -p rustphp-vcs --test status_service -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn status_timing_on_an_external_repository() {
+    let Some(root) = std::env::var_os("RUSTPHP_STATUS_TIMING_REPO") else {
+        return;
+    };
+    let repo = GitRepo::discover(Path::new(&root)).unwrap();
+    let root = repo.root().to_path_buf();
+    let mut sync = Vec::new();
+    for _ in 0..3 {
+        let started = Instant::now();
+        let map = repo.status_map();
+        sync.push((started.elapsed(), map.len()));
+    }
+    let service = quiet(&root);
+    let mut worst = Duration::ZERO;
+    while !service.has_snapshot() {
+        let started = Instant::now();
+        let _ = service.snapshot();
+        service.tick();
+        worst = worst.max(started.elapsed());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(service.wait_idle_after(0, WAIT));
+    let probe = root.join("index.php");
+    let generation = service.generation();
+    let started = Instant::now();
+    service.request_paths([probe]);
+    assert!(service.wait_idle_after(generation, WAIT));
+    eprintln!(
+        "{}: synchronous status_map (old per-refresh UI cost) {sync:?}; background full walk {:?}; \
+         worst frame-side call during it {worst:?}; one watcher path {:?}",
+        root.display(),
+        service.stats().last_full,
+        started.elapsed()
+    );
+}
