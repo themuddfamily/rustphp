@@ -1662,7 +1662,17 @@ impl<'a> Cx<'a> {
             _ => false,
         };
         if judged {
-            for (name, range, skip) in &params {
+            // A closure is usually a callback whose parameter list is fixed
+            // by the caller: an unused parameter followed by a used one is
+            // positional, not dead (rustphp reports trailing ones only).
+            let last_read = params
+                .iter()
+                .rposition(|(name, _, _)| read_names.contains(name))
+                .filter(|_| matches!(func, FunctionLike::Closure(_)));
+            for (index, (name, range, skip)) in params.iter().enumerate() {
+                if last_read.is_some_and(|last| index < last) {
+                    continue;
+                }
                 if !skip && !read_names.contains(name) && !name.starts_with('_') {
                     self.problem(
                         UNUSED_PARAMETER,
