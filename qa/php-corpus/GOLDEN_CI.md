@@ -96,6 +96,19 @@ gate: every declared file must match, with zero lossy CSTs, lowering failures,
 parser rejections, mismatches or skipped files. A missing/ambiguous summary also
 fails. The fixed Rust test is assertion-based and is gated directly.
 
+## Local end-to-end run (2026-11-07)
+
+`scripts/qa/php-golden.sh --corpus-url https://localhost:18443/… --corpus-sha256 9bf2e7a4…8e9f`
+ran as CI would (Rust 1.95.0, two CPUs, nice 10) against a bundle built with
+`php_golden_bundle.py` from laravel/framework v13.40.0
+(`1449bf241017087fbd38c118ecaabef3f6797fdc`) and the php-src php-8.5.12 PHPT
+`--FILE--` sections (`136e049ac10b032c83018e65b63b6df858943750`), served from a
+loopback HTTPS server trusted through `SSL_CERT_FILE`: the 21 fixed goldens
+passed and 23,558/23,558 corpus files had identical ASTs with zero lossy CSTs,
+lowering failures, rejections or skips (178 nikic-rejected and 108 non-UTF-8
+php-src inputs omitted by the bundle and recorded in its notes). No workflow was
+dispatched and nothing was uploaded.
+
 ## Remaining corpus work
 
 The hook does not claim a new corpus run or replace deferred verification.
