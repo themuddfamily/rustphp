@@ -32,7 +32,6 @@ const IMAGE: &str = "php:8.3-cli";
 struct Containers(Vec<String>, PathBuf);
 impl Drop for Containers {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.1);
         if !self.0.is_empty() {
             let _ = Command::new("docker")
                 .args(["rm", "-f"])
@@ -41,6 +40,7 @@ impl Drop for Containers {
                 .stderr(Stdio::null())
                 .status();
         }
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
