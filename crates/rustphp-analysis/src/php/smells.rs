@@ -63,7 +63,7 @@ impl Cx<'_> {
             Some(N::ReturnStmt) => self.return_parentheses(node),
             Some(N::IfStmt) => self.redundant_else(node),
             Some(N::FuncCall) => self.call_smells(node),
-            Some(N::ForStmt) => self.count_in_loop(node),
+            Some(N::ForStmt | N::WhileStmt) => self.count_in_loop(node),
             Some(N::TernaryExpr) => self.nested_ternary(node),
             _ => {}
         }
@@ -371,11 +371,16 @@ impl Cx<'_> {
     }
 
     fn count_in_loop(&mut self, node: &PhpSyntaxNode) {
-        let lists: Vec<PhpSyntaxNode> = node
-            .children()
-            .filter(|c| kind(c) == Some(N::ForExprList))
-            .collect();
-        let Some(condition) = lists.get(1) else {
+        let condition = if kind(node) == Some(N::WhileStmt) {
+            // The condition is the first child that is not the loop body.
+            node.children()
+                .find(|c| !matches!(kind(c), Some(N::Block | N::AltBlock)))
+        } else {
+            node.children()
+                .filter(|c| kind(c) == Some(N::ForExprList))
+                .nth(1)
+        };
+        let Some(condition) = condition else {
             return;
         };
         for call in condition.descendants().filter_map(ast::FuncCall::cast) {
