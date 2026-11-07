@@ -2378,6 +2378,36 @@ mod tests {
     }
 
     #[test]
+    fn parse_cache_keeps_the_hot_file_while_others_turn_over() {
+        let files: Vec<(String, String)> = (0..600)
+            .map(|i| (format!("/p/F{i}.php"), format!("<?php class F{i} {{}}\n")))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let db = db(&refs);
+        let hot = Path::new("/p/F0.php");
+        let first = db.parse(hot).unwrap().syntax_node();
+        for (i, (path, _)) in files.iter().enumerate().skip(1) {
+            db.parse(Path::new(path)).unwrap();
+            if i % 50 == 0 {
+                // The file being edited is used again and again.
+                db.parse(hot).unwrap();
+            }
+        }
+        let again = db.parse(hot).unwrap().syntax_node();
+        assert!(
+            std::ptr::eq(first.green().as_ref(), again.green().as_ref()),
+            "the recently used parse survives cache turnover"
+        );
+        assert!(db.parses.read().len() <= MAX_PARSES);
+        // A cold file was evicted and is parsed again on demand.
+        assert!(db.parses.read().get(Path::new("/p/F1.php")).is_none());
+        assert!(db.parse(Path::new("/p/F1.php")).is_some());
+    }
+
+    #[test]
     fn hierarchy_traits_interfaces_mixins_and_generics() {
         let db = db(&[
             (
