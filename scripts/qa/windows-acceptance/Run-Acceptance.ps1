@@ -220,7 +220,7 @@ if (-not $schemes.Count) {
         $rep = $s.report
         $ok = $rep.php_round_trip -and ($rep.php_keys.Count -gt 0 -or $rep.attribute_keys -eq 0)
         $ignored = @($rep.ignored_keys | Where-Object { $_ -match '^(PHP|PHPDOC|BLADE|TWIG|SMARTY|LATTE)' })
-        Add-Result "scheme $(Split-Path -Leaf $s.path)" '127, 298, 303' $(if ($ok -and -not $ignored.Count) { 'pass' } else { 'fail' }) ("'$($rep.name)' (parent $($rep.parent)): $($rep.attribute_keys) keys, $($rep.php_keys.Count) PHP/Blade/Twig applied, $($rep.general_keys) general, $($rep.ignored_keys.Count) ignored" + $(if ($ignored.Count) { "; PHP-family keys not recognised: $($ignored -join ', ')" } else { '' }) + "; $(@($rep.ignored_keys | Where-Object { $_ -like 'DEFAULT_*' }).Count) language-default DEFAULT_* keys not applied; round trip $($rep.php_round_trip)")
+        Add-Result "scheme $(Split-Path -Leaf $s.path)" '127, 298, 303' $(if ($ok -and -not $ignored.Count) { 'pass' } else { 'fail' }) ("'$($rep.name)' (parent $($rep.parent)): $($rep.attribute_keys) keys, $($rep.php_keys.Count) PHP/Blade/Twig applied, $($rep.general_keys) general, $($rep.ignored_keys.Count) ignored" + $(if ($ignored.Count) { "; PHP-family keys not recognised: $($ignored -join ', ')" } else { '' }) + "; $(@($rep.default_keys).Count) language-default DEFAULT_* keys applied; round trip $($rep.php_round_trip)")
     }
     Ask 'scheme-visual' '127, 298, 303' "Start RustPHP, Settings > Editor > Color Scheme > PHP > 'Effects, inheritance and scheme files', import $(Split-Path -Leaf $schemes[0]) and Apply. Does the PHP demo text (and PHPDoc/Blade/Twig pages) look like the same scheme in rustphp?"
 }

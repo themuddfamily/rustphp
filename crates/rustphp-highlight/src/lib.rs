@@ -10,10 +10,12 @@
 //! by language name.
 
 mod bundled_extra;
+mod default_keys;
 mod general_keys;
 mod php_keys;
 mod python_defaults;
 mod python_keys;
+pub use default_keys::{default_attribute_key, default_attribute_tag, DEFAULT_ATTRIBUTE_KEYS};
 pub use general_keys::{general_attribute_key, general_attribute_tag, GENERAL_ATTRIBUTE_KEYS};
 pub use php_keys::{
     php_attribute_page, php_attribute_tag, php_background_only, PhpSchemePage,
