@@ -28,9 +28,11 @@ use std::time::{Duration, Instant};
 
 const IMAGE: &str = "php:8.3-cli";
 
-struct Containers(Vec<String>);
+/// Removes the started containers and the fixture project, also on failure.
+struct Containers(Vec<String>, PathBuf);
 impl Drop for Containers {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.1);
         if !self.0.is_empty() {
             let _ = Command::new("docker")
                 .args(["rm", "-f"])
@@ -125,7 +127,7 @@ fn ddev_lando_and_dev_container_interpreters_run_php_in_running_containers() {
         .status();
     let root = root.canonicalize().unwrap();
     let root_text = root.to_string_lossy().into_owned();
-    let mut containers = Containers(Vec::new());
+    let mut containers = Containers(Vec::new(), root.clone());
 
     let ddev = docker(&[
         "run",
@@ -163,39 +165,57 @@ fn ddev_lando_and_dev_container_interpreters_run_php_in_running_containers() {
     containers.0.push(lando.clone());
     let devcontainer = match std::env::var_os("RUSTPHP_DEVCONTAINER_CLI") {
         Some(cli) => {
+            let cli = PathBuf::from(cli);
             // Output goes to a file: the CLI leaves helpers (`docker events`)
             // holding inherited pipes after it exits.
-            let log = base.join(format!("{name}-devcontainer-up.log"));
-            let file = std::fs::File::create(&log).unwrap();
-            let mut child = Command::new(cli)
-                .args(["up", "--workspace-folder"])
-                .arg(&root)
-                .stdin(Stdio::null())
-                .stdout(file.try_clone().unwrap())
-                .stderr(file)
-                .spawn()
-                .unwrap();
-            let started = Instant::now();
-            let code = loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    break status.code();
-                }
-                if started.elapsed() > Duration::from_secs(300) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(200));
+            let up = |limit: Duration| {
+                let log = base.join(format!("{name}-devcontainer-up.log"));
+                let file = std::fs::File::create(&log).unwrap();
+                let mut child = Command::new(&cli)
+                    .args(["up", "--workspace-folder"])
+                    .arg(&root)
+                    .stdin(Stdio::null())
+                    .stdout(file.try_clone().unwrap())
+                    .stderr(file)
+                    .spawn()
+                    .unwrap();
+                let started = Instant::now();
+                let code = loop {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        break status.code();
+                    }
+                    if started.elapsed() > limit {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                };
+                let output = std::fs::read_to_string(&log).unwrap_or_default();
+                let _ = std::fs::remove_file(&log);
+                (code, output)
             };
-            let output = std::fs::read_to_string(&log).unwrap_or_default();
-            let _ = std::fs::remove_file(&log);
+            let running = || {
+                docker(&[
+                    "ps",
+                    "-q",
+                    "--filter",
+                    &format!("label=devcontainer.local_folder={root_text}"),
+                ])
+            };
+            // On some daemons (snap Docker) the first `up` never sees the
+            // container's `start` event although the container runs; a second
+            // `up` adopts the running container and completes the setup.
+            let (mut code, mut output) = up(Duration::from_secs(90));
+            let id = running();
+            if !id.is_empty() {
+                containers.0.push(id.clone());
+            }
+            if code != Some(0) && !id.is_empty() {
+                (code, output) = up(Duration::from_secs(180));
+            }
             assert_eq!(code, Some(0), "devcontainer up: {output}");
-            let id = docker(&[
-                "ps",
-                "-q",
-                "--filter",
-                &format!("label=devcontainer.local_folder={root_text}"),
-            ]);
+            let id = running();
             assert!(!id.is_empty(), "devcontainer up started no container");
             id
         }
@@ -304,5 +324,4 @@ fn ddev_lando_and_dev_container_interpreters_run_php_in_running_containers() {
         assert_eq!(out, format!("{dir}|8.3|rustphp-marker|{user}"), "{kind:?}");
     }
     drop(containers);
-    let _ = std::fs::remove_dir_all(&root);
 }
