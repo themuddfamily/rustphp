@@ -288,3 +288,34 @@ fn real_drupal_form_alter_implementation_is_typed() {
         Some(PhpType::named(r"Drupal\Core\Form\FormStateInterface"))
     );
 }
+/// The same real contract through member completion on the untyped argument.
+#[test]
+#[ignore = "needs a Drupal checkout (RUSTPHP_DRUPAL_ROOT)"]
+fn real_drupal_form_alter_argument_completes_members() {
+    let root = std::path::PathBuf::from(std::env::var("RUSTPHP_DRUPAL_ROOT").unwrap());
+    let project = Arc::new(drupal::load(&root, Some(&root)));
+    let source = Arc::new(MemorySource::new());
+    for file in [
+        "core/lib/Drupal/Core/Form/form.api.php",
+        "core/lib/Drupal/Core/Form/FormStateInterface.php",
+    ] {
+        let path = root.join(file);
+        source.insert(path.clone(), &std::fs::read_to_string(&path).unwrap());
+    }
+    let module = root.join("modules/custom/acme/acme.module");
+    let text =
+        "<?php\nfunction acme_form_alter(&$form, $form_state, $form_id) {\n  $form_state->\n}\n";
+    source.insert(module.clone(), text);
+    let db = PhpDb::new(source);
+    db.add_extension(Arc::new(DrupalContext::new(project)));
+    let at = text.find("->").unwrap() + 2;
+    let result = crate::php::completion::complete(
+        &db,
+        &module,
+        text,
+        at,
+        &crate::php::completion::CompletionOptions::default(),
+    );
+    let labels: Vec<String> = result.items.iter().map(|i| i.label.to_string()).collect();
+    assert!(labels.iter().any(|l| l == "getValue"), "{labels:?}");
+}
