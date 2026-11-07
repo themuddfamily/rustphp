@@ -101,6 +101,10 @@ impl Analyzer<'_> {
 pub(in crate::php) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
     let (min_a, max_a) = a.integer_bounds()?;
     let (min_b, max_b) = b.integer_bounds()?;
+    // Arithmetic on an unbounded `int` stays `int` (as in rustphp and
+    // PHPStan): only finite ranges that provably leave the integer range
+    // become `float`.
+    let unbounded = min_a.is_none() || max_a.is_none() || min_b.is_none() || max_b.is_none();
     let (min_a, max_a) = (
         i128::from(min_a.unwrap_or(i64::MIN)),
         i128::from(max_a.unwrap_or(i64::MAX)),
@@ -120,6 +124,10 @@ pub(in crate::php) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) 
     };
     let lower = i128::from(i64::MIN);
     let upper = i128::from(i64::MAX);
+    if unbounded {
+        let bound = |value: i128| (lower < value && value < upper).then_some(value as i64);
+        return Some(PhpType::integer_range(bound(min), bound(max)));
+    }
     let mut results = Vec::new();
     if min <= upper && max >= lower {
         results.push(PhpType::integer_range(

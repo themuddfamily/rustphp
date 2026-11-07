@@ -271,6 +271,16 @@ fn interval_arithmetic_preserves_bounds_and_accounts_for_integer_overflow() {
 }
 
 #[test]
+fn arithmetic_on_unbounded_int_stays_int() {
+    let code = "<?php final class W { private int $value; function f(int $n) { $doubled = $this->value * 2; $doubled; $sum = $n + 1; $sum; /** @var int<0,max> $count */ $count; $next = $count + 1; $next; $product = $n * $n; $product; } }";
+    let db = database(code);
+    assert_eq!(inferred(&db, code, "$doubled;"), PhpType::Int);
+    assert_eq!(inferred(&db, code, "$sum;"), PhpType::Int);
+    assert_eq!(inferred(&db, code, "$next;"), parse("int<1,max>"));
+    assert_eq!(inferred(&db, code, "$product;"), PhpType::Int);
+}
+
+#[test]
 fn large_scalar_union_widening_preserves_nonliteral_members_and_post_widen_normalization() {
     let retained = PhpType::array(PhpType::String, PhpType::IntLiteral(7));
     let input = (0..65)
