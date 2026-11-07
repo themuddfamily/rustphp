@@ -101,9 +101,14 @@ def main() -> None:
         owner = dict(candidates)
         sources = {}
         with raw.open(encoding="utf-8") as lines, (stage / "nikic.jsonl").open("x", encoding="utf-8") as oracle:
-            for line in lines:
-                record = json.loads(line)
+            for index, line in enumerate(lines):
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    # json_encode() failed (nesting deeper than 512): unusable oracle record.
+                    record = {"path": candidates[index][0], "ok": False}
                 path = record["path"]
+                require(path == candidates[index][0], "oracle records out of order")
                 if record.get("ok") is True:
                     oracle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
                     sources[path] = hashlib.sha256((stage / path).read_bytes()).hexdigest()
@@ -114,7 +119,8 @@ def main() -> None:
         require(len(sources) + sum(rejected.values()) == len(candidates), "oracle did not report every source")
         for corpus in corpora:
             corpus["notes"] = (f"{corpus['candidates']} UTF-8 *.php candidates, {rejected[corpus['name']]} rejected by "
-                               f"nikic/php-parser {VERSION} and omitted, {corpus['skipped_non_utf8']} non-UTF-8 omitted")
+                               f"nikic/php-parser {VERSION} (or not JSON-encodable by the dumper) and omitted, "
+                               f"{corpus['skipped_non_utf8']} non-UTF-8 omitted")
         manifest = {
             "format": "rustphp-php-golden-bundle-v1",
             "oracle": {"package": "nikic/php-parser", "version": VERSION, "source_reference": REFERENCE,
