@@ -120,7 +120,15 @@ impl PhpState {
 
     fn inspection_options(&self) -> rustphp_analysis::php::Options {
         let root = self.action_root.read().clone();
+        // The project's PHP language level, as the IDE and `rustphp inspect`
+        // use it (version-dependent stub signatures such as explode()).
+        let level = root.as_deref().map(|root| {
+            let settings = rustphp_project::php::project_settings::PhpProjectSettings::load(root);
+            let (major, minor) = settings.effective_level(root).version();
+            (major as u8, minor as u8)
+        });
         rustphp_analysis::php::Options {
+            level,
             composer: root
                 .as_deref()
                 .and_then(rustphp_analysis::php::composer::ComposerFacts::load)
