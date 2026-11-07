@@ -13,6 +13,8 @@ function keep(mixed $value): mixed
 
 /**
  * @param array{id: int, name?: string} $row
+ * @param string $text
+ * @param array<int, int> $list
  */
 function shape(array $row, string $text, array $list): int
 {
@@ -25,7 +27,7 @@ function shape(array $row, string $text, array $list): int
     echo $arr['b'];
     $list[[1]] = 2;
     $list[new \stdClass()] = 3;
-    return $row['id'];
+    return $row['id'] + count($list);
 }
 
 function nullable(?int $maybe, int $sure): int

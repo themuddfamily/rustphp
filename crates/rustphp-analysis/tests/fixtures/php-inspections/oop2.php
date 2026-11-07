@@ -3,7 +3,7 @@ namespace App;
 
 interface HasId
 {
-    public const PREFIX = 'id';
+    final public const PREFIX = 'id';
 }
 
 final class Point implements HasId
