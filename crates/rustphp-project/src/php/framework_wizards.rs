@@ -529,7 +529,7 @@ pub fn set_env_values(text: &str, values: &[(String, String)]) -> String {
         let commented = |line: &str| {
             line.trim_start()
                 .strip_prefix('#')
-                .is_some_and(|rest| is_key(rest))
+                .is_some_and(is_key)
         };
         if let Some(line) = lines.iter_mut().find(|l| is_key(l)) {
             *line = assignment;
