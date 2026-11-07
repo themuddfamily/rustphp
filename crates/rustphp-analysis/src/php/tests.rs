@@ -1733,3 +1733,63 @@ fn runtime_methods_introduced_after_the_level_are_reported() {
         }
     }
 }
+
+/// Every registered PHP inspection has a golden fixture under
+/// `tests/fixtures/php-inspections`, except the project-wide ones (several
+/// files, `composer.json`, `vendor/` or `.rustphp.meta.php` inputs), which
+/// list their unit tests here instead.
+#[test]
+fn every_php_inspection_has_a_golden_fixture_or_a_project_wide_test() {
+    const PROJECT_WIDE: &[(&str, &str)] = &[
+        (METADATA_DIRECTIVE, "meta_editor"),
+        (
+            MULTIPLE_CLASS_DECLARATIONS,
+            "project_wide_inspections_without_golden_fixtures",
+        ),
+        (
+            MULTIPLE_CLASSES_IN_FILE,
+            "project_wide_inspections_without_golden_fixtures",
+        ),
+        (
+            INTERNAL_USAGE,
+            "project_wide_inspections_without_golden_fixtures",
+        ),
+        (UNUSED_DECLARATION, "project_unused_tests"),
+        (
+            UNDEFINED_NAMESPACE,
+            "namespaces_tests (needs a complete namespace inventory)",
+        ),
+        (COMPOSER_DEV_DEPENDENCY, "composer_dependencies_of_php_code"),
+        (COMPOSER_UNDECLARED, "composer_dependencies_of_php_code"),
+        (
+            COMPOSER_LOCK_SYNC,
+            "composer_json_reports_lock_and_install_state",
+        ),
+        (
+            COMPOSER_NOT_INSTALLED,
+            "composer_json_reports_lock_and_install_state",
+        ),
+        (COMPOSER_UNUSED, "composer_unused_tests"),
+        (IMMUTABLE_PROPERTY_WRITE, "metadata_insights"),
+        (UNEXPECTED_ARGUMENT_VALUE, "metadata_insights"),
+        (UNEXPECTED_RETURN_VALUE, "metadata_insights"),
+        (PROPERTY_HOOK, "declaration_rules_tests"),
+        (INFINITE_RECURSION, "probable_bugs_tests"),
+        (TEMPLATE_VARIANCE, "generic_defaults_variance_tests"),
+    ];
+    let mut expected = String::new();
+    for entry in std::fs::read_dir(fixtures()).unwrap().flatten() {
+        if entry.path().extension().is_some_and(|e| e == "expected") {
+            expected.push_str(&std::fs::read_to_string(entry.path()).unwrap());
+        }
+    }
+    let missing: Vec<&str> = PHP_REGISTRY
+        .iter()
+        .map(|e| e.id)
+        .filter(|id| !expected.contains(id) && !PROJECT_WIDE.iter().any(|(p, _)| p == id))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "inspections without a golden fixture: {missing:?}"
+    );
+}

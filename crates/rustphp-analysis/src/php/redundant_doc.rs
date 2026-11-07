@@ -137,8 +137,13 @@ fn same(a: &PhpType, b: &PhpType) -> bool {
         _ => false,
     }
 }
+/// A refined tag (`numeric-string`, `array<int, mixed>`, `int<0, max>`) adds
+/// information over the plain inferred type, so only a plain tag is compared
+/// with the inferred base type.
 fn inferred_same(doc: &PhpType, baseline: &PhpType) -> bool {
-    !baseline.is_mixed() && (same(doc, baseline) || same(doc, &baseline.base_type()))
+    !baseline.is_mixed()
+        && (same(doc, baseline)
+            || (same(doc, &doc.base_type()) && same(doc, &baseline.base_type())))
 }
 fn names(root: &PhpSyntaxNode, node: &PhpSyntaxNode) -> NameContext {
     let mut names = NameContext::at(root, node.text_range().start());

@@ -1,0 +1,11 @@
+13:29 PhpSecurityHardcodedSecretInspection: Hardcoded secret 'API_KEY' in source code
+21:17 PhpSecurityWeakPasswordHashInspection: 'sha1()' is not suitable for passwords: use password_hash()
+22:22 PhpSecurityInsecureRandomInspection: 'rand()' is predictable: use random_bytes() or random_int() for secrets
+23:18 PhpSecurityInsecureRandomInspection: 'uniqid()' is predictable: use random_bytes() or random_int() for secrets
+25:18 PhpSecuritySqlInjectionInspection: SQL built from request data: use a prepared statement with bound parameters
+28:31 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+30:53 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+30:77 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+32:9 PhpSecurityShellInjectionInspection: 'passthru()' with a command built from variables: escape them with escapeshellarg()
+33:9 PhpSecurityExtractInspection: 'extract()' of request data lets the client overwrite any variable
+35:33 PhpSecurityHardcodedSecretInspection: Hardcoded secret 'api_key' in source code

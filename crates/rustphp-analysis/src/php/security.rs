@@ -377,20 +377,51 @@ impl Cx<'_> {
 
     fn check_secret(&mut self, name: &str, value: &Expr) {
         // camelCase → snake_case, so `passwordField` reads as `password_field`.
-        let mut snake = String::new();
-        for c in name.chars() {
-            if c.is_ascii_uppercase() && !snake.is_empty() {
-                snake.push('_');
+        // `API_KEY` is already snake case; only mixed-case names are split.
+        let snake = if name.chars().any(|c| c.is_ascii_lowercase()) {
+            let mut snake = String::new();
+            for c in name.chars() {
+                if c.is_ascii_uppercase() && !snake.is_empty() {
+                    snake.push('_');
+                }
+                snake.push(c.to_ascii_lowercase());
             }
-            snake.push(c.to_ascii_lowercase());
-        }
-        if !is_secret_name(&snake) {
+            snake
+        } else {
+            name.to_ascii_lowercase()
+        };
+        // `$passwordHint`, `'token' => 'This token is invalid.'`: names that
+        // describe a secret and values that read as prose are not secrets.
+        const DESCRIPTIVE: &[&str] = &[
+            "_hint",
+            "_table",
+            "_algorithm",
+            "_algo",
+            "_policy",
+            "_length",
+            "_class",
+            "_form",
+            "_placeholder",
+            "_description",
+        ];
+        // `':secret:'` (an emoji map key) is not a variable-like name.
+        // `'setPassword' => 'bool'` (a method-name key) names an accessor.
+        const ACCESSOR: &[&str] = &["set_", "get_", "has_", "is_"];
+        if !is_secret_name(&snake)
+            || DESCRIPTIVE.iter().any(|d| snake.ends_with(d))
+            || ACCESSOR.iter().any(|a| snake.starts_with(a))
+            || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
             return;
         }
         let Some(text) = literal_text(value) else {
             return;
         };
-        if is_placeholder_secret(&text) || text.len() < 4 {
+        if is_placeholder_secret(&text)
+            || text.len() < 4
+            || text.contains(char::is_whitespace)
+            || looks_like_identifier(&text)
+        {
             return;
         }
         if super::signature::is_stub_path(self.path) {
@@ -402,4 +433,37 @@ impl Cx<'_> {
             format!("Hardcoded secret '{name}' in source code"),
         );
     }
+}
+
+/// `const PASSWORD_RESET = 'passwords.reset'`, `'token' => 'tokenUsage'`,
+/// `'password' => 'FTP_PASS'`: a digit-free identifier, dotted key, camelCase
+/// name, boolean word or UUID-shaped error code is a key, not a credential.
+fn looks_like_identifier(text: &str) -> bool {
+    if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") {
+        return true;
+    }
+    if text.starts_with('[') {
+        return true;
+    }
+    let uuid = text.len() == 36
+        && text.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    if uuid {
+        return true;
+    }
+    if text.chars().any(|c| c.is_ascii_digit())
+        || !text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return false;
+    }
+    let camel = text.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && text.chars().skip(1).any(|c| c.is_ascii_uppercase());
+    text.contains(['_', '.']) || camel
 }

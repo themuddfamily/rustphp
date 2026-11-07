@@ -1,0 +1,2 @@
+9:19 PhpComposerExtensionStubsInspection: The 'mbstring' extension is used but 'ext-mbstring' is not required in composer.json [fix: Add '"ext-mbstring": "*"' to composer.json]
+13:27 PhpComposerExtensionStubsInspection: The 'curl' extension is used but 'ext-curl' is not required in composer.json [fix: Add '"ext-curl": "*"' to composer.json]

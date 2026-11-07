@@ -1,0 +1,2 @@
+8:9 PhpRedundantVariableDocTypeInspection: PHPDoc repeats types already known from source [fix: Remove redundant PHPDoc]
+18:9 PhpRedundantVariableDocTypeInspection: PHPDoc repeats types already known from source [fix: Remove redundant PHPDoc]

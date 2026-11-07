@@ -429,7 +429,7 @@ impl Cx<'_> {
         if ty.members().iter().any(|m| vague(m)) {
             return None;
         }
-        Some(ty)
+        Some(drop_overflow_float(ty))
     }
 
     /// Input compatibility is a subset relation: every possible value member
@@ -1164,3 +1164,23 @@ fn literal_pack(node: &PhpSyntaxNode, depth: usize) -> Option<Vec<(PackKey, PhpS
 #[cfg(test)]
 #[path = "nullable_contract_tests.rs"]
 mod nullable_contract_tests;
+
+/// `int + int` infers `int<…>|float` because the sum may overflow to a float.
+/// rustphp types integer arithmetic as `int`, so a range clamped at an `i64`
+/// bound with the overflow `float` beside it is checked as its integer part:
+/// `substr($s, $pos + 1)` is not an `int|float` argument.
+fn drop_overflow_float(ty: PhpType) -> PhpType {
+    let members = ty.members();
+    if members.len() != 2 || !members.iter().any(|m| matches!(m, PhpType::Float)) {
+        return ty;
+    }
+    let clamped = members.iter().find(|m| {
+        !matches!(m, PhpType::Float)
+            && m.integer_bounds()
+                .is_some_and(|(min, max)| min == Some(i64::MIN) || max == Some(i64::MAX))
+    });
+    match clamped {
+        Some(int) => (*int).clone(),
+        None => ty,
+    }
+}

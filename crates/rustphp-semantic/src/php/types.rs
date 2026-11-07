@@ -2180,10 +2180,10 @@ pub fn callable_compatible(
     };
     let value_variadic = value.params.last().is_some_and(|p| p.variadic);
     let expected_variadic = expected.params.last().is_some_and(|p| p.variadic);
-    if required(value) > required(expected)
-        || expected_variadic && !value_variadic
-        || !value_variadic && value.params.len() < expected.params.len()
-    {
+    // A callable that declares fewer parameters than it will be given is
+    // fine in PHP (extra arguments are ignored), so only too many required
+    // parameters or a missing variadic make the value incompatible.
+    if required(value) > required(expected) || expected_variadic && !value_variadic {
         return Some(false);
     }
     let mut known = true;
@@ -2193,7 +2193,8 @@ pub fn callable_compatible(
             .get(index)
             .or_else(|| value.params.last().filter(|p| p.variadic))
         else {
-            return Some(false);
+            // The value ignores this argument.
+            continue;
         };
         if actual.by_ref != wanted.by_ref || wanted.optional && !actual.optional && !actual.variadic
         {

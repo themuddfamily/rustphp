@@ -25,7 +25,7 @@ class Unsafe
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         $client = ['verify' => false, 'password' => 'hunter22'];
-        $password = 'correct horse';
+        $password = 'correct-horse';
         echo $object, $safe, $out, $query, $hash, $token, $client, $password;
     }
 }
