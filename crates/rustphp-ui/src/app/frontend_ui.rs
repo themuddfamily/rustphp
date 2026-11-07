@@ -52,6 +52,12 @@ pub(crate) enum NodeTarget {
         /// Project directory on the SSH host.
         project_path: String,
     },
+    /// `.rustphp/node.json` exists but cannot be read: never fall back to a
+    /// local run of a project configured for a remote interpreter.
+    #[serde(skip)]
+    Invalid {
+        error: String,
+    },
 }
 
 fn valid_remote_project_path(path: &str) -> bool {
@@ -69,6 +75,11 @@ pub(super) fn bind_node_package_launch(
 ) -> Result<RunConfig, String> {
     let (remote, mappings) = match target {
         NodeTarget::Local => return Ok(config),
+        NodeTarget::Invalid { error } => {
+            return Err(format!(
+                "Fix .rustphp/node.json before running the package manager: {error}"
+            ))
+        }
         NodeTarget::Wsl { distribution } => (
             PhpTarget::Wsl(WslTarget {
                 distribution: distribution.clone(),
@@ -270,7 +281,16 @@ impl IdeApp {
     pub(super) fn node_settings(&mut self) -> NodeSettings {
         let root = self.project_root();
         if self.frontend.node.as_ref().is_none_or(|(r, _)| r != &root) {
-            let settings: NodeSettings = load_json(&root, "node.json");
+            let path = root.join(".rustphp/node.json");
+            let settings = match std::fs::read_to_string(&path) {
+                Err(_) => NodeSettings::default(),
+                Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| NodeSettings {
+                    target: NodeTarget::Invalid {
+                        error: error.to_string(),
+                    },
+                    ..Default::default()
+                }),
+            };
             self.frontend.node = Some((root, settings));
         }
         self.frontend
@@ -486,6 +506,7 @@ impl IdeApp {
             NodeTarget::Docker { .. } => 2,
             NodeTarget::Compose { .. } => 3,
             NodeTarget::Ssh { .. } => 4,
+            NodeTarget::Invalid { .. } => 5,
         };
         let previous = target;
         ui.horizontal(|ui| {
@@ -496,6 +517,7 @@ impl IdeApp {
                     2 => "Docker",
                     3 => "Docker Compose",
                     4 => "SSH",
+                    5 => "Invalid node.json",
                     _ => "Local",
                 })
                 .show_ui(ui, |ui| {
@@ -634,6 +656,12 @@ impl IdeApp {
                 if matches!(&ssh.auth, SshAuth::Password) {
                     ui.label("Password login is unavailable for Node runs; choose ssh-agent or a key file.");
                 }
+            }
+            NodeTarget::Invalid { error } => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!(".rustphp/node.json cannot be read: {error}"),
+                );
             }
             NodeTarget::Local => {}
         }
@@ -1966,6 +1994,31 @@ mod tests {
                 == format!("RUSTPHP_NODE_REMOTE_OK /srv/app/packages/site {expected_args}")),
             "{stdout}"
         );
+    }
+
+    #[test]
+    fn unreadable_node_settings_never_fall_back_to_a_local_package_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".rustphp")).unwrap();
+        // A misspelled authentication kind must not silently mean "Local".
+        std::fs::write(
+            root.join(".rustphp/node.json"),
+            r#"{"target":{"type":"ssh","target":{"host":"h","auth":{"KeyPair":{"key_file":"/k"}}},"project_path":"/srv"}}"#,
+        )
+        .unwrap();
+        let mut app = app(root, "package.json", "{\"scripts\":{\"a\":\"b\"}}");
+        let target = app.node_settings().target;
+        assert!(matches!(target, NodeTarget::Invalid { .. }), "{target:?}");
+        let config = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "npm".into(),
+                args: vec!["install".into()],
+            },
+            ..Default::default()
+        };
+        let error = bind_node_package_launch(config, &target, root).unwrap_err();
+        assert!(error.contains("node.json"), "{error}");
     }
 
     #[test]
