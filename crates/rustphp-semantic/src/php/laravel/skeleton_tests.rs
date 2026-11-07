@@ -249,11 +249,13 @@ fn artisan_route_list(root: &Path) -> Option<Vec<serde_json::Value>> {
         routes
             .into_iter()
             // Application routes: closures report their routes/ file, controller
-            // actions report no path; framework/package routes report vendor/.
-            .filter(|route| {
-                !route["path"]
+            // actions report no path but an `App\` action; framework/package
+            // routes (Livewire, storage, health) report vendor/ or a vendor class.
+            .filter(|route| match route["path"].as_str() {
+                Some(path) => !path.starts_with("vendor/"),
+                None => route["action"]
                     .as_str()
-                    .is_some_and(|path| path.starts_with("vendor/"))
+                    .is_some_and(|action| action.starts_with("App\\")),
             })
             .collect(),
     )
@@ -480,7 +482,10 @@ fn asset_mix_and_vite_paths_resolve_against_public_and_resources() {
     let vite = asset_query_at(mixed, mixed.find("resources/js").unwrap()).unwrap();
     assert_eq!(
         resolve_query(root, &vite, &[]),
-        [root.join("resources/js/app.js")]
+        [
+            root.join("resources/js/app.js"),
+            root.join("public/build/assets/app.js")
+        ]
     );
 }
 
