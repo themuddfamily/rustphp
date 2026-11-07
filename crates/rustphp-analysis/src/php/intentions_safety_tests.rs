@@ -41,23 +41,46 @@ fn apply(source: &str, level: (u8, u8), title: &str) -> String {
 fn absent(source: &str, level: (u8, u8), title: &str) {
     let (_, actions) = proposals(source, level);
     let found: Vec<&String> = actions.iter().map(|a| &a.title).collect();
-    assert!(!found.iter().any(|t| *t == title), "{title} offered: {found:?}");
+    assert!(
+        !found.iter().any(|t| *t == title),
+        "{title} offered: {found:?}"
+    );
 }
 
 #[test]
 fn interpolation_only_for_variables_and_property_chains() {
     let title = "Convert concatenation to interpolation";
     assert_eq!(
-        apply("<?php\n$s = 'Hi ' .<|> $user->name->first . '!';\n", (8, 2), title),
+        apply(
+            "<?php\n$s = 'Hi ' .<|> $user->name->first . '!';\n",
+            (8, 2),
+            title
+        ),
         "<?php\n$s = \"Hi {$user->name->first}!\";\n"
     );
-    absent("<?php\n$s = 'Hi ' .<|> $user->name() . '!';\n", (8, 2), title);
+    absent(
+        "<?php\n$s = 'Hi ' .<|> $user->name() . '!';\n",
+        (8, 2),
+        title,
+    );
     absent("<?php\n$s = 'Hi ' .<|> $names[0] . '!';\n", (8, 2), title);
-    absent("<?php\n$s = 'Hi ' .<|> $user?->name . '!';\n", (8, 2), title);
-    absent("<?php\n$s = 'Hi ' .<|> strtoupper($n) . '!';\n", (8, 2), title);
+    absent(
+        "<?php\n$s = 'Hi ' .<|> $user?->name . '!';\n",
+        (8, 2),
+        title,
+    );
+    absent(
+        "<?php\n$s = 'Hi ' .<|> strtoupper($n) . '!';\n",
+        (8, 2),
+        title,
+    );
     // `sprintf()` accepts any expression.
     assert_eq!(
-        apply("<?php\n$s = 'Hi ' .<|> $user->name() . '!';\n", (8, 2), "Convert concatenation to 'sprintf()'"),
+        apply(
+            "<?php\n$s = 'Hi ' .<|> $user->name() . '!';\n",
+            (8, 2),
+            "Convert concatenation to 'sprintf()'"
+        ),
         "<?php\n$s = sprintf('Hi %s!', $user->name());\n"
     );
 }
@@ -66,11 +89,26 @@ fn interpolation_only_for_variables_and_property_chains() {
 fn str_contains_needs_php80_and_two_positional_arguments() {
     let title = "Replace with 'str_contains()'";
     let src = "<?php\n$b = strpos($h, $n) !=<|>= false;\n";
-    assert_eq!(apply(src, (8, 0), title), "<?php\n$b = str_contains($h, $n);\n");
+    assert_eq!(
+        apply(src, (8, 0), title),
+        "<?php\n$b = str_contains($h, $n);\n"
+    );
     absent(src, (7, 4), title);
-    absent("<?php\n$b = strpos($h, $n, 2) !=<|>= false;\n", (8, 2), title);
-    absent("<?php\n$b = strpos(haystack: $h, needle: $n) !=<|>= false;\n", (8, 2), title);
-    absent("<?php\n$b = strpos(...$args) !=<|>= false;\n", (8, 2), title);
+    absent(
+        "<?php\n$b = strpos($h, $n, 2) !=<|>= false;\n",
+        (8, 2),
+        title,
+    );
+    absent(
+        "<?php\n$b = strpos(haystack: $h, needle: $n) !=<|>= false;\n",
+        (8, 2),
+        title,
+    );
+    absent(
+        "<?php\n$b = strpos(...$args) !=<|>= false;\n",
+        (8, 2),
+        title,
+    );
     assert_eq!(
         apply("<?php\n$b = strpos($h, $n) =<|>== false;\n", (8, 0), title),
         "<?php\n$b = !str_contains($h, $n);\n"
@@ -106,14 +144,34 @@ fn switch_to_match_needs_break_or_return_and_strict_safe_labels() {
 fn closure_to_arrow_refuses_by_reference_multi_statement_and_free_variables() {
     let title = "Convert to arrow function";
     assert_eq!(
-        apply("<?php\n$f = fun<|>ction ($x) use ($y) { return $x + $y; };\n", (8, 2), title),
+        apply(
+            "<?php\n$f = fun<|>ction ($x) use ($y) { return $x + $y; };\n",
+            (8, 2),
+            title
+        ),
         "<?php\n$f = fn($x) => $x + $y;\n"
     );
-    absent("<?php\n$f = fun<|>ction ($x) use (&$y) { return $x + $y; };\n", (8, 2), title);
-    absent("<?php\n$f = fun<|>ction ($x) { $y = 2; return $x + $y; };\n", (8, 2), title);
-    absent("<?php\n$f = fun<|>ction &($x) { return $x; };\n", (8, 2), title);
+    absent(
+        "<?php\n$f = fun<|>ction ($x) use (&$y) { return $x + $y; };\n",
+        (8, 2),
+        title,
+    );
+    absent(
+        "<?php\n$f = fun<|>ction ($x) { $y = 2; return $x + $y; };\n",
+        (8, 2),
+        title,
+    );
+    absent(
+        "<?php\n$f = fun<|>ction &($x) { return $x; };\n",
+        (8, 2),
+        title,
+    );
     // `$y` is undefined inside the closure but captured by an arrow function.
-    absent("<?php\n$y = 1;\n$f = fun<|>ction ($x) { return $x + $y; };\n", (8, 2), title);
+    absent(
+        "<?php\n$y = 1;\n$f = fun<|>ction ($x) { return $x + $y; };\n",
+        (8, 2),
+        title,
+    );
     // Variables of a nested closure are not free variables of this one.
     assert!(apply(
         "<?php\n$f = fun<|>ction ($x) { return array_map(fn($y) => $y + $x, $x); };\n",
@@ -127,14 +185,34 @@ fn closure_to_arrow_refuses_by_reference_multi_statement_and_free_variables() {
 fn named_arguments_need_known_signature_without_variadics() {
     let title = "Use named arguments";
     assert_eq!(
-        apply("<?php\nfunction f(int $a, int $b) {}\nf(<|>1, 2);\n", (8, 0), title),
+        apply(
+            "<?php\nfunction f(int $a, int $b) {}\nf(<|>1, 2);\n",
+            (8, 0),
+            title
+        ),
         "<?php\nfunction f(int $a, int $b) {}\nf(a: 1, b: 2);\n"
     );
-    absent("<?php\nfunction f(int $a, int $b) {}\nf(<|>1, 2);\n", (7, 4), title);
-    absent("<?php\nfunction f(int ...$a) {}\nf(<|>1, 2);\n", (8, 2), title);
+    absent(
+        "<?php\nfunction f(int $a, int $b) {}\nf(<|>1, 2);\n",
+        (7, 4),
+        title,
+    );
+    absent(
+        "<?php\nfunction f(int ...$a) {}\nf(<|>1, 2);\n",
+        (8, 2),
+        title,
+    );
     absent("<?php\nunknown(<|>1, 2);\n", (8, 2), title);
-    absent("<?php\nfunction f(int $a, int $b) {}\nf(<|>...$pair);\n", (8, 2), title);
-    absent("<?php\nfunction f(int $a, int $b) {}\n$g = 'f';\n$g(<|>1, 2);\n", (8, 2), title);
+    absent(
+        "<?php\nfunction f(int $a, int $b) {}\nf(<|>...$pair);\n",
+        (8, 2),
+        title,
+    );
+    absent(
+        "<?php\nfunction f(int $a, int $b) {}\n$g = 'f';\n$g(<|>1, 2);\n",
+        (8, 2),
+        title,
+    );
 }
 
 #[test]

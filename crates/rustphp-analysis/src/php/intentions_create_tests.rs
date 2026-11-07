@@ -44,16 +44,28 @@ fn class_like_files_are_created_from_more_usage_sites() {
         }
     };
     expect("<?php namespace App; Mis<|>sing::run();", &["class"]);
-    expect("<?php namespace App; $x = Mis<|>sing::Active;", &["class", "enum"]);
-    expect("<?php namespace App; $x = Mis<|>sing::class;", &["class", "interface", "enum"]);
-    expect("<?php namespace App; $y = $x instanceof Mis<|>sing;", &["class", "interface"]);
+    expect(
+        "<?php namespace App; $x = Mis<|>sing::Active;",
+        &["class", "enum"],
+    );
+    expect(
+        "<?php namespace App; $x = Mis<|>sing::class;",
+        &["class", "interface", "enum"],
+    );
+    expect(
+        "<?php namespace App; $y = $x instanceof Mis<|>sing;",
+        &["class", "interface"],
+    );
     expect(
         "<?php namespace App; try {} catch (Mis<|>sing $e) {}",
         &["class", "interface"],
     );
     expect("<?php namespace App; #[Mis<|>sing] class A {}", &["class"]);
     // Enums need PHP 8.1; argument positions are not class positions.
-    assert_eq!(kinds("<?php namespace App; $x = Mis<|>sing::Active;", (8, 0)).len(), 1);
+    assert_eq!(
+        kinds("<?php namespace App; $x = Mis<|>sing::Active;", (8, 0)).len(),
+        1
+    );
     expect("<?php namespace App; Other::run(Mis<|>sing);", &[]);
     expect("<?php namespace App; self<|>::run();", &[]);
 }

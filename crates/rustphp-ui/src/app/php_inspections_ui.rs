@@ -220,10 +220,7 @@ pub(super) fn fold_import_choices(fixes: Vec<QuickFix>) -> (Vec<QuickFix>, Vec<Q
             .unwrap_or_default()
             .to_string()
     };
-    let plain = fixes
-        .iter()
-        .filter(|fix| is_plain(&fix.title))
-        .count();
+    let plain = fixes.iter().filter(|fix| is_plain(&fix.title)).count();
     if plain < 2 {
         return (fixes, Vec::new());
     }
@@ -1057,7 +1054,10 @@ mod phpdoc_depth_tests {
         let titles: Vec<&str> = remaining.iter().map(|f| f.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["Import class 'Carbon'…", "Create class 'Carbon' in src/Carbon.php"]
+            [
+                "Import class 'Carbon'…",
+                "Create class 'Carbon' in src/Carbon.php"
+            ]
         );
         assert_eq!(folded.len(), 4);
         // One candidate stays a direct entry.

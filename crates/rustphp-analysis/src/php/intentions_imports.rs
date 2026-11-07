@@ -108,7 +108,10 @@ pub(super) fn attach_comments(
                 let line_start = text[..usize::from(range.start())]
                     .rfind('\n')
                     .map_or(0, |i| i + 1);
-                if text[line_start..usize::from(range.start())].trim().is_empty() {
+                if text[line_start..usize::from(range.start())]
+                    .trim()
+                    .is_empty()
+                {
                     item.leading.push(comment.text().trim_end().to_string());
                     if item.leading.len() == 1 {
                         item.range =

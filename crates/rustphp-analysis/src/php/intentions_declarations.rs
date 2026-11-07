@@ -17,7 +17,10 @@ pub(super) fn remove_doc_tag(
     let mut at = 0;
     let mut found = None;
     for line in body.split_inclusive('\n') {
-        let content = line.trim().trim_start_matches("/**").trim_start_matches('*');
+        let content = line
+            .trim()
+            .trim_start_matches("/**")
+            .trim_start_matches('*');
         let content = content.trim().trim_end_matches("*/").trim();
         if let Some(rest) = content.strip_prefix(tag) {
             if rest.starts_with(char::is_whitespace) {
@@ -26,8 +29,7 @@ pub(super) fn remove_doc_tag(
                     Some(v) => words.get(1) == Some(&format!("${v}").as_str()),
                     None => true,
                 };
-                let bare = words.len() == 1
-                    || (words.len() == 2 && words[1].starts_with('$'));
+                let bare = words.len() == 1 || (words.len() == 2 && words[1].starts_with('$'));
                 if matches_var && bare && found.is_none() {
                     found = Some((at, at + line.len()));
                 }
@@ -146,8 +148,12 @@ impl Cx<'_> {
             .collect();
         let label = names.join(", ");
         let current = decl.modifiers().and_then(|m| {
-            ast::significant_tokens(m.syntax())
-                .find(|t| matches!(t.kind().token(), Some(T::Public | T::Protected | T::Private)))
+            ast::significant_tokens(m.syntax()).find(|t| {
+                matches!(
+                    t.kind().token(),
+                    Some(T::Public | T::Protected | T::Private)
+                )
+            })
         });
         let Some(const_kw) = ast::token(decl.syntax(), T::Const) else {
             return;
@@ -172,7 +178,11 @@ impl Cx<'_> {
     }
 
     /// `static` → instance method when nothing in this file calls it statically.
-    pub(super) fn make_non_static(&mut self, method: &ast::MethodDecl, out: &mut Vec<PhpIntention>) {
+    pub(super) fn make_non_static(
+        &mut self,
+        method: &ast::MethodDecl,
+        out: &mut Vec<PhpIntention>,
+    ) {
         let Some(modifiers) = method.modifiers() else {
             return;
         };
@@ -208,7 +218,10 @@ impl Cx<'_> {
         let range = if leading_space {
             TextRange::new(start - TextSize::from(1), static_kw.text_range().end())
         } else {
-            TextRange::new(start, static_kw.text_range().end() + TextSize::from(spaces as u32))
+            TextRange::new(
+                start,
+                static_kw.text_range().end() + TextSize::from(spaces as u32),
+            )
         };
         out.push(edit(
             format!("Make '{name}' non-static"),
@@ -222,7 +235,9 @@ impl Cx<'_> {
         let Some(matched) = ast::MatchExpr::cast(node.clone()) else {
             return;
         };
-        let Some(subject) = matched.subject() else { return };
+        let Some(subject) = matched.subject() else {
+            return;
+        };
         let Some(ty) = self.type_of(subject.syntax()) else {
             return;
         };

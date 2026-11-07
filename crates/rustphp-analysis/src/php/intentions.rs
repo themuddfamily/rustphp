@@ -114,24 +114,24 @@ fn closure_use_edit(closure: &ast::Closure, name: &str) -> Option<(TextRange, St
     ))
 }
 
-#[path = "intentions_inferred.rs"]
-mod inferred;
-#[path = "intentions_imports.rs"]
-mod imports;
+#[cfg(test)]
+#[path = "intentions_create_tests.rs"]
+mod create_tests;
 #[path = "intentions_declarations.rs"]
 mod declarations;
 #[cfg(test)]
 #[path = "intentions_declarations_tests.rs"]
 mod declarations_tests;
-#[cfg(test)]
-#[path = "intentions_create_tests.rs"]
-mod create_tests;
-#[cfg(test)]
-#[path = "intentions_safety_tests.rs"]
-mod safety_tests;
+#[path = "intentions_imports.rs"]
+mod imports;
 #[cfg(test)]
 #[path = "intentions_imports_tests.rs"]
 mod imports_tests;
+#[path = "intentions_inferred.rs"]
+mod inferred;
+#[cfg(test)]
+#[path = "intentions_safety_tests.rs"]
+mod safety_tests;
 
 #[cfg(test)]
 #[path = "intentions_inferred_tests.rs"]
@@ -1022,11 +1022,15 @@ impl Cx<'_> {
                     }
                     Some(N::Attribute | N::StaticCall) => &[NewClassLike::Class],
                     Some(N::ClassConstFetch)
-                        if name
-                            .next_sibling()
-                            .is_some_and(|n| n.text().to_string().eq_ignore_ascii_case("class")) =>
+                        if name.next_sibling().is_some_and(|n| {
+                            n.text().to_string().eq_ignore_ascii_case("class")
+                        }) =>
                     {
-                        &[NewClassLike::Class, NewClassLike::Interface, NewClassLike::Enum]
+                        &[
+                            NewClassLike::Class,
+                            NewClassLike::Interface,
+                            NewClassLike::Enum,
+                        ]
                     }
                     Some(N::ClassConstFetch) => &[NewClassLike::Class, NewClassLike::Enum],
                     Some(N::ImplementsClause) => &[NewClassLike::Interface],
@@ -2040,7 +2044,9 @@ impl Cx<'_> {
                         .and_then(|d| declarations::remove_doc_tag(self.text, d, "@return", None))
                     {
                         out.push(edit(
-                            format!("Add declared return type '{ty}' from PHPDoc and remove the tag"),
+                            format!(
+                                "Add declared return type '{ty}' from PHPDoc and remove the tag"
+                            ),
                             vec![removal, (TextRange::empty(at), format!(": {ty}"))],
                         ));
                     }
@@ -2109,7 +2115,9 @@ impl Cx<'_> {
                                 && m.visibility != Visibility::Private
                         })
                 });
-            if overrides && !has_override && !name.name().starts_with("__")
+            if overrides
+                && !has_override
+                && !name.name().starts_with("__")
                 && self.options.level() >= (8, 3)
             {
                 out.push(edit(
@@ -3238,12 +3246,14 @@ fn pure_operand(node: &PhpSyntaxNode) -> bool {
                     | N::VariableVariable
             )
         ) || (matches!(kind(&n), Some(N::PrefixExpr))
-            && ast::PrefixExpr::cast(n.clone()).and_then(|p| p.op()).is_some_and(|t| {
-                matches!(
-                    t.kind().token(),
-                    Some(T::Bang | T::Minus | T::Plus | T::Tilde)
-                )
-            }))
+            && ast::PrefixExpr::cast(n.clone())
+                .and_then(|p| p.op())
+                .is_some_and(|t| {
+                    matches!(
+                        t.kind().token(),
+                        Some(T::Bang | T::Minus | T::Plus | T::Tilde)
+                    )
+                }))
     })
 }
 

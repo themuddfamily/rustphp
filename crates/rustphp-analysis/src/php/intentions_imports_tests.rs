@@ -21,17 +21,14 @@ fn proposals(source: &str, level: (u8, u8)) -> (String, Vec<PhpIntention>) {
     };
     let candidates = |short: &str| -> Vec<String> {
         match short {
-            "Carbon" => vec!["Carbon\\Carbon".into(), "Illuminate\\Support\\Carbon".into()],
+            "Carbon" => vec![
+                "Carbon\\Carbon".into(),
+                "Illuminate\\Support\\Carbon".into(),
+            ],
             _ => Vec::new(),
         }
     };
-    let actions = intentions_at(
-        &db,
-        path,
-        TextSize::from(at as u32),
-        &options,
-        &candidates,
-    );
+    let actions = intentions_at(&db, path, TextSize::from(at as u32), &options, &candidates);
     (text, actions)
 }
 
@@ -64,10 +61,17 @@ fn ambiguous_class_offers_one_import_per_candidate_for_the_chooser() {
         .collect();
     assert_eq!(
         imports,
-        ["Import class 'Carbon\\Carbon'", "Import class 'Illuminate\\Support\\Carbon'"]
+        [
+            "Import class 'Carbon\\Carbon'",
+            "Import class 'Illuminate\\Support\\Carbon'"
+        ]
     );
     assert_eq!(
-        apply("<?php\nnamespace App;\n\n$d = new Car<|>bon();\n", (8, 2), "Import class 'Illuminate\\Support\\Carbon'"),
+        apply(
+            "<?php\nnamespace App;\n\n$d = new Car<|>bon();\n",
+            (8, 2),
+            "Import class 'Illuminate\\Support\\Carbon'"
+        ),
         "<?php\nnamespace App;\n\nuse Illuminate\\Support\\Carbon;\n\n$d = new Carbon();\n"
     );
 }
@@ -89,8 +93,10 @@ fn group_use_with_comments_is_written_one_clause_per_line() {
         "<?php\nnamespace App;\n\nuse App\\Models\\{\n    User, // account\n    // posts\n    Post as P,\n};\nuse Other\\Thing;\n\nnew User(); new P(); new Thing();\n"
     );
     // Before PHP 7.2 a group use has no trailing comma.
-    assert!(apply(source, (7, 1), "Group 'use' statements of 'App\\Models'")
-        .contains("    Post as P\n};"));
+    assert!(
+        apply(source, (7, 1), "Group 'use' statements of 'App\\Models'")
+            .contains("    Post as P\n};")
+    );
     // Without comments the group stays on one line.
     assert_eq!(
         apply(

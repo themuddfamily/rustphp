@@ -22,7 +22,11 @@ fn proposals(source: &str, level: (u8, u8)) -> (String, Vec<PhpIntention>) {
     (text, actions)
 }
 fn titles(source: &str, level: (u8, u8)) -> Vec<String> {
-    proposals(source, level).1.into_iter().map(|a| a.title).collect()
+    proposals(source, level)
+        .1
+        .into_iter()
+        .map(|a| a.title)
+        .collect()
 }
 fn apply(source: &str, level: (u8, u8), title: &str) -> String {
     let (text, actions) = proposals(source, level);
@@ -44,7 +48,10 @@ fn apply(source: &str, level: (u8, u8), title: &str) -> String {
 }
 fn absent(source: &str, level: (u8, u8), title: &str) {
     let found = titles(source, level);
-    assert!(!found.iter().any(|t| t == title), "{title} offered: {found:?}");
+    assert!(
+        !found.iter().any(|t| t == title),
+        "{title} offered: {found:?}"
+    );
 }
 
 #[test]
@@ -63,9 +70,17 @@ fn property_nullable_and_visibility() {
     // Union property: `|null` needs 8.0.
     let union = "<?php\nclass A {\n    public int|string $v<|>;\n}\n";
     assert!(apply(union, (8, 0), "Make '$v' nullable").contains("int|string|null $v"));
-    absent("<?php\nclass A {\n    public ?int $v<|>;\n}\n", (8, 2), "Make '$v' nullable");
+    absent(
+        "<?php\nclass A {\n    public ?int $v<|>;\n}\n",
+        (8, 2),
+        "Make '$v' nullable",
+    );
     assert_eq!(
-        apply("<?php\nclass A {\n    var $le<|>gacy;\n}\n", (8, 2), "Make '$legacy' protected"),
+        apply(
+            "<?php\nclass A {\n    var $le<|>gacy;\n}\n",
+            (8, 2),
+            "Make '$legacy' protected"
+        ),
         "<?php\nclass A {\n    protected $legacy;\n}\n"
     );
 }
@@ -79,9 +94,17 @@ fn constant_visibility_needs_php71_and_no_interface() {
     );
     absent(src, (8, 2), "Make 'LIMIT' public");
     absent(src, (7, 0), "Make 'LIMIT' private");
-    absent("<?php\ninterface I {\n    const LI<|>MIT = 3;\n}\n", (8, 2), "Make 'LIMIT' private");
+    absent(
+        "<?php\ninterface I {\n    const LI<|>MIT = 3;\n}\n",
+        (8, 2),
+        "Make 'LIMIT' private",
+    );
     assert_eq!(
-        apply("<?php\nclass A {\n    protected const LI<|>MIT = 3;\n}\n", (8, 2), "Make 'LIMIT' public"),
+        apply(
+            "<?php\nclass A {\n    protected const LI<|>MIT = 3;\n}\n",
+            (8, 2),
+            "Make 'LIMIT' public"
+        ),
         "<?php\nclass A {\n    public const LIMIT = 3;\n}\n"
     );
 }
@@ -89,7 +112,11 @@ fn constant_visibility_needs_php71_and_no_interface() {
 #[test]
 fn make_non_static_only_without_static_call_sites() {
     assert_eq!(
-        apply("<?php\nclass A {\n    public static function ru<|>n() { return 1; }\n}\n", (8, 2), "Make 'run' non-static"),
+        apply(
+            "<?php\nclass A {\n    public static function ru<|>n() { return 1; }\n}\n",
+            (8, 2),
+            "Make 'run' non-static"
+        ),
         "<?php\nclass A {\n    public function run() { return 1; }\n}\n"
     );
     absent(
@@ -140,21 +167,35 @@ fn enum_match_arms_are_added_for_uncovered_cases_only() {
 #[test]
 fn phpdoc_native_types_respect_the_language_level() {
     let union = "<?php\nclass A {\n    /** @var int|string */\n    public $v<|>;\n}\n";
-    assert!(titles(union, (8, 0)).contains(&"Add declared type 'int|string' from PHPDoc".to_string()));
+    assert!(
+        titles(union, (8, 0)).contains(&"Add declared type 'int|string' from PHPDoc".to_string())
+    );
     absent(union, (7, 4), "Add declared type 'int|string' from PHPDoc");
     let nullable = "<?php\nclass A {\n    /** @var int|null */\n    public $v<|>;\n}\n";
     assert!(titles(nullable, (7, 4)).contains(&"Add declared type '?int' from PHPDoc".to_string()));
     let mixed = "<?php\n/** @return mixed */\nfunction f<|>() { return 1; }\n";
-    absent(mixed, (7, 4), "Add declared return type 'mixed' from PHPDoc");
-    assert!(titles(mixed, (8, 0)).contains(&"Add declared return type 'mixed' from PHPDoc".to_string()));
+    absent(
+        mixed,
+        (7, 4),
+        "Add declared return type 'mixed' from PHPDoc",
+    );
+    assert!(
+        titles(mixed, (8, 0)).contains(&"Add declared return type 'mixed' from PHPDoc".to_string())
+    );
     absent(
         "<?php\n/** @param void $x */\nfunction f($x<|>) {}\n",
         (8, 2),
         "Add declared type 'void' from PHPDoc",
     );
     let never = "<?php\n/** @return never */\nfunction f<|>() { throw new \\Exception(); }\n";
-    absent(never, (8, 0), "Add declared return type 'never' from PHPDoc");
-    assert!(titles(never, (8, 1)).contains(&"Add declared return type 'never' from PHPDoc".to_string()));
+    absent(
+        never,
+        (8, 0),
+        "Add declared return type 'never' from PHPDoc",
+    );
+    assert!(
+        titles(never, (8, 1)).contains(&"Add declared return type 'never' from PHPDoc".to_string())
+    );
 }
 
 #[test]
