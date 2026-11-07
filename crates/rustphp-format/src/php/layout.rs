@@ -1192,7 +1192,9 @@ impl<'a> Layout<'a> {
             let key = self.brace_style_key(b);
             let force = match key {
                 Some("METHOD_BRACE_STYLE") => self.style.flag("FORCE_EMPTY_METHODS_IN_ONE_LINE"),
-                Some("CLASS_BRACE_STYLE") => self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE"),
+                Some("CLASS_BRACE_STYLE" | "ANONYMOUS_CLASS_BRACE_STYLE") => {
+                    self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE")
+                }
                 _ => false,
             };
             if empty && force {
@@ -1591,7 +1593,7 @@ impl<'a> Layout<'a> {
                 self.style.flag("FORCE_EMPTY_METHODS_IN_ONE_LINE")
                     || newlines == 0 && self.style.flag("KEEP_SIMPLE_METHODS_IN_ONE_LINE")
             }
-            Some("CLASS_BRACE_STYLE") => {
+            Some("CLASS_BRACE_STYLE" | "ANONYMOUS_CLASS_BRACE_STYLE") => {
                 self.style.flag("FORCE_EMPTY_CLASSES_IN_ONE_LINE")
                     || newlines == 0 && self.style.flag("KEEP_SIMPLE_CLASSES_IN_ONE_LINE")
             }

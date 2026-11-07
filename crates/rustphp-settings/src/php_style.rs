@@ -803,6 +803,11 @@ impl PhpStyle {
                         // s10: heredoc/nowdoc body and closing marker one
                         // level deeper than the opening line.
                         ("INDENT_HEREDOC_BODY", "true"),
+                        // s4.4/s8 allow an empty body as `{}` on the
+                        // declaration line (php-cs-fixer @PER-CS2.0
+                        // `single_line_empty_body`).
+                        ("FORCE_EMPTY_METHODS_IN_ONE_LINE", "true"),
+                        ("FORCE_EMPTY_CLASSES_IN_ONE_LINE", "true"),
                     ],
                 );
             }

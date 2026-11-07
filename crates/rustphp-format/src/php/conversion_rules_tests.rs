@@ -166,6 +166,6 @@ fn anonymous_class_argument_parentheses_follow_the_preset() {
     assert_eq!(fmt_with(laravel, &preset("Laravel")), laravel);
     assert_eq!(
         fmt_with(laravel, &preset("PER Coding Style 2.0")),
-        "<?php\n\nreturn new class ($a) extends Base {\n};\n"
+        "<?php\n\nreturn new class ($a) extends Base {};\n"
     );
 }

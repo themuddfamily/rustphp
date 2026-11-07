@@ -1,11 +1,8 @@
 <?php
 
-$instance = new class {
-};
+$instance = new class {};
 $other = new class ($arg) extends Base implements Contract {
-    public function run()
-    {
-    }
+    public function run() {}
 };
 
 enum Suit: string

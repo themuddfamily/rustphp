@@ -10,6 +10,4 @@ use function Vendor\Package\{functionA};
 
 use const Vendor\Package\CONSTANT_A;
 
-class Foo
-{
-}
+class Foo {}
