@@ -138,5 +138,5 @@ vim.lsp.stop_client(client_id)
 vim.wait(5000, function()
   return vim.lsp.get_client_by_id(client_id) == nil
 end, 100)
-io.stdout:write('rustphp lsp in Neovim ' .. tostring(vim.version()) .. ': OK\n')
+io.stdout:write('rustphp lsp in Neovim ' .. vim.version().major .. '.' .. vim.version().minor .. ': OK\n')
 os.exit(0)
