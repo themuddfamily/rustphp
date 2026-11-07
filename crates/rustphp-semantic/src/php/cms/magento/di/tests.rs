@@ -229,7 +229,7 @@ fn magento_catalog_shaped_di_xml_yields_preference_and_plugin_markers() {
     let preference = s
         .for_class("Acme\\Catalog\\Api\\ProductRepositoryInterface", &[])
         .into_iter()
-        .find(|r| matches!(r.kind, Kind::Preference { .. }))
+        .find(|r| r.kind == Kind::Preference)
         .expect("preference on the interface");
     assert_eq!(
         preference.implementation,
