@@ -1212,11 +1212,17 @@ impl<'a> Layout<'a> {
                 .is_some_and(|(open, close)| {
                     (open + 1..=close).any(|k| self.gaps[k].contains('\n'))
                 });
+            // `) {` joins only a `)` on its own line: a list whose last
+            // parameter carries the `)` keeps the brace on the next line.
+            let rparen_alone = self
+                .prev_sig(b)
+                .is_some_and(|close| self.kind(close) == T::RParen && self.gaps[close].contains('\n'));
             return match style.as_deref() {
                 Some("end_of_line") => 0,
                 Some("next_line_if_wrapped") => usize::from(header_wrapped),
                 Some(_)
                     if header_wrapped
+                        && rparen_alone
                         && self.style.flag("KEEP_RPAREN_AND_LBRACE_ON_ONE_LINE")
                         && self.brace_style_key(b) == Some("METHOD_BRACE_STYLE") =>
                 {
@@ -1895,9 +1901,11 @@ impl<'a> Layout<'a> {
         if terminator || self.starts(self.next_sig(b).unwrap_or(b)).is_some() {
             return base;
         }
+        // `? :` branches of a ternary are indented under their condition
+        // (rustphp, Laravel, Symfony); binary operands align.
         let operator_led = matches!(
             parent_kind(tb),
-            Some(N::BinaryExpr | N::TernaryExpr | N::InstanceofExpr)
+            Some(N::BinaryExpr | N::InstanceofExpr)
         );
         match bracket {
             // The content of `foo($a,` continuation lines is already indented.
