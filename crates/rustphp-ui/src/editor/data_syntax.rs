@@ -201,7 +201,6 @@ impl Cache {
                     &source,
                     language,
                     path,
-                    inputs.django_template_engine,
                     key.ini_interpreter.as_deref(),
                 )
             };
@@ -344,7 +343,6 @@ fn parse(
     source: &str,
     language: Language,
     path: Option<&Path>,
-    _django_project: bool,
     ini_interpreter: Option<&IniInterpreter>,
 ) -> Vec<Diagnostic> {
     let mut result = match language {
@@ -883,7 +881,6 @@ mod disabled_python_template_tests {
             source,
             Language::Template,
             Some(Path::new("templates/test.j2")),
-            true,
             None
         )
         .is_empty());
@@ -891,7 +888,6 @@ mod disabled_python_template_tests {
             "[broken",
             Language::Ini,
             Some(Path::new("php.ini")),
-            false,
             None,
         );
         assert_eq!(ini.len(), 1);

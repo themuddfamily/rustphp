@@ -840,10 +840,9 @@ mod php_only_document_fixtures {
 
     #[test]
     fn python_framework_diagnostics_are_absent_but_shared_documents_remain() {
+        // The Django/namespace-package inputs do not exist in this build.
         let inputs = Inputs {
-            namespace_roots: vec![PathBuf::from("/project/namespace")],
-            django_complete: true,
-            django_template_engine: true,
+            root: Some(PathBuf::from("/project")),
             ..Default::default()
         };
         let package = inspect_with_inputs("", Path::new("/project/namespace/__init__.py"), &inputs);
