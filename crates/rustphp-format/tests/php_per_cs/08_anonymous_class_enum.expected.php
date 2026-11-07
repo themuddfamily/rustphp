@@ -9,5 +9,5 @@ enum Suit: string
 {
     case Hearts = "H";
     case Spades = "S";
-    const Wild = self::Spades;
+    public const Wild = self::Spades;
 }

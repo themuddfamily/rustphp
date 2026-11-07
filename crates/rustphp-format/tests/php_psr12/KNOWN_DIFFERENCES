@@ -3,7 +3,7 @@
 # things as written that the rustphp-style formatter normalizes; the other
 # differences are non-whitespace fixers the formatter does not perform.
 01_operators       spaces around '.' (CONCAT_SPACES); @PSR12 keeps '.' as written
-02_class           blank lines around methods (BLANK_LINES_AROUND_METHOD); 'public' added to const (visibility_required, not whitespace)
+02_class           blank lines around methods (BLANK_LINES_AROUND_METHOD)
 03_control         space after ';' in for(); @PSR12 keeps it as written
 07_arrays          space after ',' and indentation inside arrays; @PSR12 keeps them as written
 08_chains          continuation indent of '->' chains; @PSR12 keeps it as written
