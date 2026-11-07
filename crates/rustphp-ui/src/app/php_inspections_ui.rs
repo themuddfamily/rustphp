@@ -12,6 +12,9 @@ use rustphp_semantic::php::{PhpDb, PhpSource};
 struct BuildSource(Arc<crate::php_index::PhpIndexBuild>);
 
 impl PhpSource for BuildSource {
+    fn language_level(&self) -> Option<(u8, u8)> {
+        self.0.plan.filter.language_level
+    }
     fn namespace_files(
         &self,
         namespace: &str,

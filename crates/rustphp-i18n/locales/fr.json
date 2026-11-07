@@ -1976,7 +1976,7 @@
   "Editor › Color Scheme › PHPDoc": "Éditeur › Jeu de couleurs › Documentation PHPDoc",
   "Editor › Color Scheme › Twig": "Éditeur › Jeu de couleurs › Twig",
   "Editor › General › Smart Keys › PHP": "Éditeur › Général › Touches intelligentes › PHP",
-  "Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.": "Extensions connues de l'analyse de code. Détectées depuis l'interpréteur du projet (après « Recharger les informations PHP ») et les exigences ext-* de composer.json ; les cases cochées ici priment sur la détection.",
+  "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "Extensions connues de l'analyse de code. Comme dans rustphp, toutes les extensions de stubs fournies sont activées par défaut ; décochez-en une pour masquer ses classes et fonctions. Les extensions détectées par l'interpréteur du projet ou les exigences ext-* de composer.json sont aussi listées.",
   "External documentation URL:": "URL de la documentation externe :",
   "Extra server arguments (one per line)": "Arguments supplémentaires du serveur (un par ligne)",
   "File associations (one per line)": "Associations de fichiers (une par ligne)",

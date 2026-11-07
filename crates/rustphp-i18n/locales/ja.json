@@ -1948,7 +1948,7 @@
   "Editor › Color Scheme › PHPDoc": "エディター › 配色スキーム › PHPDoc ドキュメント",
   "Editor › Color Scheme › Twig": "エディター › 配色スキーム › Twig テンプレート",
   "Editor › General › Smart Keys › PHP": "エディター › 一般 › スマートキー › PHP",
-  "Extensions code insight knows. Detected from the project interpreter (after Reload PHP information) and composer.json ext-* requirements; ticks here override detection.": "コードインサイトが認識する拡張。プロジェクトのインタープリター (PHP 情報の再読み込み後) と composer.json の ext-* 要件から検出されます。ここでのチェックは検出結果より優先されます。",
+  "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "コードインサイトが認識する拡張。rustphp と同様に、同梱のスタブ拡張はすべて既定で有効です。チェックを外すとその拡張のクラスと関数が非表示になります。プロジェクトのインタープリターや composer.json の ext-* 要件から検出された拡張も表示されます。",
   "External documentation URL:": "外部ドキュメントの URL:",
   "Extra server arguments (one per line)": "追加のサーバー引数 (1 行に 1 つ)",
   "File associations (one per line)": "ファイルの関連付け (1 行に 1 つ)",

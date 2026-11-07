@@ -38,6 +38,8 @@ pub mod structural;
 pub mod symfony_di;
 pub mod symfony_forms;
 #[cfg(test)]
+mod level_stub_tests;
+#[cfg(test)]
 #[path = "symfony_skeleton_tests.rs"]
 mod symfony_skeleton_tests;
 pub mod twig;

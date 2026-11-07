@@ -202,7 +202,7 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
     let filter = PhpIndexFilter {
         extensions: Some(
             settings
-                .effective_extensions(&detected)
+                .effective_extensions(stub_extensions(), &detected)
                 .into_iter()
                 .collect(),
         ),

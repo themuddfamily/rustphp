@@ -124,6 +124,9 @@ impl BoundedSource {
     }
 }
 impl PhpSource for BoundedSource {
+    fn language_level(&self) -> Option<(u8, u8)> {
+        self.inner.language_level()
+    }
     fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
         self.files(self.local.class_files(fqn), || self.inner.class_files(fqn))
     }
