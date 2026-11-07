@@ -720,9 +720,7 @@ impl PhpConsolePanel {
                     self.completion_selected = self.completion_selected.saturating_sub(1);
                 } else if enter || tab {
                     self.accept_completion(self.completion_selected);
-                } else if escape {
-                    self.completion_visible = false;
-                } else if resp.changed() {
+                } else if escape || resp.changed() {
                     self.completion_visible = false;
                 }
             } else if self.focused {
