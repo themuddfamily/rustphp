@@ -6225,6 +6225,12 @@ impl IdeApp {
                 }
             }
         }
+        // Framework fixes for the unresolved key under the caret.
+        for fix in self.php_framework_fixes(i) {
+            if !fixes.iter().any(|f| f.title == fix.title) {
+                fixes.push(fix);
+            }
+        }
         let quick_titles = fixes.iter().map(|fix| fix.title.clone()).collect();
         #[cfg(feature = "python")]
         if let Some((analysis, file)) = self.analysis_file(i) {
@@ -6267,11 +6273,6 @@ impl IdeApp {
             }
         }
         for fix in self.php_native_intentions(i) {
-            if !fixes.iter().any(|f| f.title == fix.title) {
-                fixes.push(fix);
-            }
-        }
-        for fix in self.php_framework_fixes(i) {
             if !fixes.iter().any(|f| f.title == fix.title) {
                 fixes.push(fix);
             }
