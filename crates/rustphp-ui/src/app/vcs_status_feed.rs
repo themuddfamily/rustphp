@@ -12,6 +12,9 @@ use rustphp_vcs::{GitRepo, StatusHandle, StatusService};
 
 use super::IdeApp;
 
+/// Gutter cache: (file, snapshot generations it is valid for, HEAD text).
+type HeadText = (PathBuf, Vec<(PathBuf, u64)>, Option<std::sync::Arc<str>>);
+
 #[derive(Default)]
 pub(super) struct VcsStatusFeeds {
     /// Work-tree root → its status worker.
@@ -21,7 +24,7 @@ pub(super) struct VcsStatusFeeds {
     /// `(root, generation)` of the snapshots merged into the project tree.
     applied: Vec<(PathBuf, u64)>,
     /// HEAD text of the active file for the gutter, valid for `applied`.
-    head_text: Option<(PathBuf, Vec<(PathBuf, u64)>, Option<std::sync::Arc<str>>)>,
+    head_text: Option<HeadText>,
 }
 
 impl VcsStatusFeeds {
