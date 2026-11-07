@@ -213,6 +213,8 @@ mod hidden_source_actions;
 mod hierarchy_ui;
 mod php_hierarchy_ui;
 #[cfg(test)]
+mod vcs_status_feed_tests;
+#[cfg(test)]
 pub(crate) use php_hierarchy_ui::php_diagram_for_tests;
 mod frontend_ui;
 mod http_workspace;
@@ -14009,6 +14011,10 @@ impl eframe::App for IdeApp {
         self.project_view_dialog(&ctx);
         self.autoscroll_from_source();
         self.refresh_git(now);
+        if self.vcs_status_feeds.any_busy() {
+            // Pick up the background status as soon as it is published.
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
         self.run_panel.settings = self.settings.run_console.clone();
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

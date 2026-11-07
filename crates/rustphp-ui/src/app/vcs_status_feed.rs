@@ -70,7 +70,9 @@ impl VcsStatusFeeds {
                 return text.clone();
             }
         }
-        let text = repo.head_text(path).map(|text| std::sync::Arc::<str>::from(text.as_str()));
+        let text = repo
+            .head_text(path)
+            .map(|text| std::sync::Arc::<str>::from(text.as_str()));
         self.head_text = Some((path.to_path_buf(), self.applied.clone(), text.clone()));
         text
     }
@@ -103,6 +105,11 @@ impl VcsStatusFeeds {
         for service in self.services.values() {
             service.request_full();
         }
+    }
+
+    /// Whether a background walk is running or requested.
+    pub(super) fn any_busy(&self) -> bool {
+        self.services.values().any(|service| service.is_busy())
     }
 
     /// The project repository's feed, if one runs.
