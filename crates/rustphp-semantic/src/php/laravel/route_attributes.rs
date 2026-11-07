@@ -321,36 +321,60 @@ fn composer_classmap(src: &str, root: &Path, vendor: &Path) -> Option<BTreeMap<S
     if prefix.is_empty() && (start..t.len()).any(|i| t.kind(i) == Some(T::Variable)) {
         return None;
     }
-    let mut text = src[usize::from(t.range(start).start())..].to_string();
-    let quote = |p: &Path| {
-        format!(
-            "'{}'",
-            p.to_string_lossy()
-                .replace('\\', "\\\\")
-                .replace('\'', "\\'")
-        )
-    };
-    for i in (start..t.len()).rev() {
-        let replacement = match t.text(i) {
-            "$vendorDir" => Some(quote(vendor)),
-            "$baseDir" => Some(quote(vendor.parent().unwrap_or(root))),
-            "__DIR__" => Some(quote(&vendor.join("composer"))),
-            _ => None,
-        };
-        if let Some(replacement) = replacement {
-            let a = usize::from(t.range(i).start() - t.range(start).start());
-            let b = usize::from(t.range(i).end() - t.range(start).start());
-            text.replace_range(a..b, &replacement);
-        }
-    }
-    let Val::Arr(entries) = returned(&format!("<?php {text}"), root) else {
+    // A direct scan of `'Class' => <base> . 'path',` entries: an optimized
+    // classmap has thousands of entries, beyond the general evaluator's limits.
+    let open = start + 1;
+    let close = if t.is(open, T::Array) && t.is(open + 1, T::LParen) {
+        t.close_of(open + 1)?
+    } else if t.is(open, T::LBracket) {
+        t.close_of(open)?
+    } else {
         return None;
     };
+    let first = if t.is(open, T::Array) {
+        open + 2
+    } else {
+        open + 1
+    };
+    if !t.is(close + 1, T::Semicolon) {
+        return None;
+    }
+    let base = vendor.parent().unwrap_or(root).to_path_buf();
     let mut out = BTreeMap::new();
-    for (key, val) in entries {
-        let name = key?;
-        let file = path(root, &val.string()?);
-        if out.insert(name.to_ascii_lowercase(), file).is_some() {
+    let mut i = first;
+    while i < close {
+        let (name, _) = t.string(i)?;
+        if !t.is(i + 1, T::DoubleArrow) {
+            return None;
+        }
+        i += 2;
+        let mut file = String::new();
+        loop {
+            match t.text(i) {
+                "$vendorDir" => file.push_str(&vendor.to_string_lossy()),
+                "$baseDir" => file.push_str(&base.to_string_lossy()),
+                "__DIR__" => file.push_str(&vendor.join("composer").to_string_lossy()),
+                _ => file.push_str(&t.string(i)?.0),
+            }
+            i += 1;
+            if t.is(i, T::Dot) {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if t.is(i, T::Comma) {
+            i += 1;
+        } else if i != close {
+            return None;
+        }
+        if out.len() >= 500_000 {
+            return None;
+        }
+        if out
+            .insert(name.to_ascii_lowercase(), path(root, &file))
+            .is_some()
+        {
             return None;
         }
     }

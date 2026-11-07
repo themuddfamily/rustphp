@@ -9,7 +9,7 @@
 //! component, a Pest feature test and a Blade view with `asset()`/`@vite`).
 use super::*;
 use crate::php::{
-    db::{MemberKind, MemorySource},
+    db::{MemberKind, MemorySource, PhpSource},
     laravel::{
         actions::{ActionProject, ActionTarget},
         eloquent::{Eloquent, BUILDER, COLLECTION},
@@ -48,12 +48,12 @@ fn root() -> Option<&'static Path> {
 }
 
 /// The skeleton's application, test and relevant vendor sources, parsed once.
-fn source(root: &Path) -> Arc<MemorySource> {
+fn memory(root: &Path) -> Arc<MemorySource> {
     static SOURCE: OnceLock<Arc<MemorySource>> = OnceLock::new();
     SOURCE
         .get_or_init(|| {
             let source = MemorySource::new();
-            for dir in ["app", "routes", "database", "tests", "config"] {
+            for dir in ["app", "bootstrap", "routes", "database", "tests", "config"] {
                 source.insert_dir(&root.join(dir));
             }
             let framework = root.join("vendor/laravel/framework/src/Illuminate");
@@ -84,8 +84,56 @@ fn source(root: &Path) -> Arc<MemorySource> {
         .clone()
 }
 
+/// Like the IDE's index source: declarations from the parsed files, project
+/// or library provenance by location, other file texts (Blade views) from disk.
+struct SkeletonSource {
+    root: PathBuf,
+    memory: Arc<MemorySource>,
+}
+
+impl PhpSource for SkeletonSource {
+    fn origin(&self, path: &Path) -> Option<crate::php::db::SymbolScope> {
+        use crate::php::db::SymbolScope;
+        path.starts_with(&self.root).then(|| {
+            if path.starts_with(self.root.join("vendor")) {
+                SymbolScope::Library
+            } else {
+                SymbolScope::Project
+            }
+        })
+    }
+    fn namespace_files(&self, namespace: &str) -> Option<crate::php::db::NamespaceFiles> {
+        self.memory.namespace_files(namespace)
+    }
+    fn class_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.memory.class_files(fqn)
+    }
+    fn function_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.memory.function_files(fqn)
+    }
+    fn constant_files(&self, fqn: &str) -> Vec<PathBuf> {
+        self.memory.constant_files(fqn)
+    }
+    fn read(&self, path: &Path) -> Option<Arc<str>> {
+        self.memory.read(path).or_else(|| {
+            path.starts_with(&self.root)
+                .then(|| std::fs::read_to_string(path).ok().map(Arc::from))
+                .flatten()
+        })
+    }
+    fn reads_disk(&self) -> bool {
+        true
+    }
+    fn revision(&self) -> u64 {
+        self.memory.revision()
+    }
+}
+
 fn database(root: &Path) -> (PhpDb, Arc<Eloquent>) {
-    let db = PhpDb::new(source(root));
+    let db = PhpDb::new(Arc::new(SkeletonSource {
+        root: root.to_path_buf(),
+        memory: memory(root),
+    }));
     let eloquent = Arc::new(Eloquent::new(root));
     db.add_extension(eloquent.clone());
     db.add_extension(Arc::new(Pest::new(root)));
@@ -200,10 +248,12 @@ fn artisan_route_list(root: &Path) -> Option<Vec<serde_json::Value>> {
     Some(
         routes
             .into_iter()
+            // Application routes: closures report their routes/ file, controller
+            // actions report no path; framework/package routes report vendor/.
             .filter(|route| {
-                route["path"]
+                !route["path"]
                     .as_str()
-                    .is_some_and(|path| path.starts_with("routes/") || path.starts_with("app/"))
+                    .is_some_and(|path| path.starts_with("vendor/"))
             })
             .collect(),
     )
@@ -407,9 +457,13 @@ fn asset_mix_and_vite_paths_resolve_against_public_and_resources() {
     assert!(names.iter().any(|n| n == "images/logo.png"), "{names:?}");
     let css = text.find("resources/css/app.css").unwrap() + 3;
     let query = asset_query_at(&text, css).expect("@vite query");
+    // The entry source first, then its built file from public/build/manifest.json.
     assert_eq!(
         resolve_query(root, &query, &[]),
-        [root.join("resources/css/app.css")]
+        [
+            root.join("resources/css/app.css"),
+            root.join("public/build/assets/app.css")
+        ]
     );
     let names = candidates_for_query(root, &query, &[]);
     assert!(
@@ -456,12 +510,16 @@ fn validation_rule_strings_complete_and_validate_against_the_framework() {
     let controller =
         std::fs::read_to_string(root.join("app/Http/Controllers/UserController.php")).unwrap();
     let found: Vec<String> = contexts(&controller).into_iter().map(|c| c.name).collect();
-    for rule in ["required", "string", "max", "email", "unique"] {
+    for rule in ["required", "string", "max", "email"] {
         assert!(found.contains(&rule.to_string()), "{found:?}");
     }
+    // `'unique:users,email,'.$user->id` is a computed rule: opaque, not guessed.
+    assert!(!found.contains(&"unique".to_string()), "{found:?}");
     assert!(index.problems(&contexts(&controller)).is_empty());
     let request =
         std::fs::read_to_string(root.join("app/Http/Requests/StoreUserRequest.php")).unwrap();
+    let found: Vec<String> = contexts(&request).into_iter().map(|c| c.name).collect();
+    assert!(found.contains(&"unique".to_string()), "{found:?}");
     assert!(index.problems(&contexts(&request)).is_empty());
     let typo = request.replace("required|email", "requird|email");
     let problems = index.problems(&contexts(&typo));
