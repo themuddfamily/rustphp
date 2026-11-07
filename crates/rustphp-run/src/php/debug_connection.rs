@@ -113,8 +113,10 @@ fn env_name(name: &str) -> bool {
 // Microsoft's WSL networking guide specifies localhost for mirrored mode and
 // the IPv4 default gateway for NAT: https://learn.microsoft.com/windows/wsl/networking
 // Compose Exec cannot add a host alias to an existing container: prefer its
-// existing Docker Desktop alias, otherwise use its IPv4 host bridge gateway.
-const HOST_RESOLVER: &str = r#"$mode=isset($argv[1])?$argv[1]:'';if($mode==='container'){$h=gethostbyname('host.docker.internal');if($h!=='host.docker.internal'&&filter_var($h,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $h;exit;}}$best=null;$metric=PHP_INT_MAX;$rows=@file_get_contents('/proc/net/route',false,null,0,65536);foreach(explode("\n",$rows===false?'':$rows) as $row){$f=preg_split('/\s+/',trim($row));if(count($f)<8||$f[1]!=='00000000'||!preg_match('/^[a-fA-F0-9]{8}$/D',$f[2])||$f[2]==='00000000'||!(hexdec($f[3])&2)){continue;}$m=(int)$f[6];if($m<$metric){$metric=$m;$best=long2ip(unpack('V',hex2bin($f[2]))[1]);}}if($best!==null&&filter_var($best,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $best;exit;}fwrite(STDERR,'Cannot determine the IDE host for Xdebug');exit(2);"#;
+// existing host alias (Lando's `host.lando.internal`, which Lando's own Xdebug
+// configuration uses, before `host.docker.internal`, which Lando points at the
+// host's LAN address), otherwise use its IPv4 host bridge gateway.
+const HOST_RESOLVER: &str = r#"$mode=isset($argv[1])?$argv[1]:'';if($mode==='container'){foreach(array('host.lando.internal','host.docker.internal') as $n){$h=gethostbyname($n);if($h!==$n&&filter_var($h,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $h;exit;}}}$best=null;$metric=PHP_INT_MAX;$rows=@file_get_contents('/proc/net/route',false,null,0,65536);foreach(explode("\n",$rows===false?'':$rows) as $row){$f=preg_split('/\s+/',trim($row));if(count($f)<8||$f[1]!=='00000000'||!preg_match('/^[a-fA-F0-9]{8}$/D',$f[2])||$f[2]==='00000000'||!(hexdec($f[3])&2)){continue;}$m=(int)$f[6];if($m<$metric){$metric=$m;$best=long2ip(unpack('V',hex2bin($f[2]))[1]);}}if($best!==null&&filter_var($best,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)){echo $best;exit;}fwrite(STDERR,'Cannot determine the IDE host for Xdebug');exit(2);"#;
 
 /// Prepare a remote PHP command with authoritative debug environment, path
 /// mappings and owned reverse forwarding. The supplied PHP arguments include

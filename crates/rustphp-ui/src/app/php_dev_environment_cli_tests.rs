@@ -125,18 +125,13 @@ fn accept(kind: DevEnvironmentKind, variable: &str) {
     assert_eq!(status, format!("CLI interpreter set to {name}"));
 
     // Composer in the environment (its own `composer`) installs the autoloader.
+    let first = app.run_panel.sessions.len();
     app.composer_run(ComposerAction::Install);
+    assert_eq!(app.run_panel.sessions.len(), first + 1, "{:?}", app.status);
     running_sessions_finish(&mut app, "composer install", |app| {
-        app.run_panel.sessions.iter().any(|s| {
-            !s.is_running() && s.command_line.contains("composer") && s.command_line.contains("install")
-        })
+        !app.run_panel.sessions[first].is_running()
     });
-    let composer = app
-        .run_panel
-        .sessions
-        .iter()
-        .find(|s| s.command_line.contains("install"))
-        .unwrap();
+    let composer = &app.run_panel.sessions[first];
     assert!(
         matches!(composer.status, rustphp_run::SessionStatus::Exited(0)),
         "{:?}: {}",

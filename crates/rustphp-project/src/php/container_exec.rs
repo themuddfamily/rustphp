@@ -104,6 +104,9 @@ try{
  // Probe only after an authorized execution enters this guard. The shell and
  // every descendant stay in the owned group; timeout/error kills that group.
  $environment=isset($c['env'])?$c['env']:array();$ownerFrames='';
+ // Like `docker exec`, the execution user's HOME (Composer, npm and
+ // friends need it): the image environment rarely defines one.
+ if(!isset($environment['HOME'])){$account=function_exists('posix_getpwuid')?@posix_getpwuid(posix_geteuid()):false;$environment['HOME']=is_array($account)&&isset($account['dir'])&&$account['dir']!==''?$account['dir']:'/';}
  if(isset($c['probe'])&&$c['probe']!=='none'){
   if(!function_exists('posix_getpwuid')||!function_exists('posix_geteuid'))throw new Exception('Dev Container user environment probe requires POSIX account lookup');
   $account=posix_getpwuid(posix_geteuid());$shell=is_array($account)&&isset($account['shell'])?$account['shell']:'';
