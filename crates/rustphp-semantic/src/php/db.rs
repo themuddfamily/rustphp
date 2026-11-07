@@ -703,8 +703,12 @@ type Hierarchy = Vec<(Arc<ClassInfo>, Bindings)>;
 const MAX_MODELS: usize = 200_000;
 const MAX_TEXTS: usize = 20_000;
 /// Parses are only needed for the files being analysed (models are what
-/// other files need); augmented classes are few and hot.
-const MAX_PARSES: usize = 256;
+/// other files need). A syntax tree takes about 45 times its source text,
+/// so parses are weighed by source size (at least [`PARSE_UNIT`]): 256
+/// ordinary files, or fewer large ones (~200 MB of trees at most).
+const PARSE_UNIT: usize = 16 * 1024;
+const MAX_PARSES: usize = 256 * PARSE_UNIT;
+/// Augmented classes are few and hot.
 const MAX_AUGMENTED: usize = 4096;
 /// Memo bounds: declared classes and helper pairs (entries), hierarchies
 /// (classes over all entries), member tables (members over all entries),
@@ -713,6 +717,11 @@ const MAX_CLASS_MEMO: usize = 100_000;
 const MAX_HIERARCHY_MEMO: usize = 200_000;
 const MAX_MEMBER_MEMO: usize = 300_000;
 const MAX_RETURN_MEMO: usize = 20_000;
+
+/// The parse cache weight of a file's text (see [`MAX_PARSES`]).
+fn parse_weight(text: &str) -> usize {
+    text.len().max(PARSE_UNIT)
+}
 
 /// How deep the hierarchy walk goes (cycles and pathological chains).
 const MAX_HIERARCHY: usize = 24;
@@ -1115,9 +1124,11 @@ impl PhpDb {
         self.overlay_class_names.write().insert(path.clone(), names);
         namespaces.replace(path.clone(), facts);
         drop(namespaces);
-        self.parses
-            .write()
-            .insert(path, (text.clone(), hash(&text), parsed), 1);
+        self.parses.write().insert(
+            path,
+            (text.clone(), hash(&text), parsed),
+            parse_weight(&text),
+        );
         self.bump_revision();
     }
 
@@ -1178,17 +1189,21 @@ impl PhpDb {
         if let Some((_, cached_hash, parse)) = cached {
             if cached_hash == h {
                 // Same content read again (evicted text): keep the parse.
-                self.parses
-                    .write()
-                    .insert(path.to_path_buf(), (text, h, parse.clone()), 1);
+                self.parses.write().insert(
+                    path.to_path_buf(),
+                    (text.clone(), h, parse.clone()),
+                    parse_weight(&text),
+                );
                 return Some(parse);
             }
         }
         let parse = parse(&text);
         // Bounded (least recently used parses go first).
-        self.parses
-            .write()
-            .insert(path.to_path_buf(), (text, h, parse.clone()), 1);
+        self.parses.write().insert(
+            path.to_path_buf(),
+            (text.clone(), h, parse.clone()),
+            parse_weight(&text),
+        );
         Some(parse)
     }
 
@@ -2401,10 +2416,36 @@ mod tests {
             std::ptr::eq(first.green().as_ref(), again.green().as_ref()),
             "the recently used parse survives cache turnover"
         );
-        assert!(db.parses.read().len() <= MAX_PARSES);
+        assert!(db.parses.read().len() <= MAX_PARSES / PARSE_UNIT);
         // A cold file was evicted and is parsed again on demand.
         assert!(db.parses.read().get(Path::new("/p/F1.php")).is_none());
         assert!(db.parse(Path::new("/p/F1.php")).is_some());
+    }
+
+    #[test]
+    fn parse_cache_is_bounded_by_source_size() {
+        let body = "    public function m(): int { return 1; }\n".repeat(2500);
+        let files: Vec<(String, String)> = (0..120)
+            .map(|i| {
+                (
+                    format!("/p/Big{i}.php"),
+                    format!("<?php class Big{i} {{\n{body}}}\n"),
+                )
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let db = db(&refs);
+        for (path, _) in &files {
+            db.parse(Path::new(path)).unwrap();
+        }
+        let size = files[0].1.len();
+        assert!(size > 100_000);
+        // ~100 KB files: far fewer than 256 parses are kept.
+        assert!(db.parses.read().len() <= MAX_PARSES / size + 1);
+        assert!(db.parses.read().len() >= 8);
     }
 
     #[test]
