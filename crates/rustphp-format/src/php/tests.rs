@@ -917,6 +917,61 @@ fn psr12_golden_agreement() {
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
 }
 
+/// PER-CS 2.0 conformance: `tests/php_per_cs/<case>.php` formatted with the
+/// "PER Coding Style 2.0" preset vs `<case>.expected.php` (derived from the
+/// specification's rule text; provenance in `tests/php_per_cs/README`).
+/// Divergences must be listed, with a reason, in `KNOWN_DIFFERENCES`.
+#[test]
+fn per_cs_conformance() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php_per_cs");
+    let style = PhpStyle::preset("PER Coding Style 2.0").expect("preset");
+    let known = std::fs::read_to_string(dir.join("KNOWN_DIFFERENCES")).unwrap_or_default();
+    let known: Vec<&str> = known
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fixtures")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".php") && !n.ends_with(".expected.php"))
+        .collect();
+    names.sort();
+    let (mut agree, mut unexpected) = (0, Vec::new());
+    for name in &names {
+        let input = std::fs::read_to_string(dir.join(name)).unwrap();
+        let expected =
+            std::fs::read_to_string(dir.join(name.replace(".php", ".expected.php"))).unwrap();
+        let out = format_php(&input, &style).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            format_php(&out, &style).unwrap(),
+            out,
+            "{name}: not idempotent"
+        );
+        assert_eq!(
+            format_php(&expected, &style).unwrap(),
+            format_php(&format_php(&expected, &style).unwrap(), &style).unwrap(),
+            "{name}: expected layout not idempotent"
+        );
+        let stem = name.trim_end_matches(".php");
+        if out == expected {
+            agree += 1;
+            assert!(
+                !known.contains(&stem),
+                "{name} now agrees; remove it from KNOWN_DIFFERENCES"
+            );
+        } else if !known.contains(&stem) {
+            unexpected.push(format!(
+                "{name}:\n--- ours\n{out}--- PER-CS 2.0\n{expected}"
+            ));
+        }
+    }
+    eprintln!("PER-CS 2.0 conformance: {agree}/{}", names.len());
+    assert!(names.len() >= 12);
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
 /// Development aid: `RUSTPHP_PHP_FORMAT_PROBE=<file>` prints the formatted
 /// file (PSR-12, or the preset in `RUSTPHP_PHP_FORMAT_PRESET`).
 #[test]
