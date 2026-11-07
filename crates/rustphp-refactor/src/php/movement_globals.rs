@@ -300,6 +300,7 @@ pub fn move_global_symbol_checked(
         Search {
             docs: false,
             strings: false,
+            text: false,
         },
     );
     // The shared occurrence query deliberately prefilters by the written short

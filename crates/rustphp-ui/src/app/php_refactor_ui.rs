@@ -780,6 +780,8 @@ impl IdeApp {
                     &php_refactor::other::ExtractTypeOptions {
                         use_interface_where_possible: st.flag
                             && *what == php_refactor::other::ExtractKind::Interface,
+                        concrete_superclass: !st.replace_all
+                            && *what == php_refactor::other::ExtractKind::Superclass,
                     },
                 )
             }
@@ -888,6 +890,9 @@ impl IdeApp {
                             }
                             _ => {}
                         }
+                        if !matches!(&target.symbol, Symbol::Namespace { .. }) {
+                            ui.checkbox(&mut st.options.in_text, crate::i18n::tr_static("Search for text occurrences (comments)"));
+                        }
                     }
                     PhpRefactorKind::Move(kind) => move_ui::controls(ui, *kind, &mut st.params, &mut st.flag),
                     PhpRefactorKind::ExtractVariable | PhpRefactorKind::ExtractConstant => {
@@ -964,6 +969,9 @@ impl IdeApp {
                         ui.text_edit_singleline(&mut st.params);
                         if *what == ExtractKind::Interface {
                             ui.checkbox(&mut st.flag, crate::i18n::tr_static("Use interface where possible"));
+                        }
+                        if *what == ExtractKind::Superclass {
+                            ui.checkbox(&mut st.replace_all, crate::i18n::tr_static("Abstract class"));
                         }
                     }
                     PhpRefactorKind::Chooser => {

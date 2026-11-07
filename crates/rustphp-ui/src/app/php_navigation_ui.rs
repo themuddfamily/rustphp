@@ -1059,6 +1059,7 @@ impl IdeApp {
             rustphp_refactor::php::occurrences::Search {
                 docs: options.docs,
                 strings: options.strings,
+                text: false,
             },
         );
         occurrences.extend(view.alias_occurrences(&symbol));

@@ -19,6 +19,9 @@ pub struct ExtractTypeOptions {
     /// Generalize only native parameter/private-property types with proven
     /// interface-only consumers. Unsafe candidates remain concrete with warnings.
     pub use_interface_where_possible: bool,
+    /// Extract Superclass: create a plain `class` instead of an
+    /// `abstract class` (refused when an abstract method is moved).
+    pub concrete_superclass: bool,
 }
 
 /// Imports actually in scope at the selected class, including braced namespaces

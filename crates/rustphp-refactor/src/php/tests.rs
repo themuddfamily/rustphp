@@ -148,6 +148,94 @@ fn rename_class_updates_imports_references_docs_and_file() {
 }
 
 #[test]
+fn rename_text_occurrences_in_plain_comments_is_an_option() {
+    let f = Fixture::new(&[
+        ("/p/src/Cart.php", "<?php\nnamespace App;\n\n// Cart holds items; see Cart::total() and $total.\n/** Cart docs. */\nclass Cart\n{\n    # a cart line: not the class name\n    public function total(int $total): int\n    {\n        /* $total is summed by total() */\n        return $total; // not $totals\n    }\n}\n"),
+        ("/p/src/Shop.php", "<?php\nnamespace App;\n\n// Uses App\\Cart and the Cart::class string: 'App\\Cart'.\nfunction shop(Cart $c) { return $c->total(1); } // $c->total()\n"),
+    ]);
+    let at = f.at("/p/src/Cart.php", "class Cart", 0) + TextSize::from(6);
+    let plain = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "Basket",
+        RenameOptions::default(),
+    )
+    .unwrap();
+    let out = f.apply(&plain);
+    let cart = &out[Path::new("/p/src/Basket.php")];
+    assert!(
+        cart.contains("// Cart holds items; see Cart::total()"),
+        "{cart}"
+    );
+    assert!(cart.contains("/** Basket docs. */"), "{cart}");
+    let text = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "Basket",
+        RenameOptions {
+            in_text: true,
+            ..RenameOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(text.usages() > plain.usages());
+    let out = f.apply(&text);
+    let cart = &out[Path::new("/p/src/Basket.php")];
+    assert!(
+        cart.contains("// Basket holds items; see Basket::total() and $total."),
+        "{cart}"
+    );
+    assert!(cart.contains("# a cart line"), "{cart}");
+    let shop = &out[Path::new("/p/src/Shop.php")];
+    assert!(
+        shop.contains("// Uses App\\Basket and the Basket::class string: 'App\\Cart'."),
+        "{shop}"
+    );
+    assert!(shop.contains("function shop(Basket $c)"), "{shop}");
+
+    // Methods: `->name`, `::name` and `name(` in comments; parameters: `$name`.
+    let at = f.at("/p/src/Cart.php", "function total", 0) + TextSize::from(9);
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "sum",
+        RenameOptions {
+            in_text: true,
+            ..RenameOptions::default()
+        },
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let cart = &out[Path::new("/p/src/Cart.php")];
+    assert!(cart.contains("see Cart::sum() and $total."), "{cart}");
+    assert!(cart.contains("/* $total is summed by sum() */"), "{cart}");
+    assert!(out[Path::new("/p/src/Shop.php")].contains("// $c->sum()"));
+    let at = f.at("/p/src/Cart.php", "$total): int", 0);
+    let r = rename(
+        &f.ws(),
+        Path::new("/p/src/Cart.php"),
+        at,
+        "amount",
+        RenameOptions {
+            in_text: true,
+            ..RenameOptions::default()
+        },
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let cart = &out[Path::new("/p/src/Cart.php")];
+    assert!(
+        cart.contains("/* $amount is summed by total() */"),
+        "{cart}"
+    );
+    assert!(cart.contains("return $amount; // not $totals"), "{cart}");
+    assert!(cart.contains("Cart::total() and $total."), "{cart}");
+}
+
+#[test]
 fn rename_method_through_the_hierarchy() {
     let f = project();
     let at = f.at("/p/src/Models/Model.php", "save", 0);
@@ -1059,6 +1147,24 @@ fn introduce_parameter_and_extract_types() {
     let out = f.apply(&r);
     assert!(out[Path::new("/p/src/S.php")].contains("class S extends Base"));
     assert!(out[Path::new("/p/src/Base.php")].contains("abstract class Base"));
+    // A concrete (non-abstract) superclass is an option.
+    let r = super::other::extract_type_with_options(
+        &f.ws(),
+        Path::new("/p/src/S.php"),
+        f.at("/p/src/S.php", "class S", 0),
+        "Base",
+        ExtractKind::Superclass,
+        &["rate".into()],
+        &super::other::ExtractTypeOptions {
+            concrete_superclass: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let out = f.apply(&r);
+    let base = &out[Path::new("/p/src/Base.php")];
+    assert!(base.contains("\nclass Base\n"), "{base}");
+    assert!(!base.contains("abstract"), "{base}");
 }
 
 #[test]

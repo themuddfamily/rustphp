@@ -53,6 +53,7 @@ fn unknown_and_union_receivers_are_potential_but_known_unrelated_receivers_are_a
         Search {
             docs: true,
             strings: true,
+            text: false,
         },
     );
     let actual = confirmed
@@ -85,6 +86,7 @@ fn runtime_callable_strings_do_not_expand_imports_and_arrays_keep_real_class_ali
         Search {
             docs: false,
             strings: true,
+            text: false,
         },
     );
     let starts = confirmed
@@ -119,6 +121,7 @@ fn dynamic_literal_method_names_have_truthful_host_ranges_and_never_become_renam
         Search {
             docs: true,
             strings: true,
+            text: false,
         },
     );
     assert!(!confirmed

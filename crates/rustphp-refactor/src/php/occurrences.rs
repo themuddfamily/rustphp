@@ -117,6 +117,9 @@ pub enum OccurrenceKind {
     Doc,
     /// In a string literal.
     String,
+    /// A whole-word match in a plain (non-PHPDoc) comment: the "Search for
+    /// text occurrences" option.
+    Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,6 +389,8 @@ pub struct Search {
     pub docs: bool,
     /// String literals holding an FQN or a callable method name.
     pub strings: bool,
+    /// Whole-word occurrences in plain `//`, `#` and `/* */` comments.
+    pub text: bool,
 }
 
 /// Every occurrence of a symbol in the workspace.
@@ -802,6 +807,88 @@ fn file_occurrences(
                 }
             }
             let _ = text;
+        }
+    }
+    if search.text {
+        text_occurrences(path, root, symbol, out);
+    }
+}
+
+/// Whole-word occurrences of the symbol's name in plain comments (not
+/// PHPDoc): `$name` for variables and properties, `->name` / `::name` /
+/// `name(` for members, and the (last segment of a) qualified name for
+/// classes, functions and constants. Namespaces are not searched in text.
+fn text_occurrences(path: &Path, root: &PhpSyntaxNode, symbol: &Symbol, out: &mut Vec<Occurrence>) {
+    let (name, case_sensitive) = match symbol {
+        Symbol::Namespace { .. } => return,
+        Symbol::Variable { name, .. } => (name.clone(), true),
+        Symbol::Member { kind, name, .. } => (name.clone(), *kind != MemberKind::Method),
+        Symbol::Constant { fqn } => (fqn.rsplit('\\').next().unwrap_or(fqn).to_string(), true),
+        Symbol::Class { fqn } | Symbol::Function { fqn } => {
+            (fqn.rsplit('\\').next().unwrap_or(fqn).to_string(), false)
+        }
+    };
+    let matches = |word: &str| {
+        if case_sensitive {
+            word == name
+        } else {
+            word.eq_ignore_ascii_case(&name)
+        }
+    };
+    for token in root
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+    {
+        if tkind(&token) != T::Comment {
+            continue;
+        }
+        let comment = token.text();
+        let base = usize::from(token.text_range().start());
+        let bytes = comment.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if !(c == b'\\' || c.is_ascii_alphabetic() || c == b'_' || c == b'$') {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            if bytes[i] == b'$' {
+                i += 1;
+            }
+            while i < bytes.len()
+                && (bytes[i] == b'\\' || bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let word = &comment[start..i];
+            let dollar = word.starts_with('$');
+            let bare = word.trim_start_matches('$');
+            let last = bare.rsplit('\\').next().unwrap_or("");
+            if last.is_empty() || !matches(last) {
+                continue;
+            }
+            let before = &comment[..start];
+            let after = &comment[i..];
+            let member_context = before.ends_with("->") || before.ends_with("::");
+            let hit = match symbol {
+                Symbol::Variable { .. } => dollar && bare == last,
+                Symbol::Member {
+                    kind: MemberKind::Property,
+                    ..
+                } => (dollar && bare == last) || (!dollar && member_context),
+                Symbol::Member { .. } => !dollar && (member_context || after.starts_with('(')),
+                _ => !dollar && !member_context,
+            };
+            if !hit {
+                continue;
+            }
+            let range_start = if dollar { start } else { i - last.len() };
+            out.push(Occurrence {
+                path: path.to_path_buf(),
+                range: super::syntax::range(base + range_start, base + i),
+                kind: OccurrenceKind::Text,
+            });
         }
     }
 }
