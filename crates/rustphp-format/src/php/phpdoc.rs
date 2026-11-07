@@ -387,9 +387,11 @@ pub(super) fn separator(text: &str, indent: &str, style: &PhpStyle) -> Option<St
     let mut out = text.replace("\r\n", "\n");
     let lines: Vec<_> = out.lines().collect();
     let tag = lines.iter().position(|line| {
+        // A tag starts its line (`* @param`); an indented `*   @link` inside
+        // a paragraph is prose, as for [`format`].
         line.trim()
             .strip_prefix('*')
-            .map(str::trim_start)
+            .map(|line| line.strip_prefix(' ').unwrap_or(line))
             .and_then(|line| line.strip_prefix('@'))
             .is_some_and(|tag| {
                 tag.chars()
