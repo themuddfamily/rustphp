@@ -404,13 +404,21 @@ impl Cx<'_> {
             "_placeholder",
             "_description",
         ];
-        if !is_secret_name(&snake) || DESCRIPTIVE.iter().any(|d| snake.ends_with(d)) {
+        // `':secret:'` (an emoji map key) is not a variable-like name.
+        if !is_secret_name(&snake)
+            || DESCRIPTIVE.iter().any(|d| snake.ends_with(d))
+            || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
             return;
         }
         let Some(text) = literal_text(value) else {
             return;
         };
-        if is_placeholder_secret(&text) || text.len() < 4 || text.contains(char::is_whitespace) {
+        if is_placeholder_secret(&text)
+            || text.len() < 4
+            || text.contains(char::is_whitespace)
+            || looks_like_identifier(&text)
+        {
             return;
         }
         if super::signature::is_stub_path(self.path) {
@@ -422,4 +430,37 @@ impl Cx<'_> {
             format!("Hardcoded secret '{name}' in source code"),
         );
     }
+}
+
+/// `const PASSWORD_RESET = 'passwords.reset'`, `'token' => 'tokenUsage'`,
+/// `'password' => 'FTP_PASS'`: a digit-free identifier, dotted key, camelCase
+/// name, boolean word or UUID-shaped error code is a key, not a credential.
+fn looks_like_identifier(text: &str) -> bool {
+    if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") {
+        return true;
+    }
+    if text.starts_with('[') {
+        return true;
+    }
+    let uuid = text.len() == 36
+        && text.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    if uuid {
+        return true;
+    }
+    if text.chars().any(|c| c.is_ascii_digit())
+        || !text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return false;
+    }
+    let camel = text.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && text.chars().skip(1).any(|c| c.is_ascii_uppercase());
+    text.contains(['_', '.']) || camel
 }
