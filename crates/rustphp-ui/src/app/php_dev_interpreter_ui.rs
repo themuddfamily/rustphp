@@ -115,6 +115,73 @@ impl IdeApp {
             }
         }
     }
+    /// "Refresh running environments": inspects the running containers of the
+    /// project's DDEV, Lando and Dev Container environments off the UI thread
+    /// (published by [`Self::poll_php_dev_environment_imports`]).
+    pub(in crate::app) fn refresh_running_dev_environments(&mut self) {
+        if self.orm_ui.dev_import.context.is_empty() {
+            self.orm_ui.dev_import.context = "default".into();
+        }
+        let root = self.project_root();
+        let context = self.orm_ui.dev_import.context.trim().to_string();
+        let environments = self.dev_environments();
+        let work = (|| -> Result<Pending, String> {
+            let snapshot = snapshot(&root)?;
+            let docker = which::which("docker").map_err(|_| {
+                "Docker was not found; configure the CLI before importing a running environment"
+            })?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let worker_cancel = cancel.clone();
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let worker_root = root.clone();
+            std::thread::Builder::new()
+                .name("php-dev-environments".into())
+                .spawn(move || {
+                    let inspector = DockerInspector {
+                        docker: docker.clone(),
+                    };
+                    let result = runtime::discover(
+                        &worker_root,
+                        &environments,
+                        &context,
+                        &inspector,
+                        &docker,
+                        &worker_cancel,
+                    );
+                    let _ = tx.send(result);
+                })
+                .map_err(|_| "Cannot start running-environment discovery")?;
+            Ok(Pending {
+                root,
+                file_session: self.file_session,
+                snapshot,
+                cancel,
+                rx,
+            })
+        })();
+        match work {
+            Ok(work) => {
+                self.orm_ui.dev_import.pending = Some(work);
+                self.orm_ui.dev_import.candidates.clear();
+                self.orm_ui.dev_import.message = None;
+            }
+            Err(error) => self.orm_ui.dev_import.message = Some(error),
+        }
+    }
+    /// The running environments found by the last refresh.
+    pub(in crate::app) fn dev_environment_candidates(&self) -> &[Candidate] {
+        &self.orm_ui.dev_import.candidates
+    }
+    /// Whether a refresh is still inspecting containers.
+    #[cfg(test)]
+    pub(in crate::app) fn dev_environment_refresh_pending(&self) -> bool {
+        self.orm_ui.dev_import.pending.is_some()
+    }
+    /// The last refresh or import error shown on the page.
+    #[cfg(test)]
+    pub(in crate::app) fn dev_environment_message(&self) -> Option<&str> {
+        self.orm_ui.dev_import.message.as_deref()
+    }
     pub(super) fn php_dev_interpreter_controls(&mut self, ui: &mut egui::Ui) {
         self.poll_php_dev_environment_imports();
         if !self
@@ -146,51 +213,7 @@ impl IdeApp {
             )
             .clicked()
         {
-            let root = self.project_root();
-            let context = self.orm_ui.dev_import.context.trim().to_string();
-            let environments = self.dev_environments();
-            let work = (|| -> Result<Pending, String> {
-                let snapshot = snapshot(&root)?;
-                let docker = which::which("docker").map_err(|_| {
-                    "Docker was not found; configure the CLI before importing a running environment"
-                })?;
-                let cancel = Arc::new(AtomicBool::new(false));
-                let worker_cancel = cancel.clone();
-                let (tx, rx) = crossbeam_channel::bounded(1);
-                let worker_root = root.clone();
-                std::thread::Builder::new()
-                    .name("php-dev-environments".into())
-                    .spawn(move || {
-                        let inspector = DockerInspector {
-                            docker: docker.clone(),
-                        };
-                        let result = runtime::discover(
-                            &worker_root,
-                            &environments,
-                            &context,
-                            &inspector,
-                            &docker,
-                            &worker_cancel,
-                        );
-                        let _ = tx.send(result);
-                    })
-                    .map_err(|_| "Cannot start running-environment discovery")?;
-                Ok(Pending {
-                    root,
-                    file_session: self.file_session,
-                    snapshot,
-                    cancel,
-                    rx,
-                })
-            })();
-            match work {
-                Ok(work) => {
-                    self.orm_ui.dev_import.pending = Some(work);
-                    self.orm_ui.dev_import.candidates.clear();
-                    self.orm_ui.dev_import.message = None;
-                }
-                Err(error) => self.orm_ui.dev_import.message = Some(error),
-            }
+            self.refresh_running_dev_environments();
         }
         if self.orm_ui.dev_import.pending.is_some() {
             ui.label(tr_static("Inspecting running containers…"));
@@ -278,7 +301,7 @@ impl IdeApp {
             ui.label(message);
         }
     }
-    fn install_dev_interpreter(
+    pub(in crate::app) fn install_dev_interpreter(
         &mut self,
         mut candidate: Candidate,
         user: String,
