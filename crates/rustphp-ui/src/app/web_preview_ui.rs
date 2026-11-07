@@ -37,7 +37,7 @@ pub(super) struct Workspace {
     ),
     attempted: bool,
     context: Option<egui::Context>,
-    system_urls: Vec<String>,
+    pub(super) system_urls: Vec<String>,
     javascript: Option<bool>,
     revision: Option<u64>,
 }

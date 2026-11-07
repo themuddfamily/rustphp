@@ -2017,6 +2017,10 @@ mod tests {
 #[path = "php_debug_mapping_tests.rs"]
 mod mapping_tests;
 
+#[cfg(test)]
+#[path = "php_debug_acceptance_tests.rs"]
+mod acceptance_tests;
+
 #[path = "php_debug_launch.rs"]
 mod debug_launch;
 

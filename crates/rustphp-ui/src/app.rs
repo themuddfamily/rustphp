@@ -3599,6 +3599,79 @@ impl IdeApp {
         }
     }
 
+    /// Endpoints › Generate HTTP Request: appends the endpoint's request to
+    /// the `generated-requests.http` scratch and shows it at the new entry.
+    pub(crate) fn generate_endpoint_request(&mut self, e: &rustphp_semantic::endpoint_model::Endpoint) {
+        let req = match rustphp_semantic::endpoint_model::checked_http_request(
+            e,
+            crate::endpoints_panel::base_url(e.framework),
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        let path = Settings::config_dir()
+            .join("scratches")
+            .join("generated-requests.http");
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+        // Already open: append to the editor buffer, keeping unsaved edits (and undo).
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+        {
+            self.open_file(&path);
+            let tab = &mut self.tabs[i];
+            let end = tab.state.doc.len();
+            let doc_text = tab.state.doc.text();
+            let sep = if doc_text.is_empty() || doc_text.ends_with("\n\n") {
+                ""
+            } else if doc_text.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            tab.state.apply_text_edits(
+                vec![(TextRange::empty(end), format!("{sep}{req}"))],
+                "Generate HTTP Request",
+            );
+            let last = tab.state.doc.line_count().saturating_sub(1);
+            tab.view.cancel_session_restore();
+            tab.state
+                .move_primary_to(rustphp_core::Position::new(last as u32, 0));
+            return;
+        }
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with("\n\n") {
+            text.push('\n');
+        }
+        text.push_str(&req);
+        match std::fs::write(&path, &text) {
+            Ok(()) => {
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.state.path.as_deref() == Some(path.as_path()))
+                {
+                    self.close_tab(i);
+                }
+                self.open_file(&path);
+                if let Some(tab) = self
+                    .opened_editor_index(&path)
+                    .and_then(|i| self.tabs.get_mut(i))
+                {
+                    let last = tab.state.doc.line_count().saturating_sub(1);
+                    tab.view.cancel_session_restore();
+                    tab.state
+                        .move_primary_to(rustphp_core::Position::new(last as u32, 0));
+                }
+            }
+            Err(e) => self.set_status(format!("Cannot write {}: {e}", path.display())),
+        }
+    }
+
     /// Opens `path` with the caret at the start of 0-based `line`.
     fn goto_file_line(&mut self, path: &Path, line: usize) {
         self.mark_nav_jump();
@@ -11289,77 +11362,7 @@ impl IdeApp {
                         }
                         EndpointsEvent::Navigate(p, line) => self.goto_file_line(&p, line),
                         EndpointsEvent::GenerateRequest(e) => {
-                            let req = match rustphp_semantic::endpoint_model::checked_http_request(
-                                &e,
-                                crate::endpoints_panel::base_url(e.framework),
-                            ) {
-                                Ok(request) => request,
-                                Err(error) => {
-                                    self.set_status(error);
-                                    continue;
-                                }
-                            };
-                            let path = Settings::config_dir()
-                                .join("scratches")
-                                .join("generated-requests.http");
-                            let _ =
-                                std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-                            // Already open: append to the editor buffer, keeping unsaved edits (and undo).
-                            if let Some(i) = self
-                                .tabs
-                                .iter()
-                                .position(|t| t.state.path.as_deref() == Some(path.as_path()))
-                            {
-                                self.open_file(&path);
-                                let tab = &mut self.tabs[i];
-                                let end = tab.state.doc.len();
-                                let doc_text = tab.state.doc.text();
-                                let sep = if doc_text.is_empty() || doc_text.ends_with("\n\n") {
-                                    ""
-                                } else if doc_text.ends_with('\n') {
-                                    "\n"
-                                } else {
-                                    "\n\n"
-                                };
-                                tab.state.apply_text_edits(
-                                    vec![(TextRange::empty(end), format!("{sep}{req}"))],
-                                    "Generate HTTP Request",
-                                );
-                                let last = tab.state.doc.line_count().saturating_sub(1);
-                                tab.view.cancel_session_restore();
-                                tab.state
-                                    .move_primary_to(rustphp_core::Position::new(last as u32, 0));
-                                continue;
-                            }
-                            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-                            if !text.is_empty() && !text.ends_with("\n\n") {
-                                text.push('\n');
-                            }
-                            text.push_str(&req);
-                            match std::fs::write(&path, &text) {
-                                Ok(()) => {
-                                    if let Some(i) = self.tabs.iter().position(|t| {
-                                        t.state.path.as_deref() == Some(path.as_path())
-                                    }) {
-                                        self.close_tab(i);
-                                    }
-                                    self.open_file(&path);
-                                    if let Some(tab) = self
-                                        .opened_editor_index(&path)
-                                        .and_then(|i| self.tabs.get_mut(i))
-                                    {
-                                        let last = tab.state.doc.line_count().saturating_sub(1);
-                                        tab.view.cancel_session_restore();
-                                        tab.state.move_primary_to(rustphp_core::Position::new(
-                                            last as u32,
-                                            0,
-                                        ));
-                                    }
-                                }
-                                Err(e) => {
-                                    self.set_status(format!("Cannot write {}: {e}", path.display()))
-                                }
-                            }
+                            self.generate_endpoint_request(&e);
                         }
                         EndpointsEvent::OpenInBrowser(e) => {
                             let url = match rustphp_semantic::endpoint_model::browser_url(
