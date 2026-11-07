@@ -2435,9 +2435,7 @@ pub(crate) fn strip_heredoc_indent(text: &str, strip: usize, at_line_start: bool
 fn replace_line_prefixes(text: &str, old: &str, new: &str, at_line_start: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 16);
     for (number, line) in text.split_inclusive('\n').enumerate() {
-        if number == 0 && !at_line_start {
-            out.push_str(line);
-        } else if line == "\n" {
+        if (number == 0 && !at_line_start) || line == "\n" {
             out.push_str(line);
         } else {
             out.push_str(new);
