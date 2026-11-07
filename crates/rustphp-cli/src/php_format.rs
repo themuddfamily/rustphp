@@ -173,14 +173,14 @@ mod tests {
 
     #[test]
     fn preset_names_select_php_code_styles() {
-        let source = "<?php\nrequire __DIR__.'/../vendor/autoload.php';\n";
+        let source = "<?php\n\nrequire __DIR__.'/../vendor/autoload.php';\n";
         let laravel = load_php_style_file(Path::new("Laravel")).unwrap().unwrap();
         // Pint's `concat_space: none`.
         assert_eq!(format_php_text(source, &laravel).unwrap(), None);
         let psr12 = load_php_style_file(Path::new("psr-12")).unwrap().unwrap();
         assert_eq!(
             format_php_text(source, &psr12).unwrap().unwrap(),
-            "<?php\nrequire __DIR__ . '/../vendor/autoload.php';\n"
+            "<?php\n\nrequire __DIR__ . '/../vendor/autoload.php';\n"
         );
         for name in ["PER", "Symfony", "symfony2", "Drupal", "WordPress", "psr2"] {
             assert!(php_style_preset(name).is_some(), "{name}");
