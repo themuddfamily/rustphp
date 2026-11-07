@@ -13,7 +13,7 @@ function keep(mixed $value): mixed
 
 /**
  * @param array{id: int, name?: string} $row
- * @param string $text
+ * @param non-empty-string $text
  * @param array<int, int> $list
  */
 function shape(array $row, string $text, array $list): int

@@ -55,7 +55,12 @@ function run(Shape $s, mixed $m, $untyped) {
         found[0].1,
         "Expected parameter of type 'T of Shape', 'string' provided"
     );
-    assert!(found[2].1.starts_with("Expected parameter of type 'V of Countable'"), "{found:?}");
+    assert!(
+        found[2]
+            .1
+            .starts_with("Expected parameter of type 'V of Countable'"),
+        "{found:?}"
+    );
 }
 
 #[test]
