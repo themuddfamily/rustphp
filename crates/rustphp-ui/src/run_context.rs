@@ -1082,6 +1082,7 @@ if __name__ == "__main__":
         assert!(runs_tests(root, &root.join("tests")) && !runs_tests(root, &root.join("main.py")));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn doctest_configuration() {
         let cfg = doctest_config(Path::new("/proj/lib.py"));

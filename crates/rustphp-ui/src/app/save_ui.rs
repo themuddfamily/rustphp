@@ -340,6 +340,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn save_preflight_rejects_python_utf16_before_any_live_format_or_text_change() {
         let (_dir, mut app, path) = fixture(

@@ -1375,6 +1375,7 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn plans_commands() {
         let dir = ScratchDir::new("anything");
@@ -1460,6 +1461,7 @@ mod tests {
         assert_eq!(fresh.history(), &s(&["pytest -x", "pip list"])[..]);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn chooser_lists_current_file_configs_and_edit() {
         let configs = vec![
@@ -1512,6 +1514,7 @@ mod tests {
         assert_eq!(l.activate(2, &input), Some(LauncherEvent::Stop(stop)));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn anything_lists_configs_command_completions_and_history() {
         let dir = ScratchDir::new("complete");

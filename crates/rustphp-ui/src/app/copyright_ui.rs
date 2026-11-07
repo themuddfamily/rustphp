@@ -252,6 +252,7 @@ mod tests {
         app.open_file(path);
         app
     }
+    #[cfg(feature = "python")]
     #[test]
     fn actual_update_action_preserves_python_header_and_is_one_undo_unit() {
         let dir = tempfile::tempdir().unwrap();

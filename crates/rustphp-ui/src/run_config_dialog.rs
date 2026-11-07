@@ -1015,6 +1015,7 @@ mod tests {
         assert!(kinds.len() <= ConfigurationType::ALL.len());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn new_configurations_get_unique_names_and_kinds() {
         let root = Path::new("/proj");
@@ -1049,6 +1050,7 @@ mod tests {
         assert_eq!(new_config(NewKind::Pytest, &store, root).name, "pytest (1)");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn copy_inserts_after_the_original_and_selects_it() {
         let mut store = RunConfigStore::default();
@@ -1070,6 +1072,7 @@ mod tests {
         assert_eq!(copy_config(&mut store, "missing"), None);
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn validation() {
         let mut store = RunConfigStore::default();

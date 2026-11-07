@@ -161,6 +161,7 @@ fn notebook(a: &[u8], b: &[u8]) -> Result<Vec<NotebookCell>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn notebook_cells_align_by_identity() {
         let left=br#"{"cells":[{"id":"a","cell_type":"code","source":["x=1\n"]},{"id":"b","cell_type":"markdown","source":["old"]}]}"#;
@@ -174,6 +175,7 @@ mod tests {
 #[cfg(test)]
 mod fixture_tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn notebook_fixture_tracks_sources_and_outputs() {
         let cells = notebook(

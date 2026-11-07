@@ -1539,6 +1539,7 @@ fn find_node_mut<'a>(nodes: &'a mut [Node], id: &str) -> Option<&'a mut Node> {
 mod run_status_tests {
     use super::*;
 
+    #[cfg(feature = "python")]
     /// QA: a gutter run of `file::method` (pytest: "ERROR: not found") showed
     /// a green "no tests ran" and a green progress bar.
     #[test]
@@ -2167,6 +2168,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn keyword_filters_are_dropped_for_node_runs() {
         let args: Vec<String> = [

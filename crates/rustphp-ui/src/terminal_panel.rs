@@ -2019,6 +2019,7 @@ fn file_link(value: &str) -> (&str, usize) {
 #[cfg(test)]
 mod workspace_fixtures {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn activation_runs_from_startup_files_not_typed_input() {
         let root = tempfile::tempdir().unwrap();

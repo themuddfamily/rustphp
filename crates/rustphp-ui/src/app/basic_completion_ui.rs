@@ -1258,6 +1258,7 @@ pub(super) fn identifier_start(doc: &rustphp_text::Document, caret: TextSize) ->
 #[cfg(test)]
 mod basic_document_tests {
     use super::*;
+    #[cfg(feature = "python")]
     #[test]
     fn requirements_completion_preserves_name_extras_and_version_segments() {
         let text = "  requests[security]>=2.3";
@@ -1270,6 +1271,7 @@ mod basic_document_tests {
         assert!(package_query("# requests", 10).is_none());
         assert!(package_query("thing @ https://example.org/pkg", 30).is_none());
     }
+    #[cfg(feature = "python")]
     #[test]
     fn requirement_names_and_versions_fall_back_to_installed_distributions() {
         let installed = vec![
