@@ -2235,3 +2235,7 @@ mod php_lsp_fixtures;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "web_languages/configured_js_debug.rs"]
 mod configured_js_debug;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "web_languages/configured_browser_debug.rs"]
+mod configured_browser_debug;
