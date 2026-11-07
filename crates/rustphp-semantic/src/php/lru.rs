@@ -96,25 +96,17 @@ impl<K: Hash + Eq + Clone, V> LruMap<K, V> {
         }
     }
 
-    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
-    where
-        K: Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        let entry = self.map.remove(key)?;
-        self.weight -= entry.weight;
-        Some(entry.value)
-    }
-
     pub(crate) fn clear(&mut self) {
         self.map.clear();
         self.weight = 0;
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.map.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -166,7 +158,6 @@ mod tests {
         assert!(map.weight() <= 10);
         assert!(map.contains_key("c"));
         assert!(!map.contains_key("a"));
-        assert_eq!(map.remove("c"), Some(4));
         map.clear();
         assert_eq!((map.len(), map.weight()), (0, 0));
     }
