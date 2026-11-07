@@ -24,13 +24,25 @@ impl IdeApp {
             if let Some(length) = props.max_line_length {
                 style.import_editorconfig_property("max_line_length", &length.to_string());
             }
+            if let Some(size) = props.ide.continuation_indent_size {
+                style.import_editorconfig_property("ij_continuation_indent_size", &size.to_string());
+            }
+            // `ij_php_*` and the generic `ij_*` keys the PHP style knows.
             for (key, value) in &props.unsupported_ide {
-                if key.starts_with("ij_php_") {
+                if key.starts_with("ij_") {
                     style.import_editorconfig_property(key, value);
                 }
             }
         }
         style
+    }
+
+    /// Optimize Imports on `text` for the save and commit actions: the
+    /// style-aware optimizer, else (file does not parse) the text-level one.
+    pub(super) fn php_optimized_imports_text(&self, path: Option<&Path>, text: &str) -> String {
+        let style = self.php_style_for(path);
+        php_format::imports::optimize_php_imports(text, &style)
+            .unwrap_or_else(|_| rustphp_run::php::imports::optimize_imports(text))
     }
 
     fn php_apply(&mut self, index: usize, edits: Vec<PhpEdit>, label: &str, done: &str) {
