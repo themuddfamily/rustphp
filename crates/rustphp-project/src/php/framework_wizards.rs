@@ -215,7 +215,8 @@ impl DrupalDatabase {
     /// The `--db-url` template shown as a hint (and used when the URL is empty).
     pub fn default_url(self) -> &'static str {
         match self {
-            DrupalDatabase::Sqlite => "sqlite://sites/default/files/.ht.sqlite",
+            // Drupal's form: `localhost/` then a path relative to the web root.
+            DrupalDatabase::Sqlite => "sqlite://localhost/sites/default/files/.ht.sqlite",
             DrupalDatabase::MySql => "mysql://drupal:drupal@127.0.0.1:3306/drupal",
             DrupalDatabase::PostgreSql => "pgsql://drupal:drupal@127.0.0.1:5432/drupal",
         }

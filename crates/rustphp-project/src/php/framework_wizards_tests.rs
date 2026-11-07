@@ -128,7 +128,7 @@ fn drupal_site_wizard_drush_and_site_install() {
             "vendor/bin/drush.php",
             "site:install",
             "minimal",
-            "--db-url=sqlite://sites/default/files/.ht.sqlite",
+            "--db-url=sqlite://localhost/sites/default/files/.ht.sqlite",
             "--site-name=Portal",
             "--account-name=admin",
             "--account-pass=secret",
