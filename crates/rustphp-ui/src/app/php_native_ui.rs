@@ -801,6 +801,45 @@ mod tests {
             .contains("if ($value)"));
     }
 
+    /// Off the UI thread: the request returns at once, the lookup opens when
+    /// the worker's result arrives for the same editor state, and a result
+    /// for a state the editor has left is dropped (its request issued again).
+    #[test]
+    fn background_completion_opens_only_for_the_requested_editor_state() {
+        let (mut app, _dir) = php_app(CODE);
+        app.php_native.async_in_tests = true;
+        let ctx = egui::Context::default();
+        let wait = |app: &mut IdeApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while app.php_native.completion_job.is_some() || app.php_native.completion_pending.is_some() {
+                assert!(std::time::Instant::now() < deadline, "completion worker hung");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                app.poll_php_completion(&ctx);
+            }
+        };
+        let at = CODE.rfind("$user->").unwrap() + "$user->".len();
+        caret_at(&mut app, at);
+        assert!(app.open_php_completion(true, false));
+        assert!(!app.completion.visible, "the request must not block on the engine");
+        wait(&mut app);
+        assert!(app.completion.visible);
+        assert!(app.completion.items.iter().any(|item| item.label == "name"));
+        // The caret moves before the result arrives: nothing opens for it.
+        app.completion.visible = false;
+        assert!(app.open_php_completion(true, false));
+        caret_at(&mut app, at - 1);
+        wait(&mut app);
+        assert!(!app.completion.visible);
+        // A request made while one runs is answered for the newest state.
+        caret_at(&mut app, at);
+        assert!(app.open_php_completion(true, false));
+        assert!(app.open_php_completion(true, false));
+        assert!(app.php_native.completion_pending.is_some());
+        wait(&mut app);
+        assert!(app.completion.visible);
+        assert_eq!(app.completion.caret, TextSize::new(at as u32));
+    }
+
     #[test]
     fn native_completion_parameter_info_and_documentation_in_a_php_editor() {
         let (mut app, _dir) = php_app(CODE);
