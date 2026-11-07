@@ -1400,6 +1400,7 @@ mod tests {
             server_name: Some("staging".into()),
             host: None,
             port: None,
+            http_host: None,
         };
         let Route::Server(index) = route(
             "file:///var/www/app/htdocs/index.php",
@@ -1427,6 +1428,7 @@ mod tests {
             server_name: None,
             host: Some("staging.example.com".into()),
             port: Some(443),
+            http_host: None,
         };
         assert_eq!(
             route(

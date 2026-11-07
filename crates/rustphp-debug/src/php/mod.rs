@@ -31,6 +31,30 @@ pub struct RequestInfo {
     /// `$_SERVER['SERVER_NAME']` / `SERVER_PORT` (web requests only).
     pub host: Option<String>,
     pub port: Option<u16>,
+    /// `$_SERVER['HTTP_HOST']`: the address the client used. Behind a
+    /// container port mapping or proxy, `SERVER_NAME`/`SERVER_PORT` describe
+    /// the in-container bind (`0.0.0.0:8080`) while the configured server is
+    /// the published address (`127.0.0.1:8000`), so this is matched too.
+    pub http_host: Option<(String, Option<u16>)>,
+}
+
+/// `host[:port]` / `[v6]:port` of an HTTP `Host` header.
+pub fn parse_http_host(value: &str) -> Option<(String, Option<u16>)> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = after.strip_prefix(':').and_then(|p| p.parse().ok());
+        return Some((host.to_string(), port));
+    }
+    match value.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => {
+            Some((host.to_string(), Some(port.parse().ok()?)))
+        }
+        _ => Some((value.to_string(), None)),
+    }
 }
 
 /// Reads [`RequestInfo`] through `eval` before the script starts.
@@ -55,5 +79,8 @@ pub fn request_info(connection: &mut DbgpConnection) -> RequestInfo {
         host: eval("(string) (isset($_SERVER['SERVER_NAME']) ? $_SERVER['SERVER_NAME'] : '')"),
         port: eval("(string) (isset($_SERVER['SERVER_PORT']) ? $_SERVER['SERVER_PORT'] : '')")
             .and_then(|p| p.parse().ok()),
+        http_host: eval("(string) (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '')")
+            .as_deref()
+            .and_then(parse_http_host),
     }
 }
