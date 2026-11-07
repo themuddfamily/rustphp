@@ -9,7 +9,7 @@ class Vars
         $name = 'fixed';
         /** @var int $count */
         $count = $count + 1;
-        /** @var \App\Docs\Row $row */
+        /** @var Vars $row */
         $row = $rows[0];
         /** @var int[] $ids */
         $ids = array_map('intval', $rows);
@@ -17,6 +17,6 @@ class Vars
         $object = json_decode('{}');
         /** @var Vars $self */
         $self = new Vars();
-        return $name . $count . $row->id . count($ids) . get_class($object) . get_class($self);
+        return $name . $count . get_class($row) . count($ids) . get_class($object) . get_class($self);
     }
 }

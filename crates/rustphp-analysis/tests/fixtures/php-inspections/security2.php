@@ -1,7 +1,12 @@
 <?php
 namespace App\Security;
 
-use GuzzleHttp\Client;
+class Client
+{
+    public function __construct(array $config)
+    {
+    }
+}
 
 class Mixed
 {

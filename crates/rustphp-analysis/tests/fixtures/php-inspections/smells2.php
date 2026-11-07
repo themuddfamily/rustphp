@@ -1,9 +1,9 @@
 <?php
+// enable: PhpInArrayWithoutStrictInspection
 namespace App\Smells;
 
 class Loops
 {
-    /** @param int[] $items */
     public function run(array $items, string $needle, int $flag): int
     {
         $total = 0;

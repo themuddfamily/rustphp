@@ -1746,6 +1746,7 @@ fn every_php_inspection_has_a_golden_fixture_or_a_project_wide_test() {
         (MULTIPLE_CLASSES_IN_FILE, "project_wide_inspections_without_golden_fixtures"),
         (INTERNAL_USAGE, "project_wide_inspections_without_golden_fixtures"),
         (UNUSED_DECLARATION, "project_unused_tests"),
+        (UNDEFINED_NAMESPACE, "namespaces_tests (needs a complete namespace inventory)"),
         (COMPOSER_DEV_DEPENDENCY, "composer_dependencies_of_php_code"),
         (COMPOSER_UNDECLARED, "composer_dependencies_of_php_code"),
         (COMPOSER_LOCK_SYNC, "composer_json_reports_lock_and_install_state"),

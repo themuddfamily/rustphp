@@ -9,10 +9,7 @@ class Text
         $length = mb_strlen($value);
         $upper = mb_strtoupper($value);
         $json = json_encode([$length, $upper]);
-        $hash = hash('sha256', (string) $json);
-        $formatter = new \NumberFormatter('en', \NumberFormatter::DECIMAL);
-        $dom = new \DOMDocument();
-        $image = imagecreate(1, 1);
-        return $hash . $formatter->format(1) . $dom->saveXML() . get_class($image);
+        $trimmed = trim((string) $json);
+        return $trimmed . curl_version()['version'];
     }
 }

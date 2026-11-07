@@ -377,13 +377,19 @@ impl Cx<'_> {
 
     fn check_secret(&mut self, name: &str, value: &Expr) {
         // camelCase → snake_case, so `passwordField` reads as `password_field`.
-        let mut snake = String::new();
-        for c in name.chars() {
-            if c.is_ascii_uppercase() && !snake.is_empty() {
-                snake.push('_');
+        // `API_KEY` is already snake case; only mixed-case names are split.
+        let snake = if name.chars().any(|c| c.is_ascii_lowercase()) {
+            let mut snake = String::new();
+            for c in name.chars() {
+                if c.is_ascii_uppercase() && !snake.is_empty() {
+                    snake.push('_');
+                }
+                snake.push(c.to_ascii_lowercase());
             }
-            snake.push(c.to_ascii_lowercase());
-        }
+            snake
+        } else {
+            name.to_ascii_lowercase()
+        };
         if !is_secret_name(&snake) {
             return;
         }

@@ -1,0 +1,4 @@
+7:39 PhpDocSignatureInspection: PHPDoc is missing @param '$needle' [fix: Synchronize PHPDoc with signature]
+7:55 PhpDocSignatureInspection: PHPDoc is missing @param '$flag' [fix: Synchronize PHPDoc with signature]
+10:27 PhpCountInLoopConditionInspection: 'count()' is evaluated on every iteration; compute it before the loop
+33:18 PhpNestedTernaryInspection: Nested ternary operators need explicit parentheses (a fatal error since PHP 8.0)

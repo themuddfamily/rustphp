@@ -1,0 +1,12 @@
+16:17 PhpSecurityWeakPasswordHashInspection: 'sha1()' is not suitable for passwords: use password_hash()
+17:22 PhpSecurityInsecureRandomInspection: 'rand()' is predictable: use random_bytes() or random_int() for secrets
+18:18 PhpSecurityInsecureRandomInspection: 'uniqid()' is predictable: use random_bytes() or random_int() for secrets
+20:18 PhpSecuritySqlInjectionInspection: SQL built from request data: use a prepared statement with bound parameters
+23:23 PhpUndefinedClassInspection: Undefined class 'Client'
+23:31 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+24:23 PhpUndefinedClassInspection: Undefined class 'Client'
+25:53 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+25:77 PhpSecurityTlsVerificationInspection: TLS certificate verification is disabled
+27:9 PhpSecurityShellInjectionInspection: 'passthru()' with a command built from variables: escape them with escapeshellarg()
+28:9 PhpSecurityExtractInspection: 'extract()' of request data lets the client overwrite any variable
+30:33 PhpSecurityHardcodedSecretInspection: Hardcoded secret 'api_key' in source code
