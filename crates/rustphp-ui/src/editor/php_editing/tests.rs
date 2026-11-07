@@ -225,6 +225,21 @@ fn configured_php_closing_brace_formats_in_the_typing_undo_step() {
 }
 
 #[test]
+fn overtyped_php_closing_brace_still_formats_the_closed_block() {
+    let mut style = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
+    style.set("REFORMAT_ON_TYPING", "true");
+    let mut on = opts();
+    on.php_format_on_type = Some(style);
+    // `{` auto-closed earlier: typing `}` steps over the existing brace.
+    let mut e = ed("<?php\nif($a){foo( 1 );|}");
+    e.insert_text("}", &on);
+    let text = e.doc.text();
+    assert!(!text.contains("}}"), "{text}");
+    assert!(text.contains("if ($a) {"), "{text}");
+    assert!(text.contains("foo(1);"), "{text}");
+}
+
+#[test]
 fn php_on_type_skips_protected_html_string_large_and_debounced_edits() {
     let mut style = rustphp_settings::php_style::PhpStyle::preset("PSR-12").unwrap();
     style.set("REFORMAT_ON_TYPING", "true");
