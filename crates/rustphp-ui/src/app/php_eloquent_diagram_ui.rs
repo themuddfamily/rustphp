@@ -134,6 +134,60 @@ struct CaptureContext {
     cached: Option<Arc<rustphp_semantic::php::laravel::eloquent::CachedSchema>>,
     model_helpers: Option<ModelHelperPolicy>,
 }
+fn is_vendor(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "vendor")
+}
+/// Capture order: project files, then the files declaring the supertypes of
+/// project classes (so `User extends Illuminate\Foundation\Auth\User` is
+/// known to be a model within the capture bounds), then the other vendor files.
+fn capture_order(
+    index: &rustphp_index::php::PhpIndex,
+    filter: &rustphp_index::php::PhpIndexFilter,
+) -> Vec<PathBuf> {
+    let files: Vec<_> = index
+        .files()
+        .iter()
+        .filter(|f| !matches!(f.origin, rustphp_index::php::PhpOrigin::Stub(_)))
+        .collect();
+    let mut project: Vec<PathBuf> = files
+        .iter()
+        .filter(|f| !is_vendor(&f.path))
+        .map(|f| f.path.clone())
+        .collect();
+    project.sort();
+    let mut ordered = project.clone();
+    let mut seen: BTreeSet<PathBuf> = project.iter().cloned().collect();
+    let mut queue: Vec<(String, usize)> = files
+        .iter()
+        .filter(|f| !is_vendor(&f.path))
+        .flat_map(|f| f.symbols.iter())
+        .filter(|s| s.kind.is_class_like())
+        .flat_map(|s| s.extends.iter().map(|p| (p.clone(), 0)))
+        .collect();
+    let mut visited = BTreeSet::new();
+    while let Some((fqn, depth)) = queue.pop() {
+        if depth > 16 || visited.len() > 1024 || !visited.insert(fqn.to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(hit) = index.class(&fqn, filter) else {
+            continue;
+        };
+        if !matches!(hit.file.origin, rustphp_index::php::PhpOrigin::Stub(_))
+            && seen.insert(hit.file.path.clone())
+        {
+            ordered.push(hit.file.path.clone());
+        }
+        queue.extend(hit.symbol.extends.iter().map(|p| (p.clone(), depth + 1)));
+    }
+    let mut rest: Vec<PathBuf> = files
+        .iter()
+        .map(|f| f.path.clone())
+        .filter(|p| !seen.contains(p))
+        .collect();
+    rest.sort();
+    ordered.extend(rest);
+    ordered
+}
 fn capture(
     source: Arc<dyn PhpSource>,
     root: &Path,
@@ -339,19 +393,10 @@ impl IdeApp {
         let trusted = !self.project_safe_mode();
         let index = self.php_index.generation();
         let current = self.php_index.current_for(Some(&root));
-        let mut paths: Vec<_> = current
+        let paths = current
             .as_ref()
-            .map(|build| {
-                build
-                    .index
-                    .files()
-                    .iter()
-                    .filter(|f| !matches!(f.origin, rustphp_index::php::PhpOrigin::Stub(_)))
-                    .map(|f| f.path.clone())
-                    .collect()
-            })
+            .map(|build| capture_order(&build.index, &build.plan.filter))
             .unwrap_or_default();
-        paths.sort_by_key(|p| (p.components().any(|c| c.as_os_str() == "vendor"), p.clone()));
         let source: Arc<dyn PhpSource> = current
             .map(|index| {
                 let filter = index.plan.filter.clone();
@@ -559,14 +604,7 @@ mod tests {
         let root = PathBuf::from(std::env::var_os("RUSTPHP_ELOQUENT_PROJECT").unwrap());
         let cache = tempfile::tempdir().unwrap();
         let build = Arc::new(crate::php_index::build(&root, &[], cache.path(), None));
-        let mut paths: Vec<_> = build
-            .index
-            .files()
-            .iter()
-            .filter(|f| !matches!(f.origin, rustphp_index::php::PhpOrigin::Stub(_)))
-            .map(|f| f.path.clone())
-            .collect();
-        paths.sort_by_key(|p| (p.components().any(|c| c.as_os_str() == "vendor"), p.clone()));
+        let paths = capture_order(&build.index, &build.plan.filter);
         let filter = build.plan.filter.clone();
         let source: Arc<dyn PhpSource> = Arc::new(IndexSource {
             index: build,
