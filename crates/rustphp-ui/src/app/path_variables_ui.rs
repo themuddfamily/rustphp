@@ -327,12 +327,14 @@ impl IdeApp {
 
     /// The project at `root` uses path variables the IDE does not define:
     /// offer to define them (Settings › Path Variables). Run-configuration
-    /// macros like `$FilePath$` are not path variables.
+    /// macros like `$FilePath$` and the debug adapter's `$Port$`/`$Host$`
+    /// (JavaScript Debug adapter arguments) are not path variables.
     pub(super) fn notify_undefined_path_variables(&mut self, root: &Path) {
         let names = rustphp_project::project::undefined_path_variables(root, &|name| {
-            crate::external_tools::MACROS
-                .iter()
-                .any(|(m, _)| *m == name)
+            matches!(name, "Port" | "Host")
+                || crate::external_tools::MACROS
+                    .iter()
+                    .any(|(m, _)| *m == name)
         });
         if names.is_empty() {
             return;
