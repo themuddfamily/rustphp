@@ -466,7 +466,7 @@ fn package_doc_url(json: &serde_json::Value) -> Option<String> {
             let name = json["name"].as_str()?.trim();
             let (vendor, package) = name.split_once('/')?;
             let ok = |part: &str| {
-                !part.is_empty()
+                part.starts_with(|c: char| c.is_ascii_alphanumeric())
                     && part
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -483,8 +483,7 @@ fn stub_doc_url(resolved: &Resolved) -> Option<String> {
     let slug = |fqn: &str| {
         fqn.trim_start_matches('\\')
             .to_ascii_lowercase()
-            .replace('\\', "-")
-            .replace('_', "-")
+            .replace(['\\', '_'], "-")
     };
     match resolved {
         Resolved::Class { fqn, .. } => Some(format!(
