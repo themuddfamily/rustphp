@@ -88,7 +88,16 @@ fn frames_read_cached_git_status_and_never_walk_the_work_tree() {
     // Project tree colours, Local Changes and the status-bar branch arrive.
     frames_until(&mut app, &ctx, &mut now, |app| {
         status(app, &file(&root, 3)) == Some(rustphp_vcs::FileStatus::Modified)
-            && app.git_panel.entries.len() == 2
+            && app
+                .git_panel
+                .entries
+                .iter()
+                .any(|e| e.path == file(&root, 3))
+            && app
+                .git_panel
+                .entries
+                .iter()
+                .any(|e| e.path == root.join("new.php"))
             && app.project.as_ref().unwrap().git_branch.is_some()
     });
     assert_eq!(
@@ -166,7 +175,13 @@ fn frame_side_git_refresh_stays_under_5ms_on_a_20k_file_repository() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let tree = &app.project.as_ref().unwrap().tree.vcs_status;
-    assert_eq!(tree.keys().filter(|p| p.extension().is_some()).count(), 20);
+    // The modified PHP files (the IDE may add its own untracked `.rustphp` files).
+    assert_eq!(
+        tree.keys()
+            .filter(|p| p.starts_with(root.join("src")) && p.extension().is_some())
+            .count(),
+        20
+    );
     eprintln!(
         "20k-file repository: worst refresh_git frame call {:.3} ms over {frames} frames",
         worst * 1e3
