@@ -62,7 +62,10 @@ fn heredoc_reindent_respects_ranges_and_formatter_off() {
     let source = "<?php\n\n$a = <<<EOT\n  a\n  EOT;\n$b = <<<EOT\n  b\n  EOT;\n";
     let first = TextRange::new(TextSize::from(7), TextSize::from(30));
     let out = format_php_range(source, &per, first).unwrap();
-    assert_eq!(out, "<?php\n\n$a = <<<EOT\n    a\n    EOT;\n$b = <<<EOT\n  b\n  EOT;\n");
+    assert_eq!(
+        out,
+        "<?php\n\n$a = <<<EOT\n    a\n    EOT;\n$b = <<<EOT\n  b\n  EOT;\n"
+    );
 }
 
 #[test]
@@ -101,7 +104,8 @@ fn laravel_preset_spaces_only_param_tags_and_keeps_config_banners() {
     let source = "<?php\n\nclass User\n{\n    /**\n     * The attributes.\n     *\n     * @var list<string>\n     */\n    protected $fillable = [];\n\n    /**\n     * Get it.\n     *\n     * @param  string  $key\n     * @return array<string, string>\n     *\n     * @throws \\RuntimeException\n     */\n    public function get($key): array\n    {\n        /** @var Application $app */\n        $app = app();\n\n        return [];\n    }\n}\n";
     assert_eq!(fmt_with(source, &laravel), source);
     // Single-spaced @param tags gain Laravel's two spaces; other tags do not.
-    let source = "<?php\n\n/**\n * @param string $key\n * @return void\n */\nfunction f($key)\n{\n}\n";
+    let source =
+        "<?php\n\n/**\n * @param string $key\n * @return void\n */\nfunction f($key)\n{\n}\n";
     assert_eq!(
         fmt_with(source, &laravel),
         "<?php\n\n/**\n * @param  string  $key\n * @return void\n */\nfunction f($key)\n{\n}\n"
@@ -149,7 +153,9 @@ fn multi_name_declarations_continue_with_a_continuation_indent() {
     let style = preset("Laravel");
     let source = "<?php\n\nclass A\n{\n    use Concerns\\One,\n        Concerns\\Two,\n        Macroable;\n}\n";
     assert_eq!(fmt_with(source, &style), source);
-    let flat = source.replace("        Concerns\\Two", "    Concerns\\Two").replace("        Macroable", "    Macroable");
+    let flat = source
+        .replace("        Concerns\\Two", "    Concerns\\Two")
+        .replace("        Macroable", "    Macroable");
     assert_eq!(fmt_with(&flat, &style), source);
 }
 
@@ -173,7 +179,8 @@ fn anonymous_class_argument_parentheses_follow_the_preset() {
 #[test]
 fn a_converted_array_on_its_own_line_indents_its_items() {
     let per = preset("PER Coding Style 2.0");
-    let source = "<?php\nwp_link_pages(\n\tarray(\n\t\t'before' => 1,\n\t\t'after'  => 2,\n\t)\n);\n";
+    let source =
+        "<?php\nwp_link_pages(\n\tarray(\n\t\t'before' => 1,\n\t\t'after'  => 2,\n\t)\n);\n";
     assert_eq!(
         fmt_with(source, &per),
         "<?php\n\nwp_link_pages(\n    [\n        'before' => 1,\n        'after' => 2,\n    ],\n);\n"
@@ -184,7 +191,8 @@ fn a_converted_array_on_its_own_line_indents_its_items() {
 fn an_attribute_with_wrapped_arguments_keeps_its_closing_bracket_after_the_paren() {
     for name in ["PSR-12", "PER Coding Style 2.0", "Drupal"] {
         let style = preset(name);
-        let source = "<?php\n\n#[Constraint(\n  id: 'X',\n  label: 1,\n)]\nclass A\n{\n    public $a;\n}\n";
+        let source =
+            "<?php\n\n#[Constraint(\n  id: 'X',\n  label: 1,\n)]\nclass A\n{\n    public $a;\n}\n";
         let out = fmt_with(source, &style);
         assert!(out.contains(")]\nclass A"), "{name}: {out}");
     }
@@ -220,7 +228,10 @@ fn class_constants_get_public_visibility_under_psr12_and_per() {
     let source = "<?php\n\nenum Suit: string\n{\n    case H = 'h';\n    const Wild = self::H;\n    #[Deprecated]\n    const OLD = 1;\n    final const F = 2;\n    private const P = 3;\n}\n\nconst TOP = 1;\n";
     let out = fmt_with(source, &preset("PER Coding Style 2.0"));
     assert!(out.contains("    public const Wild = self::H;"), "{out}");
-    assert!(out.contains("    #[Deprecated]\n    public const OLD = 1;"), "{out}");
+    assert!(
+        out.contains("    #[Deprecated]\n    public const OLD = 1;"),
+        "{out}"
+    );
     assert!(out.contains("    final const F = 2;"), "{out}");
     assert!(out.contains("    private const P = 3;"), "{out}");
     assert!(out.contains("\nconst TOP = 1;"), "{out}");
@@ -243,7 +254,10 @@ fn a_comment_after_the_last_item_is_stable_when_a_trailing_comma_is_added() {
     let per = preset("PER Coding Style 2.0");
     let source = "<?php\n\nclass A\n{\n    public function f()\n    {\n        $str .= implode('', array(\n            self::a($c),\n            \"\\x00\"\n            /*\n            self::b($c)\n            */\n        ));\n    }\n}\n";
     let out = fmt_with(source, &per);
-    assert!(out.contains("\"\\x00\",\n            /*\n            self::b($c)\n            */\n"), "{out}");
+    assert!(
+        out.contains("\"\\x00\",\n            /*\n            self::b($c)\n            */\n"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -257,6 +271,9 @@ fn phpdoc_descriptions_below_their_tag_are_not_aligned() {
     let style = preset("Symfony2");
     let source = "<?php\n\n/**\n * Summary.\n *\n * @param string $route_name\n *   For page-specific help, use the route name.\n * @param \\Drupal\\RouteMatchInterface $route_match\n *   The current route match.\n *\n * @return array\n *   A render array.\n */\nfunction f($route_name, $route_match)\n{\n}\n";
     let out = fmt_with(source, &style);
-    assert!(out.contains(" *   For page-specific help, use the route name.\n"), "{out}");
+    assert!(
+        out.contains(" *   For page-specific help, use the route name.\n"),
+        "{out}"
+    );
     assert!(out.contains(" *   A render array.\n"), "{out}");
 }

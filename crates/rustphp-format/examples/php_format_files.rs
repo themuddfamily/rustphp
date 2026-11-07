@@ -19,8 +19,7 @@ fn main() {
             _ => files.push(arg),
         }
     }
-    let mut style =
-        rustphp_settings::php_style::PhpStyle::preset(&preset).expect("unknown preset");
+    let mut style = rustphp_settings::php_style::PhpStyle::preset(&preset).expect("unknown preset");
     for pair in &overrides {
         let (key, value) = pair.split_once('=').expect("--set KEY=VALUE");
         assert!(style.set(key, value), "unknown option {key}");
@@ -54,5 +53,8 @@ fn main() {
             }
         }
     }
-    eprintln!("{} files, {changed} changed, {failed} unsafe/unstable", files.len());
+    eprintln!(
+        "{} files, {changed} changed, {failed} unsafe/unstable",
+        files.len()
+    );
 }

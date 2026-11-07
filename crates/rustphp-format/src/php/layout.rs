@@ -549,13 +549,19 @@ impl<'a> Layout<'a> {
             return;
         }
         let old = heredoc_closing_indent(&node);
-        let Some(end) = node.last_token().filter(|t| t.kind().token() == Some(T::EndHeredoc))
+        let Some(end) = node
+            .last_token()
+            .filter(|t| t.kind().token() == Some(T::EndHeredoc))
         else {
             return;
         };
         let old_prefix = &end.text()[..old];
         let tabs = old_prefix.starts_with('\t');
-        if old == 0 || old_prefix.chars().any(|c| c != if tabs { '\t' } else { ' ' }) {
+        if old == 0
+            || old_prefix
+                .chars()
+                .any(|c| c != if tabs { '\t' } else { ' ' })
+        {
             return;
         }
         let columns = self.line_indent[start] + self.indent_unit;
@@ -593,7 +599,8 @@ impl<'a> Layout<'a> {
             if self.disabled[item] {
                 return;
             }
-            let Some(rewritten) = replace_line_prefixes(&text, old_prefix, &new_prefix, previous_ends_line)
+            let Some(rewritten) =
+                replace_line_prefixes(&text, old_prefix, &new_prefix, previous_ends_line)
             else {
                 return;
             };
@@ -1060,7 +1067,9 @@ impl<'a> Layout<'a> {
             Some(N::MatchArmList) if self.kind(close) == T::RBrace => "COMMA_AFTER_LAST_MATCH_ARM",
             _ => return,
         };
-        if self.kind(close) == T::RBrace && parent_kind(&self.items[close].token) != Some(N::MatchArmList) {
+        if self.kind(close) == T::RBrace
+            && parent_kind(&self.items[close].token) != Some(N::MatchArmList)
+        {
             return;
         }
         if !self.style.flag(option) {
@@ -1072,7 +1081,10 @@ impl<'a> Layout<'a> {
         if self.disabled[close] || self.disabled[prev] {
             return;
         }
-        if matches!(self.kind(prev), T::Comma | T::LBracket | T::LParen | T::LBrace) {
+        if matches!(
+            self.kind(prev),
+            T::Comma | T::LBracket | T::LParen | T::LBrace
+        ) {
             return;
         }
         self.append_comma[prev] = true;
@@ -1113,8 +1125,8 @@ impl<'a> Layout<'a> {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let columns = (width(&line[..line.len() - trimmed.len()]) + indent)
-                    .saturating_sub(old);
+                let columns =
+                    (width(&line[..line.len() - trimmed.len()]) + indent).saturating_sub(old);
                 out.push_str(&self.php_indentation(i, columns));
                 out.push_str(trimmed);
             }
@@ -2003,10 +2015,7 @@ impl<'a> Layout<'a> {
         }
         // `? :` branches of a ternary are indented under their condition
         // (rustphp, Laravel, Symfony); binary operands align.
-        let operator_led = matches!(
-            parent_kind(tb),
-            Some(N::BinaryExpr | N::InstanceofExpr)
-        );
+        let operator_led = matches!(parent_kind(tb), Some(N::BinaryExpr | N::InstanceofExpr));
         match bracket {
             // The content of `foo($a,` continuation lines is already indented.
             Some(false) => base,
@@ -2234,9 +2243,7 @@ impl<'a> Layout<'a> {
                     Some("CLASS_BRACE_STYLE") => "SPACE_BEFORE_CLASS_LBRACE",
                     Some("METHOD_BRACE_STYLE")
                     | Some("LAMBDA_BRACE_STYLE")
-                    | Some("ANONYMOUS_CLASS_BRACE_STYLE") => {
-                        "SPACE_BEFORE_METHOD_LBRACE"
-                    }
+                    | Some("ANONYMOUS_CLASS_BRACE_STYLE") => "SPACE_BEFORE_METHOD_LBRACE",
                     _ => match ka {
                         T::Else => "SPACE_BEFORE_ELSE_LBRACE",
                         T::Try | T::Finally => "SPACE_BEFORE_TRY_LBRACE",

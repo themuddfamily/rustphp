@@ -816,7 +816,10 @@ mod tests {
         // As in rustphp every bundled stub extension is on by default:
         // PDO resolves on a project without `ext-pdo` (Laravel).
         assert!(matches!(origin("PDO"), Some(PhpOrigin::Stub(_))));
-        assert!(origin("Memcached").is_some(), "bundled extensions are enabled");
+        assert!(
+            origin("Memcached").is_some(),
+            "bundled extensions are enabled"
+        );
         assert!(build.plan.rules.iter().any(|rule| rule.prefix == "App"));
         // The persisted index makes the next session's first build cheap.
         let again = super::build(&root, &[root.join("legacy")], &cache, None);
@@ -827,10 +830,7 @@ mod tests {
         runtime.extensions.insert("memcached".into(), false);
         runtime.save(&root).unwrap();
         let disabled = super::plan(&root, &[root.join("legacy")], &cache);
-        assert!(again
-            .index
-            .class("Memcached", &disabled.filter)
-            .is_none());
+        assert!(again.index.class("Memcached", &disabled.filter).is_none());
         assert!(again.index.class("PDO", &disabled.filter).is_some());
         assert!(again.index.files().iter().any(|file| {
             file.origin == PhpOrigin::Project && file.path == root.join("app/Models/User.php")

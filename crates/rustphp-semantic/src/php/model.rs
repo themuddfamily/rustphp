@@ -229,7 +229,10 @@ pub(crate) fn level_type_aware(node: &PhpSyntaxNode, names: &NameContext) -> Opt
         let start = rest.find(['"', '\''])?;
         let quote = rest[start..].chars().next()?;
         let end = rest[start + 1..].find(quote)?;
-        Some((rest[start + 1..start + 1 + end].to_string(), at + start + end + 2))
+        Some((
+            rest[start + 1..start + 1 + end].to_string(),
+            at + start + end + 2,
+        ))
     };
     // The version list ends at the `]` outside quotes ("string[]" types).
     let list_start = text.find('[')?;

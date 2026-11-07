@@ -646,7 +646,11 @@ impl PhpProjectSettings {
     /// `Memcached` resolve without a composer `ext-*` requirement; detected ones
     /// (interpreter `php -m`, composer `ext-*`) are added, and the PHP Runtime
     /// overrides switch extensions off (or on). Core extensions stay on.
-    pub fn effective_extensions(&self, bundled: &[String], detected: &[String]) -> BTreeSet<String> {
+    pub fn effective_extensions(
+        &self,
+        bundled: &[String],
+        detected: &[String],
+    ) -> BTreeSet<String> {
         let mut out: BTreeSet<String> = CORE_EXTENSIONS.iter().map(|e| e.to_string()).collect();
         out.extend(bundled.iter().cloned());
         out.extend(detected.iter().cloned());
@@ -1012,7 +1016,11 @@ mod tests {
         assert_eq!(loaded.include_path, settings.include_path);
         assert_eq!(loaded.extensions, settings.extensions);
         let detected = vec!["intl".to_string(), "xdebug".to_string()];
-        let bundled = vec!["PDO".to_string(), "xdebug".to_string(), "memcached".to_string()];
+        let bundled = vec![
+            "PDO".to_string(),
+            "xdebug".to_string(),
+            "memcached".to_string(),
+        ];
         let effective = loaded.effective_extensions(&bundled, &detected);
         assert!(effective.contains("intl") && effective.contains("redis"));
         assert!(!effective.contains("xdebug"), "switched off in PHP Runtime");

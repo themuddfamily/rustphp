@@ -24,6 +24,8 @@ pub mod generate;
 pub mod hints;
 pub mod infer;
 pub mod laravel;
+#[cfg(test)]
+mod level_stub_tests;
 pub mod meta;
 pub mod model;
 pub mod names;
@@ -37,8 +39,6 @@ pub mod signature;
 pub mod structural;
 pub mod symfony_di;
 pub mod symfony_forms;
-#[cfg(test)]
-mod level_stub_tests;
 #[cfg(test)]
 #[path = "symfony_skeleton_tests.rs"]
 mod symfony_skeleton_tests;

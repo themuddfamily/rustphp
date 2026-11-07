@@ -319,11 +319,13 @@ pub(super) fn format(text: &str, indent: &str, column: usize, style: &PhpStyle) 
                     // A description that starts on the line below its tag
                     // (Drupal style) is a block of its own: not aligned.
                     for continuation in tag.descriptions.iter().skip(1) {
-                        output.push(if style.flag("ALIGN_PHPDOC_COMMENTS") && !first.is_empty() {
-                            " ".repeat(desc_column) + continuation.trim()
-                        } else {
-                            continuation.clone()
-                        });
+                        output.push(
+                            if style.flag("ALIGN_PHPDOC_COMMENTS") && !first.is_empty() {
+                                " ".repeat(desc_column) + continuation.trim()
+                            } else {
+                                continuation.clone()
+                            },
+                        );
                     }
                 }
             }

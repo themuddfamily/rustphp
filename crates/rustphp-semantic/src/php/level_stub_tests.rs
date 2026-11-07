@@ -46,6 +46,8 @@ fn explode_returns_an_array_from_php_8_and_array_or_false_before() {
 fn the_newest_variant_not_above_the_level_is_selected() {
     let code = "<?php\n$n = levels();\n$n;\n";
     assert_eq!(inferred(Some((8, 1)), code, "$n;"), P::Int);
-    assert!(inferred(Some((7, 0)), code, "$n;").to_string().contains("false"));
+    assert!(inferred(Some((7, 0)), code, "$n;")
+        .to_string()
+        .contains("false"));
     assert_ne!(inferred(Some((8, 3)), code, "$n;"), P::Int);
 }
