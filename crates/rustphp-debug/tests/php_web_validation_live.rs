@@ -106,6 +106,13 @@ fn real_xdebug_web_validation_reports_configuration_and_preserves_existing_scrip
             }
         }
     };
+    assert!(findings.iter().all(|finding| finding.ok), "{findings:?}");
+    assert!(findings
+        .iter()
+        .any(|finding| finding.message.contains("xdebug.client_port = 9003")));
+    assert!(findings.iter().any(|finding| finding
+        .message
+        .contains("xdebug.idekey = RUSTPHP-WEB-VALIDATION")));
     // The server answered validation already; a repeat fetch may still be
     // starved on a loaded host, so retry transport failures within a bound.
     let report = loop {
