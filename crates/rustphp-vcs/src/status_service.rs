@@ -145,13 +145,18 @@ impl StatusHandle {
 
     /// The repository changed under the IDE's own hands: drop the result of
     /// any walk in flight and refresh fully.
-    pub fn invalidate(&self) {
+    ///
+    /// Returns the generation current at the invalidation: every snapshot
+    /// published later reflects a walk started after it.
+    pub fn invalidate(&self) -> u64 {
         let mut state = self.0.lock();
         state.epoch += 1;
         state.pending_full = true;
         state.pending_paths.clear();
+        let generation = state.snapshot.generation;
         drop(state);
         self.0.wake.notify_all();
+        generation
     }
 
     /// Recomputes the status of `paths` (files or directories, absolute).

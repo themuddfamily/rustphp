@@ -85,13 +85,19 @@ impl IdeApp {
             self.set_status("The project is not under Git");
             return;
         };
-        // A renamed file is compared with its HEAD copy under the old name.
-        let head_path = git
-            .status()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|e| e.path == path)
-            .and_then(|e| e.old_path)
+        // A renamed file is compared with its HEAD copy under the old name
+        // (from the background status; no work-tree walk on the UI thread).
+        let head_path = self
+            .vcs_status_feeds
+            .main_handle(git.root())
+            .map(|feed| feed.snapshot())
+            .and_then(|snapshot| {
+                snapshot
+                    .entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .and_then(|e| e.old_path.clone())
+            })
             .unwrap_or_else(|| path.clone());
         let Some(head) = git.head_text(&head_path) else {
             self.set_status(format!(

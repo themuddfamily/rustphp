@@ -431,6 +431,7 @@ mod tool_window_lists;
 mod usage_results_ui;
 mod vcs_mapping_ui;
 mod vcs_operations;
+mod vcs_status_feed;
 mod virtual_insertions;
 #[cfg(test)]
 mod virtual_space_connected_tests;
@@ -1064,6 +1065,8 @@ pub struct IdeApp {
     terminal_workspace: terminal_workspace::TerminalWorkspace,
     git_panel: GitPanel,
     vcs_workspace: vcs_mapping_ui::VcsWorkspace,
+    /// Background working-tree status per Git root (never computed on the UI thread).
+    vcs_status_feeds: vcs_status_feed::VcsStatusFeeds,
     other_vcs_workspace: other_vcs_ui::OtherVcsWorkspace,
     github: github_ui::State,
     py_console: crate::console_workspace::ConsoleWorkspace,
@@ -1451,6 +1454,7 @@ impl IdeApp {
             terminal_workspace: Default::default(),
             git_panel: GitPanel::default(),
             vcs_workspace: Default::default(),
+            vcs_status_feeds: Default::default(),
             other_vcs_workspace: Default::default(),
             github: github_ui::State::default(),
             py_console: crate::console_workspace::ConsoleWorkspace::default(),
@@ -2196,30 +2200,15 @@ impl IdeApp {
                 project.tree.vcs_status.clear();
                 project.git_branch = None;
             }
+            self.vcs_status_feeds.clear();
+            self.git_panel.status_feed = None;
             self.line_changes = None;
             return;
         }
-        let Some(p) = &mut self.project else { return };
-        let Some(git) = &p.git else { return };
-        if now - p.git_refreshed > 2.0 {
-            p.tree.vcs_status = git.status_map();
-            for root in &self.vcs_workspace.mappings.roots {
-                if root != git.root() {
-                    if let Some(repo) = GitRepo::discover(root) {
-                        p.tree.vcs_status.extend(repo.status_map());
-                    }
-                }
-            }
-            p.git_branch = git.current_branch();
-            p.tree.vcs_status.retain(|path, _| {
-                self.vcs_workspace
-                    .mappings
-                    .provider_for(path)
-                    .is_none_or(|(_, provider)| provider == rustphp_vcs::provider::Provider::Git)
-            });
-            p.git_refreshed = now;
-            self.line_changes = None;
-        }
+        self.refresh_vcs_status(now);
+        let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
+            return;
+        };
         // Gutter markers for the active tab.
         if let Some(i) = self.active {
             let tab = &self.tabs[i];
@@ -2242,10 +2231,13 @@ impl IdeApp {
                     ) {
                         Vec::new()
                     } else {
-                        routed
-                            .as_ref()
-                            .unwrap_or(git)
-                            .line_changes(path, &tab.state.doc.text())
+                        // HEAD's copy is cached until the next status snapshot,
+                        // so typing does not read Git objects on every keystroke.
+                        let repo = routed.as_ref().unwrap_or(git);
+                        match self.vcs_status_feeds.head_text(repo, path) {
+                            Some(old) => rustphp_vcs::line_changes(&old, &tab.state.doc.text()),
+                            None => Vec::new(),
+                        }
                     };
                     self.line_changes = Some((path.clone(), version, changes));
                 }
