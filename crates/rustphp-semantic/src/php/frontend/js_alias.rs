@@ -61,6 +61,37 @@ fn alias_path(root: &Path, value: &str) -> Option<PathBuf> {
 /// JSON with comments and trailing commas (tsconfig / jsconfig dialect) as
 /// strict JSON.
 pub(crate) fn strip_jsonc(text: &str) -> String {
+    strip_json_trailing_commas(&strip_json_comments(text))
+}
+
+fn strip_json_trailing_commas(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut string = false;
+    let mut escaped = false;
+    for (i, ch) in text.char_indices() {
+        if string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                string = false;
+            }
+            out.push(ch);
+            continue;
+        }
+        if ch == '"' {
+            string = true;
+        }
+        if ch == ',' && matches!(text[i + 1..].trim_start().chars().next(), Some('}' | ']')) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_json_comments(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -98,18 +129,6 @@ pub(crate) fn strip_jsonc(text: &str) -> String {
                     i += 1;
                 }
                 i += 2;
-            }
-            b',' => {
-                let next = text[i + 1..]
-                    .trim_start_matches(|c: char| c.is_whitespace())
-                    .chars()
-                    .next();
-                // A trailing comma before `}` / `]` (comments already gone
-                // from the remainder are rare enough to ignore).
-                if !matches!(next, Some('}' | ']')) {
-                    out.push(',');
-                }
-                i += 1;
             }
             _ => {
                 let ch = text[i..].chars().next().unwrap_or(' ');
@@ -387,7 +406,14 @@ fn build_config_aliases(root: &Path, text: &str) -> Vec<(String, Result<Value, (
         let Some(kind @ ('{' | '[')) = rest.chars().next() else {
             continue;
         };
-        let close = expression_end(text, open + 1);
+        // The matching bracket: skip entries separated by top-level commas.
+        let mut close = open + 1;
+        while close < text.len() && !matches!(text.as_bytes()[close], b'}' | b']' | b')') {
+            close = expression_end(text, close);
+            if close < text.len() && text.as_bytes()[close] == b',' {
+                close += 1;
+            }
+        }
         let body = &text[open + 1..close.min(text.len())];
         let mut entry_from = 0;
         while entry_from < body.len() {
