@@ -53,9 +53,7 @@ pub fn assertion_target(target: &str) -> Option<(String, Vec<AssertionSegment>)>
             .is_some_and(|first| first == '_' || first.is_alphabetic())
             && chars.all(|c| c == '_' || c.is_alphanumeric())
     }
-    let end = target
-        .find(['[', '-'])
-        .unwrap_or(target.len());
+    let end = target.find(['[', '-']).unwrap_or(target.len());
     let root = &target[..end];
     if !identifier(root) {
         return None;
