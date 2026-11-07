@@ -53,7 +53,7 @@ function run(Shape $s, mixed $m, $untyped) {
     assert_eq!(ranges, ["'text'", "12", "3.5"], "{found:?}");
     assert_eq!(
         found[0].1,
-        "Expected parameter of type 'T of Shape', 'string' provided"
+        "Expected parameter of type 'T of Shape', ''text'' provided"
     );
     assert!(
         found[2]

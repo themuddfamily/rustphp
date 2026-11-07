@@ -7,6 +7,13 @@ use super::*;
 use rustphp_semantic::php::phpdoc;
 use rustphp_syntax::php::query::doc_comment;
 
+/// A declared parameter and the bound of its template-typed PHPDoc type.
+struct BoundParam {
+    name: String,
+    variadic: bool,
+    bound: Option<(String, PhpType)>,
+}
+
 impl Cx<'_> {
     pub(super) fn template_bounds(&mut self, node: &PhpSyntaxNode) {
         if !matches!(
@@ -57,7 +64,7 @@ impl Cx<'_> {
             return;
         }
         // Parameter name → the bound of its template-typed PHPDoc type.
-        let params: Vec<(String, bool, Option<(String, PhpType)>)> = func
+        let params: Vec<BoundParam> = func
             .params()
             .map(|param| {
                 let name = param.name().unwrap_or_default();
@@ -70,7 +77,11 @@ impl Cx<'_> {
                     PhpType::Template(t) => bounds.iter().find(|(n, _)| n == t).cloned(),
                     _ => None,
                 });
-                (name, param.is_variadic(), bound)
+                BoundParam {
+                    name,
+                    variadic: param.is_variadic(),
+                    bound,
+                }
             })
             .collect();
         let strict = strict_types(&self.root);
@@ -80,17 +91,17 @@ impl Cx<'_> {
             let param = match arg.name() {
                 Some(name) => {
                     let name = name.name();
-                    params.iter().find(|(n, _, _)| *n == name)
+                    params.iter().find(|p| p.name == name)
                 }
                 None => {
                     let found = params
                         .get(position)
-                        .or_else(|| params.last().filter(|(_, variadic, _)| *variadic));
+                        .or_else(|| params.last().filter(|p| p.variadic));
                     position += 1;
                     found
                 }
             };
-            let Some((_, _, Some((template, bound)))) = param else {
+            let Some((template, bound)) = param.and_then(|p| p.bound.as_ref()) else {
                 continue;
             };
             let Some(ty) = self.value_type(value.syntax()) else {
