@@ -351,7 +351,9 @@ mod project_windows;
 mod push_dialog;
 #[cfg(test)]
 mod python_console_accessibility_tests;
+#[cfg(feature = "python")]
 mod python_stubs;
+#[cfg(feature = "python")]
 mod python_style_ui;
 #[cfg(all(test, feature = "python"))]
 mod quick_documentation_connected_tests;

@@ -512,11 +512,13 @@ pub(super) struct SettingsUi {
     pub scheme_save_name: String,
     pub code_style: super::code_style_ui::State,
     pub(super) php_code_style: super::php_code_style_ui::PhpCodeStylePage,
+    #[cfg(feature = "python")]
     pub python_style_page: String,
     pub scheme_advanced: super::scheme_editor::State,
     pub ui_theme_file: String,
     pub ui_theme_entries: Option<Vec<(String, Result<rustphp_settings::ui_themes::Theme, String>)>>,
     pub interpreter_input: String,
+    #[cfg(feature = "python")]
     pub stub_root_input: String,
     pub venv_status: Option<String>,
     /// Project-owned environment creation: target, progression and active command.
@@ -1790,7 +1792,10 @@ impl IdeApp {
                     SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Todo => self.todo_settings(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
+                    #[cfg(feature = "python")]
                     SettingsPage::PythonStubs => self.page_python_stubs(ui),
+                    #[cfg(not(feature = "python"))]
+                    SettingsPage::PythonStubs => {}
                     SettingsPage::ProjectStructure => self.page_project_structure(ui),
                     SettingsPage::Notifications => self.page_notifications(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
@@ -3065,6 +3070,7 @@ impl IdeApp {
         if !self.code_style_header(ui) {
             return;
         }
+        #[cfg(feature = "python")]
         self.python_style_page(ui);
         ui.horizontal(|ui| {
             let separator_label = ui.label("Line separator for new files");
