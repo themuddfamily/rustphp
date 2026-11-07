@@ -3316,5 +3316,5 @@
   "Indent body and closing marker (PHP 7.3+)": "본문과 종료 표시 들여쓰기 (PHP 7.3+)",
   "Instantiation": "인스턴스화",
   "Traits": "트레이트",
-  "Heredoc / nowdoc": "Heredoc / nowdoc"
+  "Heredoc / nowdoc": "Heredoc / nowdoc 문자열"
 }

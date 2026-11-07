@@ -3315,6 +3315,6 @@
   "Add '()' to 'new' without arguments": "为无参数的 'new' 添加 '()'",
   "Indent body and closing marker (PHP 7.3+)": "缩进正文和结束标记 (PHP 7.3+)",
   "Instantiation": "实例化",
-  "Traits": "Trait",
-  "Heredoc / nowdoc": "Heredoc / nowdoc"
+  "Traits": "特征 (Trait)",
+  "Heredoc / nowdoc": "Heredoc / nowdoc 字符串"
 }

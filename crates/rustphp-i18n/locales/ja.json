@@ -3316,5 +3316,5 @@
   "Indent body and closing marker (PHP 7.3+)": "本体と終了マーカーをインデント (PHP 7.3+)",
   "Instantiation": "インスタンス化",
   "Traits": "トレイト",
-  "Heredoc / nowdoc": "Heredoc / nowdoc"
+  "Heredoc / nowdoc": "Heredoc / nowdoc 文字列"
 }
