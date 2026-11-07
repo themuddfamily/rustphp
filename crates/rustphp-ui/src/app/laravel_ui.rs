@@ -1798,7 +1798,7 @@ mod tests {
         assert_eq!(cfg.kind_label(), "Artisan");
         assert_eq!(
             cfg.type_options.as_ref().map(|s| s.kind),
-            Some(ConfigurationType::Artisan)
+            Some(rustphp_project::configuration_types::ConfigurationType::Artisan)
         );
         match &cfg.kind {
             RunConfigKind::Program { program, args } => {
