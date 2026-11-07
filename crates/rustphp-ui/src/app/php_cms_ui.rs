@@ -1877,6 +1877,53 @@ mod tests {
     }
 
     #[test]
+    fn drupal_untyped_hook_argument_completes_api_contract_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "core/lib/Drupal.php",
+            "<?php\nclass Drupal {\n  const VERSION = '11.2.5';\n}\n",
+        );
+        write(
+            "core/lib/Drupal/Core/Form/FormStateInterface.php",
+            "<?php\nnamespace Drupal\\Core\\Form;\ninterface FormStateInterface {\n  public function getValue($key, $default = NULL);\n}\n",
+        );
+        write(
+            "core/lib/Drupal/Core/Form/form.api.php",
+            "<?php\n/**\n * Perform alterations before a form is rendered.\n */\nfunction hook_form_alter(&$form, \\Drupal\\Core\\Form\\FormStateInterface $form_state, $form_id): void {\n}\n",
+        );
+        write(
+            "modules/custom/acme/acme.info.yml",
+            "name: Acme\ntype: module\n",
+        );
+        let code = "<?php\nfunction acme_form_alter(&$form, $form_state, $form_id) {\n  $form_state->\n}\n";
+        write("modules/custom/acme/acme.module", code);
+        let mut settings = Settings::default();
+        settings.trust_project(root);
+        let mut app = IdeApp::new(settings, Some(root.to_path_buf()));
+        app.php_index.sync(Some(root), std::iter::empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.php_index.current().is_none() {
+            app.php_index.maintain(cache.path());
+            assert!(std::time::Instant::now() < deadline, "PHP index");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.drupal_project();
+        wait(&mut app, |a| a.cms.drupal.is_some());
+        app.open_file(&root.join("modules/custom/acme/acme.module"));
+        caret(&mut app, code.find("->").unwrap() + 2);
+        app.open_completion(true);
+        let l = labels(&app);
+        assert!(l.contains(&"getValue".to_string()), "{l:?}");
+    }
+
+    #[test]
     fn drupal_hooks_yaml_and_completion() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
