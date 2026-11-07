@@ -884,7 +884,7 @@ impl IdeApp {
 
     pub(in crate::app) fn php_language_server_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("PHP language server");
-        ui.label("The native PHP engine answers completion (with auto-import), Parameter Info and Quick Documentation; until it covers the rest, an external language server supplies navigation, Find Usages, Structure, Go to Symbol, diagnostics, quick-fixes, Rename, Reformat Code, folding, inlay hints and hierarchies.");
+        ui.label("The native PHP engine is the default for completion (with auto-import), Parameter Info, Quick Documentation, navigation, Find Usages, hierarchies, Rename, intentions and quick-fixes, inspections, Reformat Code and folding. An external language server stays selectable and answers only what the native engine does not handle; the results of the two are never merged.");
         let system = rustphp_settings::Settings::system_dir();
         let php = &mut self.settings.php_language_server;
         ui.horizontal_wrapped(|ui| {
@@ -904,9 +904,9 @@ impl IdeApp {
         if php.engine.external() {
             ui.checkbox(
                 &mut php.lsp_code_insight,
-                "Use language server for PHP completion, Parameter Info and Quick Documentation",
+                "Use language server for PHP completion, Parameter Info, Quick Documentation, navigation and Rename",
             )
-            .on_hover_text("Off: the native PHP engine answers them (the server keeps the other features). Results of the two are never merged.");
+            .on_hover_text("Off: the native PHP engine answers them and the server only fills gaps. Results of the two are never merged.");
         }
         let mut install = false;
         let mut save_licence = false;

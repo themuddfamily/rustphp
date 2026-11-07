@@ -7350,7 +7350,9 @@ impl IdeApp {
             FindUsagesSettings => self.open_usage_settings(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => {
-                if !self.web_rename() {
+                // Native PHP rename owns PHP editors (stopgap hand-over); the
+                // server renames only when it owns code insight.
+                if self.php_native_nav_tab().is_some() || !self.web_rename() {
                     self.rename_at_caret();
                 }
             }
