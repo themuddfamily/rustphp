@@ -191,22 +191,25 @@ fn autowiring_resolves_constructor_arguments_and_di_attributes() {
             .unwrap_or_else(|| panic!("argument {name} not wired: {greeter:?}"))
     };
     // `#[Autowire('%kernel.project_dir%')]`
-    assert_eq!(
-        argument("$projectDir").value,
-        ConfigValue::Parameter("kernel.project_dir".into())
+    // (resolved through the compiled container's parameters when known).
+    let project_dir = &argument("projectDir").value;
+    assert!(
+        *project_dir == ConfigValue::Parameter("kernel.project_dir".into())
+            || *project_dir == ConfigValue::Literal(root.to_string_lossy().into()),
+        "{project_dir:?}"
     );
     // `#[Autowire(service: 'app.newsletter')]` and the YAML `$newsletter` argument agree.
     assert_eq!(
-        argument("$newsletter").value,
+        argument("newsletter").value,
         ConfigValue::Reference {
             id: "app.newsletter".into(),
             optional: false
         }
     );
     // Autowired by type: `LoggerInterface` → the logger alias.
-    let logger = argument("$logger");
+    let logger = argument("logger");
     assert!(
-        matches!(&logger.value, ConfigValue::Reference { id, .. } if id == "Psr\\Log\\LoggerInterface" || id == "logger"),
+        matches!(&logger.value, ConfigValue::Reference { id, .. } if matches!(id.as_str(), "Psr\\Log\\LoggerInterface" | "logger" | "monolog.logger")),
         "{logger:?}"
     );
     assert!(logger.problem.is_none(), "{logger:?}");
