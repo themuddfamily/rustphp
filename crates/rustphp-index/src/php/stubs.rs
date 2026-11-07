@@ -88,10 +88,15 @@ pub fn materialize(cache: &Path) -> std::io::Result<PathBuf> {
     if marker.is_file() {
         return Ok(dir);
     }
+    // One staging tree per call: concurrent callers in the same process (an
+    // abandoned build of the previous project, another window) must not
+    // delete, rename or interleave each other's partial trees.
+    static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let staging = cache.join(format!(
-        ".rustphp-stubs-{}-{}",
+        ".rustphp-stubs-{}-{}-{}",
         &STUBS_COMMIT[..12],
-        std::process::id()
+        std::process::id(),
+        CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_dir_all(&staging);
     for (relative, data) in files()? {
@@ -146,6 +151,48 @@ mod tests {
     use super::super::extract::TokenScanner;
     use super::super::index::{PhpIndex, PhpIndexFilter, PhpIndexInput};
     use super::*;
+
+    #[test]
+    fn concurrent_materialize_calls_in_one_process_all_get_the_complete_tree() {
+        let cache = tempfile::tempdir().unwrap();
+        let expected = files().unwrap().len();
+        let barrier = std::sync::Barrier::new(4);
+        let dirs: Vec<PathBuf> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        materialize(cache.path()).unwrap()
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        assert!(dirs.windows(2).all(|pair| pair[0] == pair[1]));
+        assert!(dirs[0].join(".complete").is_file());
+        let unpacked = walkdir_files(&dirs[0]);
+        assert_eq!(unpacked, expected, "every stub file present exactly once");
+        let leftovers: Vec<_> = std::fs::read_dir(cache.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "staging trees removed: {leftovers:?}");
+    }
+
+    fn walkdir_files(dir: &Path) -> usize {
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                count += walkdir_files(&entry.path());
+            } else if entry.file_name() != ".complete" {
+                count += 1;
+            }
+        }
+        count
+    }
 
     #[test]
     fn bundle_unpacks_and_indexes_core_and_extension_declarations() {
