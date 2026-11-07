@@ -1,0 +1,7 @@
+{
+    "$schema": "vendor/infection/infection/resources/schema.json",
+    "source": { "directories": ["src"] },
+    "logs": { "text": "/dev/null" },
+    "mutators": { "@default": true },
+    "tmpDir": "/tmp/rustpy-work/tmp"
+}

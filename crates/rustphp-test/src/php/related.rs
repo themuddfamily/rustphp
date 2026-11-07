@@ -200,6 +200,26 @@ pub struct NewTest {
     pub tear_down: bool,
 }
 
+impl TestFlavour {
+    /// The flavour a project's installed frameworks suggest: PHPUnit or Pest
+    /// when present, else a Cest for Codeception-only and a spec for
+    /// PHPSpec-only projects.
+    pub fn default_for(root: &Path) -> Self {
+        let installed = super::detect_php_frameworks(root);
+        if installed.contains(&crate::Framework::Pest) {
+            TestFlavour::Pest
+        } else if installed.contains(&crate::Framework::PhpUnit) {
+            TestFlavour::PhpUnit
+        } else if installed.contains(&crate::Framework::Codeception) {
+            TestFlavour::Cest
+        } else if installed.contains(&crate::Framework::PhpSpec) {
+            TestFlavour::Spec
+        } else {
+            TestFlavour::PhpUnit
+        }
+    }
+}
+
 impl NewTest {
     /// Defaults for a subject file: PSR-4 mirrored directory and namespace.
     pub fn for_subject(root: &Path, subject: &Path, source: &str, flavour: TestFlavour) -> Self {
@@ -237,11 +257,17 @@ impl NewTest {
             format!("{test_prefix}\\{sub_ns}")
         };
         let methods = public_methods(source);
+        // PHPSpec mirrors the subject's namespace under `spec/` (`spec\App\FooSpec`).
+        let directory = if flavour == TestFlavour::Spec {
+            root.join("spec").join(namespace.replace('\\', "/"))
+        } else {
+            test_dir.join(sub)
+        };
         Self {
             flavour,
             class: format!("{stem}Test"),
             namespace: test_namespace,
-            directory: test_dir.join(sub),
+            directory,
             superclass: "PHPUnit\\Framework\\TestCase".into(),
             subject: if namespace.is_empty() {
                 stem
