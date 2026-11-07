@@ -1238,7 +1238,8 @@ impl<'a> Layout<'a> {
         if self.conservative || self.tabs || !self.style.flag("ALIGN_KEY_VALUE_PAIRS") {
             return columns;
         }
-        let mut arrays: HashMap<TextRange, (PhpSyntaxNode, Vec<(usize, usize)>)> = HashMap::new();
+        let mut arrays: HashMap<TextRange, (PhpSyntaxNode, HashMap<usize, (usize, usize)>)> =
+            HashMap::new();
         for (arrow, entry) in self.items.iter().enumerate() {
             if entry.kind != T::DoubleArrow || entry.in_string {
                 continue;
@@ -1261,19 +1262,14 @@ impl<'a> Layout<'a> {
             };
             arrays
                 .entry(array.text_range())
-                .or_insert_with(|| (array, Vec::new()))
+                .or_insert_with(|| (array, HashMap::new()))
                 .1
-                .push((first, arrow));
+                .insert(first, (first, arrow));
         }
         for (_, (array, pairs)) in arrays {
             if range.is_some_and(|r| {
                 r.start() > array.text_range().start() || r.end() < array.text_range().end()
             }) || pairs.len() < 2
-                || pairs.len()
-                    != array
-                        .children()
-                        .filter(|node| node_kind(node) == Some(N::ArrayItem))
-                        .count()
             {
                 continue;
             }
@@ -1283,25 +1279,45 @@ impl<'a> Layout<'a> {
             let Some(close) = self.partner[open] else {
                 continue;
             };
-            if self.disabled[open..=close].contains(&true)
-                || (open..=close).any(|i| self.is_comment(i))
-                || pairs.iter().any(|&(first, arrow)| {
-                    !self.gaps[first].contains('\n')
-                        || (first + 1..=arrow).any(|i| self.gaps[i].contains('\n'))
-                })
+            if self.disabled[open..=close].contains(&true) {
+                continue;
+            }
+            // Partial and mixed lists (rustphp aligns `=>` per array): each
+            // run of consecutive keyed items that start their own line and
+            // keep key and arrow together aligns on its own. Unkeyed items,
+            // items sharing a line and keys spanning lines or holding a
+            // comment end a run; comments between items do not.
+            let mut runs: Vec<Vec<usize>> = vec![Vec::new()];
+            for item in array
+                .children()
+                .filter(|node| node_kind(node) == Some(N::ArrayItem))
             {
-                continue;
+                let eligible = self
+                    .first_item(&item)
+                    .and_then(|first| pairs.get(&first))
+                    .filter(|&&(first, arrow)| {
+                        self.gaps[first].contains('\n')
+                            && !(first + 1..=arrow).any(|i| {
+                                self.gaps[i].contains('\n') || self.is_comment(i)
+                            })
+                    });
+                match eligible {
+                    Some(&(_, arrow)) => runs.last_mut().expect("run").push(arrow),
+                    None => runs.push(Vec::new()),
+                }
             }
-            let target = pairs
-                .iter()
-                .map(|&(_, arrow)| self.column[arrow])
-                .max()
-                .unwrap_or(0);
-            if target >= self.style.number("RIGHT_MARGIN") {
-                continue;
-            }
-            for (_, arrow) in pairs {
-                columns.insert(arrow, target);
+            for run in runs.into_iter().filter(|run| run.len() >= 2) {
+                let target = run
+                    .iter()
+                    .map(|&arrow| self.column[arrow])
+                    .max()
+                    .unwrap_or(0);
+                if target >= self.style.number("RIGHT_MARGIN") {
+                    continue;
+                }
+                for arrow in run {
+                    columns.insert(arrow, target);
+                }
             }
         }
         columns

@@ -117,12 +117,44 @@ fn associative_array_keys_align_when_enabled() {
 }
 
 #[test]
+fn array_alignment_handles_partial_and_mixed_lists() {
+    let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
+    // Unkeyed items split the list into independently aligned runs.
+    let mixed = "<?php\n$values = [\n'a' => 1,\n'longer' => 2,\n$plain,\n'x' => 3,\n'yyyy' => 4,\n];\n";
+    let out = format_php(mixed, &style).unwrap();
+    assert!(
+        out.contains("    'a'      => 1,\n    'longer' => 2,\n    $plain,\n    'x'    => 3,\n    'yyyy' => 4,"),
+        "{out}"
+    );
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+    // Items sharing a line, or whose key spans lines, are left alone while
+    // the remaining consecutive items still align.
+    let partial = "<?php\n$values = ['first' => 0,\n'a' => 1,\n'longer' => 2,\n'k'\n=> 3,\n'b' => 4, 'c' => 5,\n];\n";
+    let out = format_php(partial, &style).unwrap();
+    assert!(out.contains("'a'      => 1,\n    'longer' => 2,"), "{out}");
+    assert!(!out.contains("'first'  =>"), "{out}");
+    assert!(!out.contains("'b'      =>"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+    // A single keyed item between unkeyed ones has nothing to align with.
+    let lone = "<?php\n$values = [\n$x,\n'only' => 1,\n$y,\n];\n";
+    let out = format_php(lone, &style).unwrap();
+    assert!(out.contains("    'only' => 1,"), "{out}");
+}
+
+#[test]
 fn array_alignment_respects_comments_protected_spans_ranges_and_html() {
     let style = with(&[("ALIGN_KEY_VALUE_PAIRS", "true")]);
     let commented = "<?php\n$values = [\n'a' => 1,\n// explanation\n'longer' => 2,\n];\n";
     let out = format_php(commented, &style).unwrap();
-    assert!(out.contains("'a' => 1,"), "{out}");
-    assert!(out.contains("// explanation"), "{out}");
+    // Comment lines between items do not break the aligned run.
+    assert!(out.contains("'a'      => 1,"), "{out}");
+    assert!(out.contains("    // explanation\n"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
+    let inside = "<?php\n$values = [\n'a' /* key */ => 1,\n'longer' => 2,\n'bb' => 3,\n];\n";
+    let out = format_php(inside, &style).unwrap();
+    assert!(out.contains("'a' /* key */ => 1,"), "{out}");
+    assert!(out.contains("'longer' => 2,\n    'bb'     => 3,"), "{out}");
+    assert_eq!(format_php(&out, &style).unwrap(), out);
 
     let guarded = "<?php\n$values = [\n// @formatter:off\n'a'    => 1,\n// @formatter:on\n'longer' => 2,\n];\n";
     let out = format_php(guarded, &style).unwrap();
