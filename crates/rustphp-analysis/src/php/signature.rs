@@ -125,7 +125,9 @@ fn read_meta(node: &PhpSyntaxNode) -> Meta {
     let mut meta = Meta::default();
     if let Some(doc) = doc_comment(node) {
         for line in doc.text().lines() {
+            // `/** @deprecated reason */` keeps its tag and closer on one line.
             let line = line.trim().trim_start_matches(['/', '*']).trim();
+            let line = line.strip_suffix("*/").unwrap_or(line).trim_end();
             if let Some(rest) = line.strip_prefix("@since") {
                 if meta.since.is_none() {
                     meta.since = parse_version(rest.split_whitespace().next().unwrap_or(""));
