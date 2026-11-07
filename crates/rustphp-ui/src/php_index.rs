@@ -813,12 +813,25 @@ mod tests {
             origin("Redis").is_some(),
             "ext-redis is required by composer.json"
         );
-        assert!(origin("Memcached").is_none(), "memcached is not enabled");
+        // As in rustphp every bundled stub extension is on by default:
+        // PDO resolves on a project without `ext-pdo` (Laravel).
+        assert!(matches!(origin("PDO"), Some(PhpOrigin::Stub(_))));
+        assert!(origin("Memcached").is_some(), "bundled extensions are enabled");
         assert!(build.plan.rules.iter().any(|rule| rule.prefix == "App"));
         // The persisted index makes the next session's first build cheap.
         let again = super::build(&root, &[root.join("legacy")], &cache, None);
         assert_eq!(again.stats.scanned, 0);
         assert_eq!(again.stats.symbols, build.stats.symbols);
+        // PHP Runtime can switch a bundled extension off.
+        let mut runtime = PhpProjectSettings::load(&root);
+        runtime.extensions.insert("memcached".into(), false);
+        runtime.save(&root).unwrap();
+        let disabled = super::plan(&root, &[root.join("legacy")], &cache);
+        assert!(again
+            .index
+            .class("Memcached", &disabled.filter)
+            .is_none());
+        assert!(again.index.class("PDO", &disabled.filter).is_some());
         assert!(again.index.files().iter().any(|file| {
             file.origin == PhpOrigin::Project && file.path == root.join("app/Models/User.php")
         }));
