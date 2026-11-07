@@ -1,7 +1,7 @@
 //! Static/instance call mismatches: an instance method called with `::`
 //! (a fatal error since PHP 8, deprecated before) and a static method called
-//! through an instance (`$x->m()`), with rustphp's "replace with static
-//! call" fix. Unknown receivers, closures (which may be rebound), magic
+//! through an instance other than `$this` (`$x->m()`), with rustphp's
+//! "replace with static call" fix. Unknown receivers, closures (which may be rebound), magic
 //! `__call`/`__callStatic` classes and incomplete hierarchies stay silent.
 use super::*;
 
@@ -167,11 +167,14 @@ impl Cx<'_> {
         if !member.is_static || member.magic || member.method.is_none() {
             return;
         }
-        let object_text = object.syntax().text().to_string();
-        let is_this = object_text.trim() == "$this";
-        let receiver = if is_this {
-            Some("static".to_owned())
-        } else if let [single] = classes.as_slice() {
+        // `$this->staticMethod()` is the accepted late-static-binding form
+        // (PHPUnit assertions, WordPress helpers); rustphp does not report it.
+        if kind(object.syntax()) == Some(N::Variable)
+            && object.syntax().text().to_string().trim() == "$this"
+        {
+            return;
+        }
+        let receiver = if let [single] = classes.as_slice() {
             let short = single.name.clone();
             let resolved = self.names(node).resolve_class_name(&short);
             if resolved.eq_ignore_ascii_case(&single.fqn) {

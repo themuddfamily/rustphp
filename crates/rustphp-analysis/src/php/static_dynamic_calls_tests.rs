@@ -81,12 +81,12 @@ function f(Util $u) { $u->make(); $u->make(...); }
         .iter()
         .filter(|p| p.diagnostic.code == STATIC_AS_DYNAMIC_CALL)
         .collect();
-    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found.len(), 1, "{found:?}");
     let edits: Vec<String> = found
         .iter()
         .map(|p| p.fixes[0].edits[0].1.clone())
         .collect();
-    assert_eq!(edits, vec!["static::", "Util::"]);
+    assert_eq!(edits, vec!["Util::"]);
     assert!(found
         .iter()
         .all(|p| p.fixes[0].title == "Replace with static call"));
