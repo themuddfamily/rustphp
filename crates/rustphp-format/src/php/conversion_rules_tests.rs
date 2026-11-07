@@ -152,3 +152,20 @@ fn multi_name_declarations_continue_with_a_continuation_indent() {
     let flat = source.replace("        Concerns\\Two", "    Concerns\\Two").replace("        Macroable", "    Macroable");
     assert_eq!(fmt_with(&flat, &style), source);
 }
+
+#[test]
+fn a_lone_rparen_with_return_type_keeps_the_brace_on_its_line() {
+    let style = preset("PSR-12");
+    let source = "<?php\n\nfunction f(\n    $a,\n    $b\n): int {\n    return 1;\n}\n";
+    assert_eq!(fmt_with(source, &style), source);
+}
+
+#[test]
+fn anonymous_class_argument_parentheses_follow_the_preset() {
+    let laravel = "<?php\n\nreturn new class($a) extends Base\n{\n};\n";
+    assert_eq!(fmt_with(laravel, &preset("Laravel")), laravel);
+    assert_eq!(
+        fmt_with(laravel, &preset("PER Coding Style 2.0")),
+        "<?php\n\nreturn new class ($a) extends Base {\n};\n"
+    );
+}

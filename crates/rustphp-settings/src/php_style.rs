@@ -362,6 +362,7 @@ options! {
     "NAMESPACE_INDENT", Php, TabsAndIndents, "", "Indent namespace contents (braced namespaces)", flag(true);
     // ----- Spaces ----------------------------------------------------------
     "SPACE_BEFORE_METHOD_CALL_PARENTHESES", Common, Spaces, "Before Parentheses", "Function/method call parentheses", flag(false);
+    "SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES", Php, Spaces, "Before Parentheses", "Anonymous class constructor arguments", flag(true);
     "SPACE_BEFORE_METHOD_PARENTHESES", Common, Spaces, "Before Parentheses", "Function/method declaration parentheses", flag(false);
     "SPACE_BEFORE_IF_PARENTHESES", Common, Spaces, "Before Parentheses", "'if' parentheses", flag(true);
     "SPACE_BEFORE_WHILE_PARENTHESES", Common, Spaces, "Before Parentheses", "'while' parentheses", flag(true);
@@ -871,6 +872,7 @@ impl PhpStyle {
                         // no line-length limit: long lists are not chopped,
                         // multiline lists keep their line breaks.
                         ("NEW_WITH_PARENTHESES", "false"),
+                        ("SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES", "false"),
                         ("CALL_PARAMETERS_WRAP", "off"),
                         ("METHOD_PARAMETERS_WRAP", "off"),
                     ],

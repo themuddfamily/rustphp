@@ -1214,9 +1214,17 @@ impl<'a> Layout<'a> {
                 });
             // `) {` joins only a `)` on its own line: a list whose last
             // parameter carries the `)` keeps the brace on the next line.
-            let rparen_alone = self
-                .prev_sig(b)
-                .is_some_and(|close| self.kind(close) == T::RParen && self.gaps[close].contains('\n'));
+            let rparen_alone = tb
+                .parent()
+                .and_then(|c| c.parent())
+                .and_then(|owner| {
+                    owner
+                        .children()
+                        .find(|c| node_kind(c) == Some(N::ParamList))
+                })
+                .and_then(|params| self.first_item(&params))
+                .and_then(|open| self.partner[open])
+                .is_some_and(|close| close < b && self.gaps[close].contains('\n'));
             return match style.as_deref() {
                 Some("end_of_line") => 0,
                 Some("next_line_if_wrapped") => usize::from(header_wrapped),
@@ -2077,7 +2085,8 @@ impl<'a> Layout<'a> {
                 T::Catch => Some(self.flag("SPACE_BEFORE_CATCH_PARENTHESES")),
                 T::Function => Some(self.flag("SPACE_BEFORE_CLOSURE_LEFT_PARENTHESIS")),
                 T::Fn => Some(self.flag("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS")),
-                T::Use | T::Class => Some(true),
+                T::Class => Some(self.flag("SPACE_BEFORE_ANONYMOUS_CLASS_PARENTHESES")),
+                T::Use => Some(true),
                 T::Array
                 | T::List
                 | T::Isset
