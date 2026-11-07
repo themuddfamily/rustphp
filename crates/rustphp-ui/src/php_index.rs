@@ -1040,7 +1040,15 @@ mod tests {
             .file
             .path
             .clone();
-        let str_contains = index.functions("str_contains", filter)[0].file.path.clone();
+        // The runtime declaration (vendor polyfills declare it too).
+        let str_contains = index
+            .functions("str_contains", filter)
+            .into_iter()
+            .find(|hit| matches!(hit.file.origin, PhpOrigin::Stub(_)))
+            .unwrap()
+            .file
+            .path
+            .clone();
         for (bundle, sample, fqn) in [
             (&library, &collection, "Illuminate\\Support\\Collection"),
             (&runtime, &str_contains, "str_contains"),
