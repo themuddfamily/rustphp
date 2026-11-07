@@ -211,7 +211,10 @@ fn yaml_scalar(value: &str) -> String {
     let simple = value
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-        && value.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        && value
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic());
     if simple {
         value.to_string()
     } else {
@@ -302,7 +305,10 @@ mod tests {
 
     #[test]
     fn yaml_entries_extend_existing_and_missing_sections() {
-        let entry = [(1, "app.mailer:".to_string()), (2, "class: stdClass".to_string())];
+        let entry = [
+            (1, "app.mailer:".to_string()),
+            (2, "class: stdClass".to_string()),
+        ];
         let (at, text, caret) = yaml_section_insert(SERVICES, "services", &entry).unwrap();
         let out = apply_insert(SERVICES, at, &text).unwrap();
         assert!(out.contains(
@@ -314,7 +320,8 @@ mod tests {
         assert!(apply_insert(SERVICES, at, &text)
             .unwrap()
             .starts_with("parameters:\n    x: ''\n\nservices:"));
-        let (at, text, _) = yaml_section_insert("a: 1", "parameters", &[(1, "x: 1".into())]).unwrap();
+        let (at, text, _) =
+            yaml_section_insert("a: 1", "parameters", &[(1, "x: 1".into())]).unwrap();
         assert_eq!(
             apply_insert("a: 1", at, &text).unwrap(),
             "a: 1\n\nparameters:\n    x: 1\n"
@@ -332,7 +339,10 @@ mod tests {
         };
         write("config/services.yaml", SERVICES);
         write("config/routes.yaml", "home:\n    path: /\n");
-        write("config/packages/translation.yaml", "framework:\n    default_locale: fr\n");
+        write(
+            "config/packages/translation.yaml",
+            "framework:\n    default_locale: fr\n",
+        );
         write("templates/base.html.twig", "{% block body %}{% endblock %}");
         write("translations/messages.fr.yaml", "app.title: Titre\n");
         let mut project = SymfonyProject::default();

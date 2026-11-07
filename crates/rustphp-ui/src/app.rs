@@ -300,6 +300,7 @@ mod php_eloquent_diagram_ui;
 mod php_eloquent_schema_ui;
 mod php_file_sync_ui;
 mod php_format_ui;
+mod php_framework_fixes_ui;
 mod php_inspections_ui;
 mod php_language_injections_ui;
 mod php_livewire_ui;
@@ -6270,6 +6271,11 @@ impl IdeApp {
                 fixes.push(fix);
             }
         }
+        for fix in self.php_framework_fixes(i) {
+            if !fixes.iter().any(|f| f.title == fix.title) {
+                fixes.push(fix);
+            }
+        }
         fixes.extend(self.php_doc_intentions(i));
         fixes.extend(self.injected_intentions());
         fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
@@ -6310,6 +6316,9 @@ impl IdeApp {
             return;
         }
         if self.injected_intention_action(&fix.title) {
+            return;
+        }
+        if fix.edits.is_empty() && self.apply_framework_fix(&fix.title) {
             return;
         }
         if fix.edits.is_empty() && self.apply_php_intention(&fix.title) {

@@ -39,6 +39,18 @@ pub(super) struct LaravelUi {
     /// `(document identity, version, index generation)` the inspections ran for.
     inspected: Option<(rustphp_text::DocumentId, u64, u64)>,
     artisan: ArtisanPopup,
+    /// Framework "Create …" fixes last offered in Alt+Enter (Laravel and
+    /// Symfony), applied by title.
+    pub(super) fix_plans: Vec<rustphp_core::file_fix::FileFix>,
+}
+
+impl LaravelUi {
+    /// Rebuild the index on next use (files were created or changed).
+    pub(super) fn invalidate(&mut self) {
+        self.index = None;
+        self.checked = None;
+        self.inspected = None;
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

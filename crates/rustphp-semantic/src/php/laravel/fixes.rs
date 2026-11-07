@@ -49,15 +49,18 @@ fn create_view(name: &str, read: &dyn Fn(&Path) -> Option<String>) -> Option<Fil
     if read(&path).is_some() || read(Path::new(&format!("{base}.php"))).is_some() {
         return None;
     }
-    let (contents, caret) =
-        if read(Path::new("resources/views/components/layouts/app.blade.php")).is_some() {
-            ("<x-layouts.app>\n    \n</x-layouts.app>\n".to_string(), 20)
-        } else if read(Path::new("resources/views/layouts/app.blade.php")).is_some() {
-            let text = "@extends('layouts.app')\n\n@section('content')\n    \n@endsection\n";
-            (text.to_string(), text.find("    \n").unwrap_or(0) + 4)
-        } else {
-            ("<div>\n    \n</div>\n".to_string(), 10)
-        };
+    let (contents, caret) = if read(Path::new(
+        "resources/views/components/layouts/app.blade.php",
+    ))
+    .is_some()
+    {
+        ("<x-layouts.app>\n    \n</x-layouts.app>\n".to_string(), 20)
+    } else if read(Path::new("resources/views/layouts/app.blade.php")).is_some() {
+        let text = "@extends('layouts.app')\n\n@section('content')\n    \n@endsection\n";
+        (text.to_string(), text.find("    \n").unwrap_or(0) + 4)
+    } else {
+        ("<div>\n    \n</div>\n".to_string(), 10)
+    };
     Some(FileFix {
         title: format!("Create view '{name}'"),
         changes: vec![FileChange::Create {
@@ -142,9 +145,7 @@ fn create_translation(
     read: &dyn Fn(&Path) -> Option<String>,
 ) -> Option<FileFix> {
     let segments: Vec<&str> = key.split('.').collect();
-    if segments.len() < 2
-        || segments.iter().any(|s| s.is_empty())
-        || !plain_name(segments[0], &[])
+    if segments.len() < 2 || segments.iter().any(|s| s.is_empty()) || !plain_name(segments[0], &[])
     {
         return None;
     }
@@ -276,10 +277,7 @@ fn render_entry(segments: &[&str], value: &str, indent: &str) -> (String, usize)
     let inner = format!("{indent}    ");
     let (body, at) = render_entry(&segments[1..], value, &inner);
     let head = format!("{key} => [\n{inner}");
-    (
-        format!("{head}{body},\n{indent}]"),
-        head.len() + at,
-    )
+    (format!("{head}{body},\n{indent}]"), head.len() + at)
 }
 
 /// Where and what to insert into the array returned by the PHP file `src`
@@ -442,9 +440,21 @@ mod tests {
         let read = disk(root);
         let index = LaravelIndex::build(root);
         let cases = [
-            (KeyKind::View, "users.archive", "Create view 'users.archive'"),
-            (KeyKind::Route, "users.archive", "Create route 'users.archive'"),
-            (KeyKind::Config, "app.beta.enabled", "Create config key 'app.beta.enabled'"),
+            (
+                KeyKind::View,
+                "users.archive",
+                "Create view 'users.archive'",
+            ),
+            (
+                KeyKind::Route,
+                "users.archive",
+                "Create route 'users.archive'",
+            ),
+            (
+                KeyKind::Config,
+                "app.beta.enabled",
+                "Create config key 'app.beta.enabled'",
+            ),
             (
                 KeyKind::Translation,
                 "messages.farewell",
