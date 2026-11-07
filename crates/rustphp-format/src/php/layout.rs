@@ -896,7 +896,7 @@ impl<'a> Layout<'a> {
             return space;
         }
         // A trailing comma for multiline arrays.
-        if matches!(self.kind(b), T::RBracket | T::RParen) {
+        if matches!(self.kind(b), T::RBracket | T::RParen | T::RBrace) {
             self.maybe_trailing_comma(b);
         }
         if let Some(top) = self.stack.last_mut() {
@@ -982,8 +982,12 @@ impl<'a> Layout<'a> {
             Some(N::ArgList) => "COMMA_AFTER_LAST_ARGUMENT",
             Some(N::ParamList) => "COMMA_AFTER_LAST_PARAMETER",
             Some(N::ClosureUseList) => "COMMA_AFTER_LAST_CLOSURE_USE_VAR",
+            Some(N::MatchArmList) if self.kind(close) == T::RBrace => "COMMA_AFTER_LAST_MATCH_ARM",
             _ => return,
         };
+        if self.kind(close) == T::RBrace && parent_kind(&self.items[close].token) != Some(N::MatchArmList) {
+            return;
+        }
         if !self.style.flag(option) {
             return;
         }
@@ -993,7 +997,7 @@ impl<'a> Layout<'a> {
         if self.disabled[close] || self.disabled[prev] {
             return;
         }
-        if matches!(self.kind(prev), T::Comma | T::LBracket | T::LParen) {
+        if matches!(self.kind(prev), T::Comma | T::LBracket | T::LParen | T::LBrace) {
             return;
         }
         self.append_comma[prev] = true;

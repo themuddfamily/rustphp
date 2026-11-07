@@ -559,7 +559,13 @@ fn fingerprint_with_style(
                     T::Comma
                         if matches!(
                             parent,
-                            Some(N::ArrayExpr | N::ArgList | N::ParamList | N::ClosureUseList)
+                            Some(
+                                N::ArrayExpr
+                                    | N::ArgList
+                                    | N::ParamList
+                                    | N::ClosureUseList
+                                    | N::MatchArmList
+                            )
                         ) =>
                     {
                         let next = token
@@ -567,7 +573,7 @@ fn fingerprint_with_style(
                             .skip(1)
                             .find(|e| !e.kind().is_trivia() && e.kind() != T::Whitespace);
                         if next.is_some_and(|e| {
-                            matches!(e.kind().token(), Some(T::RBracket | T::RParen))
+                            matches!(e.kind().token(), Some(T::RBracket | T::RParen | T::RBrace))
                         }) {
                             continue;
                         }

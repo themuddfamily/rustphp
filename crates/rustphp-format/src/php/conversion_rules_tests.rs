@@ -189,3 +189,17 @@ fn an_attribute_with_wrapped_arguments_keeps_its_closing_bracket_after_the_paren
         assert!(out.contains(")]\nclass A"), "{name}: {out}");
     }
 }
+
+#[test]
+fn multiline_match_gets_a_trailing_comma_under_per() {
+    let per = preset("PER Coding Style 2.0");
+    let source = "<?php\n\n$r = match ($x) {\n    1 => 'a',\n    default => 'b'\n};\n";
+    assert_eq!(
+        fmt_with(source, &per),
+        "<?php\n\n$r = match ($x) {\n    1 => 'a',\n    default => 'b',\n};\n"
+    );
+    assert_eq!(fmt_with(source, &preset("PSR-12")), source);
+    // Single-line matches and blocks are untouched.
+    let one = "<?php\n\n$r = match ($x) { 1 => 'a', default => 'b' };\nif ($a) {\n    run();\n}\n";
+    assert_eq!(fmt_with(one, &per), one);
+}

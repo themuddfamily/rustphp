@@ -487,6 +487,7 @@ options! {
     "COMMA_AFTER_LAST_PARAMETER", Php, CodeConversion, "Trailing comma", "Multiline parameter lists", flag(false);
     "COMMA_AFTER_LAST_ARGUMENT", Php, CodeConversion, "Trailing comma", "Multiline argument lists", flag(false);
     "COMMA_AFTER_LAST_CLOSURE_USE_VAR", Php, CodeConversion, "Trailing comma", "Multiline closure 'use' lists", flag(false);
+    "COMMA_AFTER_LAST_MATCH_ARM", Php, CodeConversion, "Trailing comma", "Multiline 'match' arms", flag(false);
     "ELSE_IF_STYLE", Php, CodeConversion, "Control statements", "'else if' / 'elseif'", Kind::Choice { default: "combine", choices: &[("as_is", 0), ("combine", 1), ("separate", 2)] };
     "VARIABLE_NAMING_STYLE", Php, CodeConversion, "Naming", "Variable names", Kind::Choice { default: "mixed", choices: &[("mixed", 0), ("camel_case", 1), ("snake_case", 2)] };
     "STATIC_BEFORE_VISIBILITY", Php, CodeConversion, "Modifiers", "'static' before visibility", flag(false);
@@ -798,6 +799,7 @@ impl PhpStyle {
                         ("COMMA_AFTER_LAST_PARAMETER", "true"),
                         ("COMMA_AFTER_LAST_ARGUMENT", "true"),
                         ("COMMA_AFTER_LAST_CLOSURE_USE_VAR", "true"),
+                        ("COMMA_AFTER_LAST_MATCH_ARM", "true"),
                         ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "false"),
                         ("CONCAT_SPACES", "true"),
                         // s10: heredoc/nowdoc body and closing marker one
