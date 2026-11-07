@@ -965,10 +965,7 @@ fn class_info_node(
                         || kind == ClassKind::Interface,
                     is_final: has(mods.as_ref(), Modifier::Final),
                     params: method_params,
-                    return_type: match &level_returns {
-            Some(levels) => levels.at(None).clone(),
-            None => effective(declared.clone(), doc_ret),
-        },
+                    return_type: effective(declared.clone(), doc_ret),
                     declared_return: declared,
                     templates: mnames.templates[names.templates.len()..].to_vec(),
                     magic: false,
