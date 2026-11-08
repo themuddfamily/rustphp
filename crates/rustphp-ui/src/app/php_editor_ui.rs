@@ -127,7 +127,15 @@ impl IdeApp {
 
     /// Supplies the indexed project hierarchy to reader mode without rebuilding
     /// it per frame; only editors whose text changed update their overlays.
-    fn php_reader_provider(&mut self, i: usize) {
+    fn php_reader_provider(&mut self, i: usize, now: f64) {
+        // While typing, edited files' overlays wait for the reparse delay
+        // like the other background analyses (each is a parse and model of
+        // the whole file); reader mode shows the text as of the last pause.
+        let typing = now - self.last_edit_time
+            <= self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0;
+        if typing && self.php_editor.reader_generation.is_some() {
+            return;
+        }
         let db = self.php_index_db();
         let generation = db
             .as_ref()
@@ -178,7 +186,7 @@ impl IdeApp {
         if let Some((start, text)) = self.tabs[i].state.last_paste.take() {
             self.php_after_paste(i, start, &text);
         }
-        self.php_reader_provider(i);
+        self.php_reader_provider(i, now);
         let native = self.settings.php_language_server.native_code_insight();
         let identity = self.tabs[i].state.doc.identity();
         let version = self.tabs[i].state.doc.version();
