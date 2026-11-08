@@ -140,12 +140,13 @@ def input_commands(stage, scale=1.0):
         commands.append("mark typing")
         for _ in range(25):
             commands += ["key Space ctrl", scaled_wait(.15, scale), "key Escape", "type x", "key Backspace", scaled_wait(.35, scale)]
-        # Supersession: each edit lands just after the 300 ms reparse delay
-        # started a background analysis of the previous text, so the worker
-        # is cancelled mid-run (the "cancellation" samples).
+        # Supersession: edit intervals sweep across the 300 ms reparse delay
+        # (script steps add their own frame time), so many edits land while
+        # the background analysis of the previous text is running and cancel
+        # it mid-run (the "cancellation" samples).
         commands.append("mark cancellation")
         for step in range(30):
-            commands += ["type x", scaled_wait(.3 + .004 * (step % 8), scale), "key Backspace", scaled_wait(.3 + .004 * ((step + 4) % 8), scale)]
+            commands += ["type x", scaled_wait(.22 + .02 * (step % 8), scale), "key Backspace", scaled_wait(.22 + .02 * ((step + 4) % 8), scale)]
         for mark, action in (("power-save-on","Power Save Mode"), ("power-save-off","Power Save Mode"), ("invalidate-caches","Invalidate Caches")):
             commands += ["mark "+mark, "key A ctrl shift", scaled_wait(.2, scale), "typefast " + action, scaled_wait(.2, scale), "key Enter", scaled_wait(.5, scale)]
             if action == "Power Save Mode": commands += ["type x", "key Backspace", scaled_wait(1, scale)]
