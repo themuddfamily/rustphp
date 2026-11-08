@@ -772,7 +772,15 @@ impl IdeApp {
                 .collect();
             return self.show_cms_items(i, items, hook.range.start, explicit);
         }
-        if let Some((prefix, range)) = wordpress::config::completion_at(&text, caret) {
+        // wp-config names only in WordPress projects: other projects skip
+        // the parse behind `completion_at` on every keystroke.
+        let wordpress = self
+            .cms_settings()
+            .is_some_and(|(root, settings)| settings.wordpress_enabled(&root));
+        if let Some((prefix, range)) = wordpress
+            .then(|| wordpress::config::completion_at(&text, caret))
+            .flatten()
+        {
             if let Some(config) = self.wp_config_snapshot() {
                 let mut names: Vec<String> = config
                     .declarations
