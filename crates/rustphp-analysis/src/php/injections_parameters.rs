@@ -444,8 +444,11 @@ mod carried_over_tests {
     #[test]
     fn facts_survive_an_edit_outside_their_literals_and_drop_inside() {
         let old = "<?php q('SELECT 1'); $x = 1; q('SELECT 2');";
-        let first = TextRange::new(8.into(), 18.into());
-        let second = TextRange::new(34.into(), 44.into());
+        let at = |needle: &str| {
+            let start = old.find(needle).unwrap() as u32;
+            TextRange::new(start.into(), (start + needle.len() as u32).into())
+        };
+        let (first, second) = (at("'SELECT 1'"), at("'SELECT 2'"));
         assert_eq!(&old[first], "'SELECT 1'");
         assert_eq!(&old[second], "'SELECT 2'");
         let facts = ParameterLanguages {
