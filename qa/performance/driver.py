@@ -146,7 +146,7 @@ def input_commands(stage, scale=1.0):
         # it mid-run (the "cancellation" samples).
         commands.append("mark cancellation")
         for step in range(30):
-            commands += ["type x", scaled_wait(.22 + .02 * (step % 8), scale), "key Backspace", scaled_wait(.22 + .02 * ((step + 4) % 8), scale)]
+            commands += ["type x", scaled_wait(.28 + .02 * (step % 8), scale), "key Backspace", scaled_wait(.28 + .02 * ((step + 4) % 8), scale)]
         for mark, action in (("power-save-on","Power Save Mode"), ("power-save-off","Power Save Mode"), ("invalidate-caches","Invalidate Caches")):
             commands += ["mark "+mark, "key A ctrl shift", scaled_wait(.2, scale), "typefast " + action, scaled_wait(.2, scale), "key Enter", scaled_wait(.5, scale)]
             if action == "Power Save Mode": commands += ["type x", "key Backspace", scaled_wait(1, scale)]

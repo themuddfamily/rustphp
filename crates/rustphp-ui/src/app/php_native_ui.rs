@@ -811,8 +811,13 @@ mod tests {
         let ctx = egui::Context::default();
         let wait = |app: &mut IdeApp| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while app.php_native.completion_job.is_some() || app.php_native.completion_pending.is_some() {
-                assert!(std::time::Instant::now() < deadline, "completion worker hung");
+            while app.php_native.completion_job.is_some()
+                || app.php_native.completion_pending.is_some()
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "completion worker hung"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 app.poll_php_completion(&ctx);
             }
@@ -820,7 +825,10 @@ mod tests {
         let at = CODE.rfind("$user->").unwrap() + "$user->".len();
         caret_at(&mut app, at);
         assert!(app.open_php_completion(true, false));
-        assert!(!app.completion.visible, "the request must not block on the engine");
+        assert!(
+            !app.completion.visible,
+            "the request must not block on the engine"
+        );
         wait(&mut app);
         assert!(app.completion.visible);
         assert!(app.completion.items.iter().any(|item| item.label == "name"));

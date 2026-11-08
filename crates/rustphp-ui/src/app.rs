@@ -1334,6 +1334,9 @@ pub struct IdeApp {
     project_navigation: project_navigation_ui::ProjectNavigationUi,
     project_view: project_view_features::ProjectViewUi,
     last_edit_time: f64,
+    /// The editor and document version seen by the last frame (edits restart
+    /// the reparse delay).
+    edit_seen: Option<(egui::Id, u64)>,
     /// When the active Python document editor's framework inputs were last refreshed.
     #[cfg(feature = "python")]
     document_inputs_time: f64,
@@ -1650,6 +1653,7 @@ impl IdeApp {
             line_changes: None,
             next_session_id: 1,
             last_edit_time: 0.0,
+            edit_seen: None,
             #[cfg(feature = "python")]
             document_inputs_time: f64::NEG_INFINITY,
             status: None,
@@ -10375,6 +10379,17 @@ impl IdeApp {
             return;
         }
         self.draw_source_intentions(ui, i);
+        // An edit restarts the reparse delay of the editor's background
+        // analyses (PHP inspections and inlay hints wait for a typing pause;
+        // Python text sync records its own edits).
+        let seen = (self.tabs[i].view.id, version);
+        if self
+            .edit_seen
+            .is_some_and(|(view, seen_version)| view == seen.0 && seen_version != version)
+        {
+            self.last_edit_time = now;
+        }
+        self.edit_seen = Some(seen);
         self.poll_php_completion(ui.ctx());
         if self.tabs[i].state.language != Language::Python || self.project.is_none() {
             self.document_completion_frame(ui, i, &typed, caret_rect, lookup_focused, now);
