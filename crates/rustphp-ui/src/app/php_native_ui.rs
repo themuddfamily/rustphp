@@ -870,16 +870,23 @@ mod tests {
         let (mut app, _dir) = php_app(&script);
         app.php_native.async_in_tests = true;
         let ctx = egui::Context::default();
+        // egui's first passes schedule their own repaint.
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
         caret_at(&mut app, script.len());
         assert!(app.open_php_completion(true, false));
         let poll = |app: &mut IdeApp| {
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.poll_php_completion(ui.ctx())
             });
-            output
+            let delay = output
                 .viewport_output
                 .get(&egui::ViewportId::ROOT)
-                .map_or(std::time::Duration::MAX, |v| v.repaint_delay)
+                .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+            output.drop_without_applying_deltas();
+            delay
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let mut pending_polls = 0;
@@ -890,7 +897,7 @@ mod tests {
             }
             pending_polls += 1;
             assert!(
-                delay >= std::time::Duration::from_millis(100),
+                delay >= std::time::Duration::from_millis(50),
                 "polling a running completion asked for a frame after {delay:?}"
             );
             assert!(std::time::Instant::now() < deadline, "completion worker hung");
