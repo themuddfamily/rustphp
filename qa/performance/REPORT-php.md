@@ -29,19 +29,27 @@ re-inspection 45.5 s with identical results; peak 762 MB.
 | Background indexing / Power Save / Invalidate Caches | ✔ | ✔ | — |
 | File watcher (< 2 s) | 207 ms ✔ | 97 ms ✔ | — |
 | Large-file mode | — | — | ✔ |
-| Typing p95, 5,000-line script (< 16 ms) | 81 ms ✘ | 82 ms ✘ | — |
-| Completion popup p95 (< 100 ms) | 214 ms ✘ | 241 ms ✘ | — |
-| Cancellation p95 | no samples ✘ | no samples ✘ | — |
+| Typing p95, 5,000-line script (< 16 ms) | 13.2 ms ✔ | 17.7 ms ✘ | — |
+| Completion popup p95 (< 100 ms) | 87.7 ms ✔ | 149 ms ✘ | — |
+| Cancellation p95 (< 100 ms) | 3.6 ms ✔ (1 sample) | 4.8 ms ✔ (2 samples) | — |
 
 Laravel completion (engine, `php_laravel_latency`): p95 10–25 ms for `$this->`, `$request->`,
 `User::`, `User::where()->`, `$user->`, `Route::`, `DB::table()->`, `collect()->`,
 `response()->`; first request on a fresh database 57–81 ms.
 
-Open: completion and inlay hints analyse the whole 5,000-statement top-level script
-synchronously on the UI thread (~40 ms per keystroke at 2 cores); the cancellation stage needs a
-slower analysis fixture to produce samples.
+Typing, popup and cancellation rows re-measured 2026-11-09 at ae4023d7 (release, 2 cores,
+Xvfb llvmpipe); cold start then 281 / 352 ms.
+
+Open: on memory100k, explicit Ctrl+Space lookups returning 2,000 items take 90–220 ms. The engine
+needs ~29 ms uncontended, but llvmpipe rendering takes ~64% of the 2 cores. In the engine,
+inference over the 5,000 top-level statements (~45%) and name/declaration lookup (~22%) dominate;
+the next step is caching the inference unit across overlay revisions. Cancellation has only 1–2
+samples per stage because most analyses finish before the next edit.
 
 ## Fixes found by this stage
+
+- Per-keystroke injection discovery, gutter markers and (≥48 KB) highlighting ran on the UI
+  thread; completion repainted every 4 ms while computing; cancels were logged for finished jobs.
 
 - Inference kept a full copy of the variable set per statement (6.8 GB on the 5,000-line
   script): now journaled snapshots over a shared base.
