@@ -365,6 +365,14 @@ impl IdeApp {
         else {
             return false;
         };
+        // Outside Symfony projects no reference completes: skip finding the
+        // references (a parse of the file) on every keystroke.
+        let enabled = self
+            .symfony_settings()
+            .is_some_and(|(root, settings)| symfony::enabled(&root, &settings));
+        if !enabled || self.project_safe_mode() {
+            return false;
+        }
         let text = self.tabs[index].state.doc.text();
         let caret = usize::from(self.tabs[index].state.primary().head());
         let Some(reference) = context::reference_at(&path, &text, caret) else {

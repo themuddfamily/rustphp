@@ -135,10 +135,9 @@ impl Fixture {
     }
 
     fn busy(&self) -> bool {
-        self.app.php_native.completion_job.is_some()
-            || self.app.php_native.completion_pending.is_some()
-            || self.app.php_editor.hints_job.is_some()
-            || self.app.php_inspections.job.is_some()
+        self.app.php_native.completion_busy()
+            || self.app.php_editor.hints_busy()
+            || self.app.php_inspections.busy()
     }
 
     /// Lets the background analyses of the current text finish and land.

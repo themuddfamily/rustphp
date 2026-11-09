@@ -298,6 +298,12 @@ pub(super) fn fold_import_choices(fixes: Vec<QuickFix>) -> (Vec<QuickFix>, Vec<Q
 }
 
 impl PhpInspections {
+    /// An inspection worker runs (or its result waits to be collected).
+    #[cfg(test)]
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// Stops the worker in flight. A worker that already ended (its result
     /// not yet collected) is not cancelled: its result is discarded, and no
     /// cancellation is recorded for work that was not interrupted.

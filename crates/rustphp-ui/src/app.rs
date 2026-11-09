@@ -2716,12 +2716,21 @@ impl IdeApp {
                 .as_ref()
                 .map(|p| p.root.clone())
                 .unwrap_or_default();
-            let tab = &self.tabs[i];
-            let path = tab.state.path.clone().unwrap_or_default();
-            return crate::run_context::php_gutter_targets(&root, &path, &tab.state.doc.text())
-                .into_iter()
-                .map(|(line, _)| line)
-                .collect();
+            let state = &mut self.tabs[i].state;
+            let key = (state.doc.identity(), state.doc.version(), state.path.clone());
+            if let Some((document, version, path, cached_root, lines)) = &state.php_run_lines {
+                if (*document, *version, path) == (key.0, key.1, &key.2) && *cached_root == root {
+                    return lines.clone();
+                }
+            }
+            let path = state.path.clone().unwrap_or_default();
+            let lines: Vec<usize> =
+                crate::run_context::php_gutter_targets(&root, &path, &state.doc.text())
+                    .into_iter()
+                    .map(|(line, _)| line)
+                    .collect();
+            state.php_run_lines = Some((key.0, key.1, key.2, root, lines.clone()));
+            return lines;
         }
         if tab.state.language != Language::Python
             || tab

@@ -110,6 +110,14 @@ pub(super) struct PhpEditorUi {
     reader_revision: u64,
 }
 
+impl PhpEditorUi {
+    /// Inlay hints are being computed off the UI thread.
+    #[cfg(test)]
+    pub(super) fn hints_busy(&self) -> bool {
+        self.hints_job.is_some()
+    }
+}
+
 fn indent_unit(options: &EditOptions) -> String {
     if options.use_tabs {
         "\t".into()

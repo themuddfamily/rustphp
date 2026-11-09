@@ -598,3 +598,23 @@ fn file_extensions() {
         assert!(!is_php_file(name), "{name}");
     }
 }
+
+#[test]
+fn string_literal_ranges_cover_whole_strings_including_interpolations() {
+    let src = "<?php\n$a = 'one';\n$b = \"two {$x[\"k\"]} $y\";\n$c = `ls $d`;\n$e = <<<SQL\nSELECT {$f}\nSQL;\n$g = 1; // 'not a string'\n$h = \"open";
+    let (tokens, _) = tokenize(src);
+    let ranges: Vec<&str> = string_literal_ranges(&tokens, TextSize::new(src.len() as u32))
+        .into_iter()
+        .map(|range| &src[range])
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            "'one'",
+            "\"two {$x[\"k\"]} $y\"",
+            "`ls $d`",
+            "<<<SQL\nSELECT {$f}\nSQL",
+            "\"open",
+        ]
+    );
+}

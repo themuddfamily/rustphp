@@ -578,6 +578,13 @@ pub struct EditorState {
         Vec<super::language_injections::Injection>,
     )>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
+    /// PHP string literal ranges of one document version (a lexical pass:
+    /// string-context features skip their parse of the file elsewhere).
+    php_strings: Option<(DocumentId, u64, Arc<Vec<TextRange>>)>,
+    /// Gutter ▶ lines of a PHP script, keyed by (document, version, path,
+    /// project root): test discovery lexes the whole file, and the gutter
+    /// asks every frame.
+    pub(crate) php_run_lines: Option<(DocumentId, u64, Option<PathBuf>, PathBuf, Vec<usize>)>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
     /// The text `syntax` was parsed from: the next reparse diffs against it
@@ -709,6 +716,8 @@ impl EditorState {
             temporary_injection: None,
             php_parameter_languages: Default::default(),
             php_injection_cache: None,
+            php_strings: None,
+            php_run_lines: None,
             injection_cache: None,
             syntax: None,
             syntax_text: String::new(),
@@ -1143,6 +1152,7 @@ impl EditorState {
         self.temporary_injection = Some(temporary);
         self.php_injection_cache = None;
         self.injection_cache = None;
+        self.injections = BackgroundSpans::default();
         self.highlight = None;
         Ok(())
     }
@@ -1150,6 +1160,7 @@ impl EditorState {
         self.temporary_injection = None;
         self.php_injection_cache = None;
         self.injection_cache = None;
+        self.injections = BackgroundSpans::default();
         self.highlight = None;
     }
     pub(crate) fn set_php_parameter_languages(
@@ -1162,6 +1173,7 @@ impl EditorState {
         self.php_parameter_languages = facts;
         self.php_injection_cache = None;
         self.injection_cache = None;
+        self.injections = BackgroundSpans::default();
         self.highlight = None;
     }
     /// Immutable validation uses exactly the editor's private facts and current
@@ -1198,6 +1210,11 @@ impl EditorState {
     pub(crate) fn current_injection(&mut self) -> Option<super::language_injections::Injection> {
         if self.language == Language::Php && !self.is_large_file() {
             let caret = self.primary().head();
+            // Injections live in string literals: elsewhere (most keystrokes)
+            // a lexical pass answers without parsing the file.
+            if !self.php_offset_in_string(caret) {
+                return None;
+            }
             return self
                 .php_injections()
                 .into_iter()
@@ -1250,6 +1267,30 @@ impl EditorState {
             .find(|i| i.content.contains_inclusive(caret))
         }
     }
+    /// Whether `offset` lies inside a PHP string literal (after its opening
+    /// quote, through its closing one), from a lexical pass cached per
+    /// document version.
+    pub(crate) fn php_offset_in_string(&mut self, offset: TextSize) -> bool {
+        let (document, version) = (self.doc.identity(), self.doc.version());
+        let ranges = match &self.php_strings {
+            Some((d, v, ranges)) if *d == document && *v == version => ranges.clone(),
+            _ => {
+                let text = self.doc.text();
+                let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+                let ranges = Arc::new(rustphp_syntax::php::string_literal_ranges(
+                    &tokens,
+                    TextSize::new(text.len() as u32),
+                ));
+                self.php_strings = Some((document, version, ranges.clone()));
+                ranges
+            }
+        };
+        let at = ranges.partition_point(|range| range.end() < offset);
+        ranges
+            .get(at)
+            .is_some_and(|range| range.start() < offset && offset <= range.end())
+    }
+
     /// The language injections of a PHP editor (cached per document version).
     pub(crate) fn php_injections(&mut self) -> Vec<super::language_injections::Injection> {
         if let Some((id, version, path, injections)) = &self.php_injection_cache {
@@ -1284,6 +1325,38 @@ impl EditorState {
                 {
                     return spans.clone();
                 }
+            }
+            // A large file's are found off the UI thread (discovery parses the
+            // whole file); meanwhile the newest result, moved through the
+            // edits since, stands in. A temporary injection is the user's
+            // explicit choice and shows at once.
+            if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES
+                && self.temporary_injection.is_none()
+            {
+                let (doc, preferences, path, facts) = (
+                    &self.doc,
+                    &self.preferences,
+                    &self.path,
+                    &self.php_parameter_languages,
+                );
+                return self
+                    .injections
+                    .spans_for(doc, "Language injections", || {
+                        let (text, preferences, path, facts) =
+                            (doc.text(), preferences.clone(), path.clone(), facts.clone());
+                        move || {
+                            super::language_injections::discover_php_with_context(
+                                &text,
+                                &preferences,
+                                path.as_deref(),
+                                &facts,
+                            )
+                            .iter()
+                            .flat_map(|i| super::language_injections::highlights(&text, i))
+                            .collect()
+                        }
+                    })
+                    .0;
             }
             let source = self.doc.text();
             let spans: Vec<Span> = self
@@ -1754,6 +1827,7 @@ impl EditorState {
         self.php_injection_cache = None;
         if self.language == Language::Php {
             self.injection_cache = None;
+            self.injections = BackgroundSpans::default();
         }
     }
 
@@ -3435,7 +3509,6 @@ impl BackgroundSpans {
     /// through the edits made since (see [`map_spans_through_edits`]). Starts the run `start` prepares
     /// (on the UI thread; the closure it returns runs in the background) when
     /// this version has no result and no run is in flight.
-    #[cfg(feature = "python")]
     fn spans_for<F>(
         &mut self,
         doc: &Document,

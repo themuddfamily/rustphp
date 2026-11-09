@@ -81,6 +81,12 @@ struct PhpCompletionJob {
 }
 
 impl PhpNativeUi {
+    /// A completion is being computed (or a newer request waits for it).
+    #[cfg(test)]
+    pub(super) fn completion_busy(&self) -> bool {
+        self.completion_job.is_some() || self.completion_pending.is_some()
+    }
+
     /// Drops the database (the next one is built with the current
     /// framework extensions).
     pub(super) fn reset(&mut self) {
