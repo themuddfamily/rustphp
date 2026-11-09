@@ -747,6 +747,112 @@ mod tests {
         ));
     }
 
+    /// `RUSTPHP_VAGRANT_ACCEPTANCE=1`: a real `vagrant up --provider=docker`
+    /// machine (see `vagrant_acceptance`) is probed through `vagrant ssh -c`
+    /// (version, ini files, Xdebug, `-d` options), and scripts in the project
+    /// run at their `/vagrant` paths, including from a mapped subdirectory.
+    #[test]
+    fn real_vagrant_docker_probe_and_mapped_run() {
+        use super::super::vagrant_acceptance::VagrantAcceptance;
+        if !VagrantAcceptance::enabled() {
+            return;
+        }
+        let base = std::env::var_os("RUSTPHP_DOCKER_SCRATCH")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+                    .join(".local/share/rustphp-tools/docker-scratch")
+            });
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("vagrant-probe-")
+            .tempdir_in(&base)
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // The guest's `vagrant` user writes into the synced folder.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let machine = VagrantAcceptance::up(&root).unwrap();
+        let mut php = machine.interpreter("Vagrant PHP");
+        php.options = vec![super::super::IniDirective::new("memory_limit", "77M")];
+        let info = probe(&php, &root).unwrap();
+        assert!(info.version.starts_with("8.3."), "{info:?}");
+        assert_eq!(info.sapi, "cli");
+        assert!(info.has_extension("json"));
+        assert_eq!(
+            info.ini_scan_dir.as_deref(),
+            Some("/usr/local/etc/php/conf.d")
+        );
+        assert!(
+            info.ini_scanned
+                .iter()
+                .any(|file| file.ends_with("docker-php-ext-xdebug.ini")),
+            "{info:?}"
+        );
+        let xdebug = info.xdebug.as_ref().expect("Xdebug in the box");
+        assert!(xdebug.version.starts_with('3'), "{xdebug:?}");
+        assert!(matches!(
+            probe_state(&php, &root),
+            InterpreterState::Valid(_)
+        ));
+        assert!(parse_phpinfo(&phpinfo_text(&php, &root).unwrap())
+            .iter()
+            .any(|s| s.title == "xdebug"));
+
+        // The Vagrantfile directory is synced to /vagrant: arguments and the
+        // working directory map onto it and `-d` options reach PHP.
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let script = "<?php echo getcwd(), '|', __FILE__, '|', ini_get('memory_limit'), '|', implode(',', array_slice($argv, 1));";
+        std::fs::write(root.join("sub/hello.php"), script).unwrap();
+        let run = |cwd: &Path| {
+            let line = php
+                .command_line(
+                    &root,
+                    &[
+                        root.join("sub/hello.php").to_string_lossy().into_owned(),
+                        "it's".into(),
+                        "$HOME".into(),
+                    ],
+                    Some(cwd),
+                )
+                .unwrap();
+            assert_eq!(line.program, Path::new("vagrant"));
+            assert_eq!(line.cwd.as_deref(), Some(root.as_path()));
+            let output = crate::probe::command_output(line.to_command(), REMOTE_TIMEOUT).unwrap();
+            String::from_utf8_lossy(&output).into_owned()
+        };
+        assert_eq!(run(&root), "/vagrant|/vagrant/sub/hello.php|77M|it's,$HOME");
+        assert_eq!(
+            run(&root.join("sub")),
+            "/vagrant/sub|/vagrant/sub/hello.php|77M|it's,$HOME"
+        );
+        // A file the guest writes into /vagrant appears in the project.
+        let written = output_with_askpass_helper(
+            &php,
+            &root,
+            &[
+                "-r",
+                "var_export(file_put_contents('/vagrant/from-guest.txt', 'guest'));",
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(written, "5");
+        assert_eq!(
+            std::fs::read_to_string(root.join("from-guest.txt")).unwrap(),
+            "guest"
+        );
+        drop(machine);
+        // Destroyed: the interpreter is reported invalid instead of hanging.
+        assert!(matches!(
+            probe_state(&php, &root),
+            InterpreterState::Invalid(_)
+        ));
+    }
+
     /// `RUSTPHP_SSH_ACCEPTANCE=1`: password authentication against a real
     /// sshd without a TTY. The password is typed through the askpass bridge
     /// from the password safe; a wrong saved password fails after one attempt.

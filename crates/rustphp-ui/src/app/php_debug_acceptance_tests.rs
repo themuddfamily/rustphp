@@ -16,6 +16,11 @@
 //!   with `RUSTPHP_SSH_ACCEPTANCE_KEY` and
 //!   `RUSTPHP_SSH_ACCEPTANCE_SHARED=<local dir>=<remote dir>`, a directory the
 //!   sshd host (PHP + Xdebug, `AllowTcpForwarding yes`) sees at `<remote dir>`.
+//! * `RUSTPHP_VAGRANT_ACCEPTANCE=1` (see
+//!   `rustphp_project::php::vagrant_acceptance`): `vagrant` with the docker
+//!   provider and the `rustphp-vagrant-php:8.3` box image (built on demand);
+//!   the project is created under `RUSTPHP_DOCKER_SCRATCH`. Under WSL run the
+//!   test in a mount namespace that hides the WSL marker of `/proc/version`.
 //! * `RUSTPHP_PHPUNIT_FIXTURE`: a directory with `vendor/bin/phpunit`
 //!   (PHPUnit 11; default `~/.local/share/rustphp-tools/p3-debug-fixtures/phpunit`).
 //! * `RUSTPHP_LIVE_TEMPLATE_DEBUG=1` with the Laravel / Symfony skeletons
@@ -863,6 +868,43 @@ fn ssh_interpreter_debugs_a_script_and_a_phpunit_test_through_a_reverse_forward(
     );
     debug_phpunit_through(&mut app, &dir.0, &name);
     app.toggle_php_listening();
+}
+
+/// A PHP script and a PHPUnit test debugged through a Vagrant interpreter (a
+/// real `vagrant up --provider=docker` machine whose Vagrantfile directory is
+/// the project, synced to `/vagrant`): `vagrant ssh` owns the `-R` reverse
+/// forward of the IDE's loopback listener, Xdebug in the guest connects to its
+/// own loopback and `/vagrant` paths map back to the project.
+#[test]
+fn vagrant_interpreter_debugs_a_script_and_a_phpunit_test_through_a_reverse_forward() {
+    use rustphp_project::php::vagrant_acceptance::VagrantAcceptance;
+    if !VagrantAcceptance::enabled() {
+        return;
+    }
+    let dir = Scratch::new("p3-vagrant-debug");
+    if phpunit_project(&dir.0).is_none() {
+        return;
+    }
+    let machine = VagrantAcceptance::up(&dir.0).unwrap();
+    let name = save_interpreter(&dir.0, machine.interpreter("Vagrant Xdebug"));
+    let mut app = debug_app(&dir.0);
+    app.settings_ui.php.project.debug.accept_external = false;
+    debug_script_through(&mut app, &dir.0, &name);
+    let commands = app
+        .run_panel
+        .sessions
+        .iter()
+        .map(|s| s.command_line.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        commands.iter().any(|c| c.contains("vagrant ssh -c")
+            && c.contains("-R")
+            && c.contains("ExitOnForwardFailure")),
+        "vagrant ssh owns the reverse forward: {commands:?}"
+    );
+    debug_phpunit_through(&mut app, &dir.0, &name);
+    app.toggle_php_listening();
+    drop(machine);
 }
 
 /// A PHP script and a PHPUnit test debugged through a Docker Compose service
