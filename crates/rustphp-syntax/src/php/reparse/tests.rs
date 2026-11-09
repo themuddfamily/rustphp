@@ -338,12 +338,78 @@ fn file_runs_fall_back_without_two_proven_clean_guards() {
         ("<?php $bad=; $a=0; $b=1; $c=2;", "$b", 2, "$new"),
     ] {
         let at = text.find(needle).unwrap();
-        assert_eq!(
-            check(text, at, at + removed, inserted),
-            ReparseKind::Full,
-            "{text}"
+        // No file run; a tail run to the end of the file (exact by `check`)
+        // is still allowed after an unchanged clean guard.
+        let kind = check(text, at, at + removed, inserted);
+        assert!(
+            matches!(kind, ReparseKind::Full | ReparseKind::FileTail),
+            "{text}: {kind:?}"
         );
     }
+}
+
+/// Typing at the end of a long top-level script (the performance driver's
+/// `x` and Backspace) re-parses only the tail after the last unchanged
+/// statement, also when the typed text needs parser recovery.
+#[test]
+fn typing_at_the_end_of_a_script_reparses_the_file_tail() {
+    let script: String = std::iter::once("<?php\n".to_string())
+        .chain((0..200).map(|i| format!("$value_{i:04} = {i};\n")))
+        .collect();
+    let end = script.len();
+    assert_eq!(check(&script, end, end, "x"), ReparseKind::FileTail);
+    let typed = format!("{script}x");
+    assert_eq!(check(&typed, end, end + 1, ""), ReparseKind::FileTail);
+    assert_eq!(check(&script, end, end, "$y = 1;"), ReparseKind::FileTail);
+    assert_eq!(check(&script, end, end, "if ($a) {"), ReparseKind::FileTail);
+    // Recovery before the guard may depend on the whole file.
+    let broken = script.replacen("$value_0001 = 1;", "$value_0001 = ;", 1);
+    let end = broken.len();
+    assert_eq!(check(&broken, end, end, "x"), ReparseKind::Full);
+    // The first statement has no guard before it.
+    assert_eq!(check("<?php $a = 1;", 6, 6, "x"), ReparseKind::Full);
+}
+
+/// Random edits near the end of scripts (inside the last statements and
+/// after them) give exactly the full parse.
+#[test]
+fn random_edits_at_the_end_of_scripts_match_full_parses() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let base: String = std::iter::once("<?php\nnamespace App;\nuse Foo\\Bar;\n".to_string())
+        .chain((0..40).map(|i| match i % 4 {
+            0 => format!("$v{i} = {i};\n"),
+            1 => format!("function f{i}($a) {{ return $a + {i}; }}\n"),
+            2 => format!("if ($v{i}) {{ echo 'x'; }} else {{ $w = [1, 2]; }}\n"),
+            _ => format!("class C{i} {{ public function m() {{}} }}\n"),
+        }))
+        .collect();
+    let mut text = base.clone();
+    let mut kinds = std::collections::HashMap::new();
+    for _ in 0..2000 {
+        let len = text.len();
+        let mut start = len - rng.below(len.min(80) + 1);
+        while !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = (start + rng.below(6)).min(len);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let inserted = match rng.below(3) {
+            0 => "",
+            _ => SNIPPETS[rng.below(SNIPPETS.len())],
+        };
+        let kind = check(&text, start, end, inserted);
+        *kinds.entry(kind).or_insert(0usize) += 1;
+        text.replace_range(start..end, inserted);
+        if rng.below(100) == 0 || text.len() > 2 * base.len() {
+            text = base.clone();
+        }
+    }
+    assert!(
+        kinds.get(&ReparseKind::FileTail).copied().unwrap_or(0) > 100,
+        "{kinds:?}"
+    );
 }
 
 #[test]
@@ -360,12 +426,14 @@ fn file_runs_preserve_lexer_options_and_lexical_diagnostics() {
     assert_eq!(new.green(), full.green());
     assert_eq!(new.errors(), full.errors());
     assert_eq!(new.lexed().options(), options);
-    // Even malformed lexical edits must retain exact diagnostics via fallback.
+    // Even malformed lexical edits (a string opened to the end of the
+    // file) retain exact diagnostics, via the file tail.
     let at = text.find("$value").unwrap();
     let bad = format!("{}'{}", &text[..at], &text[at..]);
     let (new, kind) = reparse_text(&old, text, &bad);
     let full = crate::php::parse_with(&bad, options);
-    assert_eq!(kind, ReparseKind::Full);
+    assert_eq!(kind, ReparseKind::FileTail);
+    assert_eq!(new.lexed().options(), options);
     assert_eq!(new.green(), full.green());
     assert_eq!(new.errors(), full.errors());
 }

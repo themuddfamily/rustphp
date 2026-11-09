@@ -244,6 +244,12 @@ impl InputPlayer {
         self.finished
     }
 
+    /// Seconds until the step after a `wait` is due at `now` (0 when one is
+    /// due now): the host repaints then, not every frame of the wait.
+    pub fn due_in(&self, now: f64) -> f64 {
+        (self.wait_until - now).max(0.0)
+    }
+
     /// Applies the next step to `raw`; returns true while more steps remain.
     pub fn feed(&mut self, raw: &mut RawInput) -> bool {
         let now = raw.time.unwrap_or(0.0);

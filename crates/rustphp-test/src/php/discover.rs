@@ -198,7 +198,34 @@ fn doc_tags(doc: &str, tag: &str) -> Vec<String> {
 }
 
 /// PHPUnit test classes and methods of a file (`rel` is the file's id part).
+/// Whether `source` contains one of `words` (ASCII case-insensitive, as PHP
+/// keywords and function names are) as a whole identifier. A conservative
+/// pre-check: a file without them has no tests, and is not lexed.
+fn mentions_word(source: &str, words: &[&str]) -> bool {
+    let bytes = source.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut start = None;
+    for (i, &b) in bytes.iter().chain(std::iter::once(&b' ')).enumerate() {
+        match (ident(b), start) {
+            (true, None) => start = Some(i),
+            (false, Some(from)) => {
+                let word = &bytes[from..i];
+                if words.iter().any(|w| word.eq_ignore_ascii_case(w.as_bytes())) {
+                    return true;
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn discover_phpunit(source: &str, rel: &str) -> Vec<(PhpTest, Vec<PhpTest>)> {
+    // Test methods live in classes.
+    if !mentions_word(source, &["class"]) {
+        return Vec::new();
+    }
     let tokens = tokens(source);
     let mut namespace = String::new();
     let mut out = Vec::new();
@@ -451,6 +478,10 @@ fn pest_modifiers(
 /// `describe('group')` blocks; `->with(…)` marks datasets. Literal `->group`
 /// modifiers and file-level `uses()->group(…)` annotate each discovered test.
 pub fn discover_pest(source: &str, rel: &str) -> Vec<PhpTest> {
+    // Pest tests are `it(…)`, `test(…)` and `describe(…)` calls.
+    if !mentions_word(source, &["it", "test", "describe"]) {
+        return Vec::new();
+    }
     let tokens = tokens(source);
     let mut out = Vec::new();
     let mut file_groups = Vec::new();
@@ -744,6 +775,24 @@ pub fn discover_php_project(root: &Path) -> Vec<TestItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole-word pre-check skips only files that cannot hold tests:
+    /// keywords in any case still reach the lexer, parts of longer names
+    /// do not count.
+    #[test]
+    fn files_without_test_words_are_not_lexed_and_keywords_in_any_case_are() {
+        assert!(!mentions_word("<?php $classic = 1; $results = 2;", &["class"]));
+        assert!(mentions_word("<?php CLASS FooTest extends TestCase {}", &["class"]));
+        assert!(!mentions_word("<?php $item = $edit_test2;", &["it", "test"]));
+        assert!(mentions_word("<?php IT ('works', fn () => 1);", &["it", "test"]));
+        let script: String = (0..200).map(|i| format!("$value_{i:04} = {i};\n")).collect();
+        assert!(discover_phpunit(&format!("<?php\n{script}"), "a.php").is_empty());
+        assert!(discover_pest(&format!("<?php\n{script}"), "a.php").is_empty());
+        let pest = "<?php\ntest('adds', function () {\n    expect(1)->toBe(1);\n});\n";
+        assert_eq!(discover_pest(pest, "tests/A.php").len(), 1);
+        let unit = "<?php\nfinal class ATest extends \\PHPUnit\\Framework\\TestCase {\n    public function testIt(): void {}\n}\n";
+        assert_eq!(discover_phpunit(unit, "tests/ATest.php").len(), 1);
+    }
 
     const PHPUNIT: &str = r#"<?php
 namespace Tests\Unit;

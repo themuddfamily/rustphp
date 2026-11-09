@@ -120,7 +120,13 @@ mod trust_tests {
         let handle = rustphp_core::TaskManager::global()
             .task("obsolete PHP inspection fixture")
             .hidden()
-            .spawn(|_| Ok((Vec::new(), Vec::new())));
+            .spawn(|progress| {
+                // Running until cancelled: the obsolete worker is mid-run.
+                while !progress.token().is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok((Vec::new(), Vec::new()))
+            });
         let token = handle.token().clone();
         app.php_inspections.job = Some((path, document, version + 1, None, 77, handle));
         crate::performance_trace::take_recorded();
@@ -138,6 +144,83 @@ mod trust_tests {
             .any(|(kind, data)| {
                 kind == "analysis_cancel" && data["id"] == 77 && data["language"] == "php"
             }));
+    }
+
+    /// An obsolete worker that already ended (the edit arrived in the same
+    /// frame as its result) is discarded, not cancelled: no cancellation
+    /// event claims to have interrupted it.
+    #[test]
+    fn an_obsolete_worker_that_already_ended_is_discarded_without_a_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("source.php");
+        std::fs::write(&path, "<?php $value = 1;\n").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        let now = 100.0;
+        app.last_edit_time = now;
+        app.php_inspections_tick(index, now, None);
+        let document = app.tabs[index].state.doc.identity();
+        let version = app.tabs[index].state.doc.version();
+        let handle = rustphp_core::TaskManager::global()
+            .task("finished PHP inspection fixture")
+            .hidden()
+            .spawn(|_| Ok((Vec::new(), Vec::new())));
+        let ready = handle.token().clone();
+        // The task leaves the running list after its result is sent: ready,
+        // not yet collected.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while rustphp_core::TaskManager::global().is_running(handle.id()) {
+            assert!(std::time::Instant::now() < deadline, "the fixture task never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        app.php_inspections.job = Some((path, document, version + 1, None, 78, handle));
+        crate::performance_trace::take_recorded();
+        app.php_inspections_tick(index, now, None);
+        assert!(app.php_inspections.job.is_none());
+        assert!(!ready.is_cancelled(), "finished work is not cancelled");
+        assert!(!crate::performance_trace::take_recorded()
+            .iter()
+            .any(|(kind, data)| kind == "analysis_cancel" && data["id"] == 78));
+    }
+
+    /// A completion lookup being computed has the CPU first: the current
+    /// document's running inspection is cancelled and none starts until the
+    /// lookup is in; then inspection resumes.
+    #[test]
+    fn a_pending_completion_pauses_php_inspections() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("source.php");
+        std::fs::write(&path, "<?php $value = 1;\n").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.last_edit_time = 0.0;
+        app.php_native.set_completion_pending_for_tests(true);
+        app.php_inspections_tick(index, 100.0, None);
+        assert!(!app.php_inspections.busy(), "no inspection starts during a lookup");
+        let document = app.tabs[index].state.doc.identity();
+        let version = app.tabs[index].state.doc.version();
+        let handle = rustphp_core::TaskManager::global()
+            .task("running PHP inspection fixture")
+            .hidden()
+            .spawn(|progress| {
+                while !progress.token().is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok((Vec::new(), Vec::new()))
+            });
+        let token = handle.token().clone();
+        let generation = app.php_inspections_generation_for_tests();
+        app.php_inspections.job = Some((path, document, version, generation, 79, handle));
+        app.php_inspections_tick(index, 100.0, None);
+        assert!(token.is_cancelled(), "the running inspection yields to the lookup");
+        assert!(!app.php_inspections.busy());
+        app.php_native.set_completion_pending_for_tests(false);
+        app.php_inspections_tick(index, 100.0, None);
+        assert!(app.php_inspections.busy(), "inspection resumes after the lookup");
     }
 
     #[test]
@@ -253,8 +336,20 @@ pub(super) fn fold_import_choices(fixes: Vec<QuickFix>) -> (Vec<QuickFix>, Vec<Q
 }
 
 impl PhpInspections {
+    /// An inspection worker runs (or its result waits to be collected).
+    #[cfg(test)]
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Stops the worker in flight. A worker that already ended (its result
+    /// not yet collected) is not cancelled: its result is discarded, and no
+    /// cancellation is recorded for work that was not interrupted.
     pub(super) fn cancel_pending(&mut self) {
-        if let Some((_, _, _, _, measurement, handle)) = self.job.take() {
+        if let Some((_, _, _, _, measurement, mut handle)) = self.job.take() {
+            if handle.try_result().is_some() {
+                return;
+            }
             crate::performance_trace::event(
                 "analysis_cancel",
                 serde_json::json!({"id": measurement, "language": "php"}),
@@ -451,6 +546,13 @@ impl IdeApp {
         .ok()
     }
 
+    /// The index generation a PHP (not Blade) inspection runs against now.
+    #[cfg(test)]
+    pub(super) fn php_inspections_generation_for_tests(&self) -> Option<u64> {
+        (self.settings.php_language_server.native_inspections && self.php_index.current().is_some())
+            .then(|| self.php_index.generation() * 2 + u64::from(!self.project_safe_mode()))
+    }
+
     /// Per frame (from `sync_analysis`): inspects the active PHP editor `i`
     /// (spelling too, with `dictionary`).
     pub(super) fn php_inspections_tick(
@@ -570,6 +672,14 @@ impl IdeApp {
                 }
                 return;
             }
+            // A completion lookup being computed has the CPU first: the
+            // running inspection is cancelled (and restarts after it).
+            if self.php_native.completion_busy() {
+                self.php_inspections.cancel_pending();
+            }
+            return;
+        }
+        if self.php_native.completion_busy() {
             return;
         }
         let delay = self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0;
@@ -659,6 +769,7 @@ impl IdeApp {
                         None => Vec::new(),
                     }
                 };
+                progress.check()?;
                 let typos = dictionary
                     .map(|dictionary| {
                         let source = session

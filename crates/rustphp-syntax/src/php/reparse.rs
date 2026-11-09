@@ -22,7 +22,13 @@
 //!    unchanged sibling guards. Both guards must parse identically, the lexer
 //!    must resynchronize inside the run, and the run must be free of parser
 //!    recovery. Unchanged siblings (including the guards) retain their greens.
-//! 4. [`ReparseKind::Full`]: otherwise, including unproven boundaries,
+//! 4. [`ReparseKind::FileTail`]: a file-level run from an unchanged sibling
+//!    guard to the end of the file (typing at the end of a script). The end
+//!    of the file is the run's other boundary: the run sees exactly the
+//!    tokens the full parse sees from the guard on, so parser recovery inside
+//!    it is allowed, provided every recovery of the old parse lay after the
+//!    guard (an earlier one may depend on the whole file).
+//! 5. [`ReparseKind::Full`]: otherwise, including unproven boundaries,
 //!    lexical-state changes across guards, parser recovery and depth limits.
 
 use std::sync::Arc;
@@ -52,6 +58,9 @@ pub enum ReparseKind {
     Block,
     /// A guarded file-level statement run was re-parsed.
     FileRun,
+    /// The file-level statements from an unchanged guard to the end of the
+    /// file were re-parsed.
+    FileTail,
     /// The whole text was parsed again (after an incremental re-lex).
     Full,
 }
@@ -109,9 +118,13 @@ pub fn reparse_with_kind(
     ) {
         return (parse, ReparseKind::Block);
     }
-    if let Some(parse) = reparse_file_run(old, &lexed, relexed, edit_range, inserted_len, new_text)
+    if let Some(parse) =
+        reparse_file_run(old, &lexed, relexed.clone(), edit_range, inserted_len, new_text)
     {
         return (parse, ReparseKind::FileRun);
+    }
+    if let Some(parse) = reparse_file_tail(old, &lexed, relexed, edit_range, new_text) {
+        return (parse, ReparseKind::FileTail);
     }
     (parse_lexed(new_text, lexed), ReparseKind::Full)
 }
@@ -297,6 +310,61 @@ fn reparse_file_run(
             .map(|c| c.to_owned()),
     );
     Some(PhpParse::new(green, Vec::new(), Arc::new(lexed.clone())))
+}
+
+/// Strategy 4: the file-level statements from the last unchanged sibling
+/// before the edit (the guard) to the end of the file. The guard must parse
+/// identically and no old parser diagnostic may lie before its end; the
+/// run's own diagnostics (recovery included) are the full parse's from the
+/// guard on, since the run reaches the same end of file.
+fn reparse_file_tail(
+    old: &PhpParse,
+    lexed: &PhpLexed,
+    relexed: std::ops::Range<usize>,
+    edit: TextRange,
+    text: &str,
+) -> Option<PhpParse> {
+    let root = old.syntax_node();
+    let children = root.children_with_tokens().collect::<Vec<_>>();
+    let (left_index, left) = children.iter().enumerate().rev().find_map(|(i, child)| {
+        let node = child.as_node()?;
+        (node.text_range().end() <= edit.start()).then_some((i, node))
+    })?;
+    let start = left.text_range().start();
+    if old
+        .parse_errors()
+        .iter()
+        .any(|error| error.range.start() < left.text_range().end())
+    {
+        return None;
+    }
+    let tokens = lexed.tokens();
+    let first = tokens.partition_point(|t| t.range.start() < start);
+    if first >= tokens.len() || tokens[first].range.start() != start || relexed.start < first {
+        return None;
+    }
+    let (run, errors, depth) = parse_file_run(text, &tokens[first..]);
+    let end = TextSize::new(text.len() as u32);
+    if depth >= MAX_DEPTH || run.text_len() != end - start {
+        return None;
+    }
+    let parsed = PhpSyntaxNode::new_root(run.clone());
+    let first_node = parsed.children().next()?;
+    if first_node.text_range().start() != TextSize::new(0) || first_node.green() != left.green() {
+        return None;
+    }
+    // The guard itself parsed cleanly (its diagnostics would be the old ones).
+    if errors
+        .iter()
+        .any(|error| error.range.start() < left.text_range().end())
+    {
+        return None;
+    }
+    let green = root.green().splice_children(
+        left_index + 1..children.len(),
+        run.children().skip(1).map(|c| c.to_owned()),
+    );
+    Some(PhpParse::new(green, errors, Arc::new(lexed.clone())))
 }
 
 /// The braced lists that can be re-parsed alone: node kind and loop.

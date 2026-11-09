@@ -221,6 +221,8 @@ mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
 mod idle_repaint_tests;
+#[cfg(test)]
+mod php_typing_latency_tests;
 mod image_grid;
 #[cfg(test)]
 mod implementation_navigation_tests;
@@ -2714,12 +2716,21 @@ impl IdeApp {
                 .as_ref()
                 .map(|p| p.root.clone())
                 .unwrap_or_default();
-            let tab = &self.tabs[i];
-            let path = tab.state.path.clone().unwrap_or_default();
-            return crate::run_context::php_gutter_targets(&root, &path, &tab.state.doc.text())
-                .into_iter()
-                .map(|(line, _)| line)
-                .collect();
+            let state = &mut self.tabs[i].state;
+            let key = (state.doc.identity(), state.doc.version(), state.path.clone());
+            if let Some((document, version, path, cached_root, lines)) = &state.php_run_lines {
+                if (*document, *version, path) == (key.0, key.1, &key.2) && *cached_root == root {
+                    return lines.clone();
+                }
+            }
+            let path = state.path.clone().unwrap_or_default();
+            let lines: Vec<usize> =
+                crate::run_context::php_gutter_targets(&root, &path, &state.doc.text())
+                    .into_iter()
+                    .map(|(line, _)| line)
+                    .collect();
+            state.php_run_lines = Some((key.0, key.1, key.2, root, lines.clone()));
+            return lines;
         }
         if tab.state.language != Language::Python
             || tab
@@ -13651,7 +13662,11 @@ impl eframe::App for IdeApp {
             // focused (see `InputPlayer::feed`) and marks the smoke session.
             let was_running = !p.is_finished();
             if p.feed(raw_input) {
-                ctx.request_repaint();
+                // During a `wait` the next step is due later: one frame then,
+                // not a frame per display refresh (a scripted measurement
+                // must not keep a software renderer busy meanwhile).
+                let due = p.due_in(raw_input.time.unwrap_or(0.0));
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(due));
             } else if was_running {
                 log::info!("smoke: input script finished");
                 ctx.request_repaint();
@@ -13676,6 +13691,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::performance_trace::repaint_causes(ui.ctx());
         if !self.coordinated_quit_active() && !self.coordinated_quit_committed {
             self.refresh_project_trust();
         }
@@ -14530,7 +14546,19 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
         if let Some(path) = self.screenshot_path.clone() {
-            ctx.request_repaint();
+            // Performance runs opt in to an adaptive capture: wait for the
+            // whole input script (a slow UI takes longer to replay it) up to
+            // an explicit deadline under the wrapper's own timeout.
+            let await_script = std::env::var_os("RUSTPHP_SMOKE_AWAIT_SCRIPT").is_some();
+            if await_script && self.input_player.as_ref().is_some_and(|p| !p.is_finished()) {
+                // No capture before the script ends, and the player schedules
+                // the frames its steps need: a frame per refresh meanwhile
+                // would load the measured IDE with renders a user session
+                // never makes (the deadline below is still checked).
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            } else {
+                ctx.request_repaint();
+            }
             // Capture once the UI has settled (semantic analysis is debounced,
             // and it and Find in Files run in the background).
             // Keep normal smoke runs' 20s deadline, while allowing explicitly
@@ -14540,10 +14568,6 @@ impl eframe::App for IdeApp {
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|delay| delay.is_finite() && (0.0..=90.0).contains(delay))
                 .unwrap_or(2.5);
-            // Performance runs opt in to an adaptive capture: wait for the
-            // whole input script (a slow UI takes longer to replay it) up to
-            // an explicit deadline under the wrapper's own timeout.
-            let await_script = std::env::var_os("RUSTPHP_SMOKE_AWAIT_SCRIPT").is_some();
             let screenshot_deadline = std::env::var("RUSTPHP_SMOKE_DEADLINE")
                 .ok()
                 .and_then(|value| value.parse::<f64>().ok())

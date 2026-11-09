@@ -69,7 +69,9 @@ pub(super) struct PhpNativeUi {
 /// A native PHP completion computed by a worker thread for one exact
 /// editor state; the popup opens only if the editor is still in it.
 struct PhpCompletionJob {
-    result: std::sync::mpsc::Receiver<completion::PhpCompletion>,
+    /// A hidden background task: the task manager repaints the UI when it
+    /// ends, so no frames are spent polling for it meanwhile.
+    result: rustphp_core::TaskHandle<completion::PhpCompletion>,
     view: egui::Id,
     version: u64,
     caret: TextSize,
@@ -81,6 +83,18 @@ struct PhpCompletionJob {
 }
 
 impl PhpNativeUi {
+    /// A completion is being computed (or a newer request waits for it):
+    /// background analyses of the editor wait (the lookup has the CPU).
+    /// Tests: a completion request waits for the one in flight.
+    #[cfg(test)]
+    pub(super) fn set_completion_pending_for_tests(&mut self, pending: bool) {
+        self.completion_pending = pending.then_some((true, false));
+    }
+
+    pub(super) fn completion_busy(&self) -> bool {
+        self.completion_job.is_some() || self.completion_pending.is_some()
+    }
+
     /// Drops the database (the next one is built with the current
     /// framework extensions).
     pub(super) fn reset(&mut self) {
@@ -288,11 +302,11 @@ impl IdeApp {
             self.php_native.completion_pending = Some((explicit, smart));
             return true;
         }
-        let (send, receive) = std::sync::mpsc::channel();
         let job_text = text.clone();
-        let spawned = std::thread::Builder::new()
-            .name("php-completion".into())
-            .spawn(move || {
+        let receive = rustphp_core::TaskManager::global()
+            .task("PHP completion")
+            .hidden()
+            .spawn(move |_| {
                 let started = std::time::Instant::now();
                 let result = completion::complete(&db, &path, &job_text, offset, &options);
                 if std::env::var("RUSTPHP_DEBUG_COMPLETION").is_ok() {
@@ -302,11 +316,8 @@ impl IdeApp {
                         started.elapsed()
                     );
                 }
-                let _ = send.send(result);
+                Ok(result)
             });
-        if spawned.is_err() {
-            return false;
-        }
         let tab = &self.tabs[i];
         self.php_native.completion_job = Some(PhpCompletionJob {
             result: receive,
@@ -324,18 +335,20 @@ impl IdeApp {
 
     /// Each frame: shows a finished background completion if its editor is
     /// still where it was requested, else drops it (and issues the request
-    /// made meanwhile). Keeps frames coming while the job runs.
+    /// made meanwhile). The job's end wakes the UI (no polling frames).
     pub(super) fn poll_php_completion(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.php_native.completion_job else {
+        let Some(job) = self.php_native.completion_job.as_mut() else {
             return;
         };
-        let result = match job.result.try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(4));
+        let result = match job.result.try_result() {
+            Some(Ok(result)) => result,
+            None => {
+                // The task's end repaints the UI; this only guards against
+                // a missed wake-up.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            Some(Err(_)) => {
                 self.php_native.completion_job = None;
                 return;
             }
@@ -846,6 +859,52 @@ mod tests {
         wait(&mut app);
         assert!(app.completion.visible);
         assert_eq!(app.completion.caret, TextSize::new(at as u32));
+    }
+
+    /// While the completion task runs, frames are not kept coming to poll
+    /// for it (each would cost a full repaint while the engine needs the
+    /// CPU): the task's end wakes the UI.
+    #[test]
+    fn a_running_completion_does_not_keep_frames_coming() {
+        let script = super::super::php_typing_latency_tests::driver_script();
+        let (mut app, _dir) = php_app(&script);
+        app.php_native.async_in_tests = true;
+        let ctx = egui::Context::default();
+        // egui's first passes schedule their own repaint.
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        caret_at(&mut app, script.len());
+        assert!(app.open_php_completion(true, false));
+        let poll = |app: &mut IdeApp| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.poll_php_completion(ui.ctx())
+            });
+            let delay = output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+            output.drop_without_applying_deltas();
+            delay
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut pending_polls = 0;
+        loop {
+            let delay = poll(&mut app);
+            if !app.php_native.completion_busy() {
+                break;
+            }
+            pending_polls += 1;
+            assert!(
+                delay >= std::time::Duration::from_millis(50),
+                "polling a running completion asked for a frame after {delay:?}"
+            );
+            assert!(std::time::Instant::now() < deadline, "completion worker hung");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(pending_polls > 0, "the 5,000-line completion finished at once");
+        assert!(app.completion.visible);
     }
 
     #[test]

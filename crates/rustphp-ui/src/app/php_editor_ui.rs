@@ -83,7 +83,7 @@ struct PhpDocProviderKey {
 /// are computed for and where they arrive.
 type HintsJob = (
     (rustphp_text::DocumentId, u64, u64),
-    std::sync::mpsc::Receiver<Vec<rustphp_semantic::features::InlayHint>>,
+    rustphp_core::TaskHandle<Vec<rustphp_semantic::features::InlayHint>>,
 );
 
 #[derive(Default)]
@@ -108,6 +108,14 @@ pub(super) struct PhpEditorUi {
     reader_generation: Option<u64>,
     reader_overlays: std::collections::HashMap<PathBuf, (rustphp_text::DocumentId, u64)>,
     reader_revision: u64,
+}
+
+impl PhpEditorUi {
+    /// Inlay hints are being computed off the UI thread.
+    #[cfg(test)]
+    pub(super) fn hints_busy(&self) -> bool {
+        self.hints_job.is_some()
+    }
 }
 
 fn indent_unit(options: &EditOptions) -> String {
@@ -212,23 +220,23 @@ impl IdeApp {
         };
         let key = (identity, version, self.php_index.generation());
         // A finished background computation: kept only for the current text.
-        if let Some((for_key, result)) = &self.php_editor.hints_job {
-            match result.try_recv() {
-                Ok(found) => {
+        if let Some((for_key, result)) = &mut self.php_editor.hints_job {
+            match result.try_result() {
+                Some(Ok(found)) => {
                     if *for_key == key {
                         self.tabs[i].state.inlay_hints = found;
                     }
                     self.php_editor.hints_job = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.php_editor.hints_job = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Some(Err(_)) => self.php_editor.hints_job = None,
+                None => {}
             }
         }
         if native
             && self.php_editor.hints_for != Some(key)
             && self.php_editor.hints_job.is_none()
+            // A completion being computed has the CPU first.
+            && !self.php_native.completion_busy()
             && now - self.last_edit_time
                 > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
         {
@@ -241,20 +249,17 @@ impl IdeApp {
                     .unwrap_or_else(|| PathBuf::from("untitled.php"));
                 let db = self.php_db();
                 db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
-                if cfg!(test) {
+                if cfg!(test) && !self.php_native.async_in_tests {
                     self.tabs[i].state.inlay_hints = hints::inlay_hints(&db, &path, options);
                 } else {
                     // Off the UI thread: a long script's analysis never
-                    // delays typing; a stale result is dropped above.
-                    let (send, receive) = std::sync::mpsc::channel();
-                    let spawned = std::thread::Builder::new()
-                        .name("php-inlay-hints".into())
-                        .spawn(move || {
-                            let _ = send.send(hints::inlay_hints(&db, &path, options));
-                        });
-                    if spawned.is_ok() {
-                        self.php_editor.hints_job = Some((key, receive));
-                    }
+                    // delays typing; a stale result is dropped above. The
+                    // task's end repaints the UI to show the hints.
+                    let handle = rustphp_core::TaskManager::global()
+                        .task("PHP inlay hints")
+                        .hidden()
+                        .spawn(move |_| Ok(hints::inlay_hints(&db, &path, options)));
+                    self.php_editor.hints_job = Some((key, handle));
                 }
             } else {
                 self.tabs[i].state.inlay_hints = Vec::new();

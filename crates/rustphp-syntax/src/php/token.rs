@@ -419,3 +419,74 @@ pub(crate) fn cast(lower: &str) -> Option<PhpTokenKind> {
         _ => return None,
     })
 }
+
+/// The ranges of the string literals in `tokens` (from [`super::tokenize`]
+/// of a text `len` long): single-quoted and plain double-quoted strings,
+/// interpolated double-quoted and backtick strings and heredocs/nowdocs
+/// from their opening to their closing token (an unterminated one runs to
+/// the end of the text). Strings nested in an interpolation lie inside
+/// their outer string's range and are not listed separately.
+///
+/// A lexical answer to "is this offset inside a string?" that needs no
+/// parse: string-context features (language injections, ORM and framework
+/// references) skip their whole-file analysis elsewhere.
+pub fn string_literal_ranges(tokens: &[PhpToken], len: TextSize) -> Vec<TextRange> {
+    #[derive(PartialEq)]
+    enum Open {
+        Quote,
+        Backtick,
+        Heredoc,
+    }
+    // Open strings, innermost last, with the `{` depth of the interpolation
+    // in progress inside each.
+    let mut stack: Vec<(TextSize, Open, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for token in tokens {
+        let Some((_, open, braces)) = stack.last_mut() else {
+            match token.kind {
+                PhpTokenKind::ConstantEncapsedString => out.push(token.range),
+                PhpTokenKind::DoubleQuote => stack.push((token.range.start(), Open::Quote, 0)),
+                PhpTokenKind::Backtick => stack.push((token.range.start(), Open::Backtick, 0)),
+                PhpTokenKind::StartHeredoc => {
+                    stack.push((token.range.start(), Open::Heredoc, 0))
+                }
+                _ => {}
+            }
+            continue;
+        };
+        let closes = *braces == 0
+            && matches!(
+                (token.kind, &*open),
+                (PhpTokenKind::DoubleQuote, Open::Quote)
+                    | (PhpTokenKind::Backtick, Open::Backtick)
+                    | (PhpTokenKind::EndHeredoc, Open::Heredoc)
+            );
+        if closes {
+            let (start, _, _) = stack.pop().unwrap();
+            if stack.is_empty() {
+                out.push(TextRange::new(start, token.range.end()));
+            }
+            continue;
+        }
+        match token.kind {
+            PhpTokenKind::CurlyOpen | PhpTokenKind::DollarOpenCurlyBraces => *braces += 1,
+            PhpTokenKind::LBrace if *braces > 0 => *braces += 1,
+            PhpTokenKind::RBrace if *braces > 0 => *braces -= 1,
+            // A string inside an interpolated expression.
+            PhpTokenKind::DoubleQuote if *braces > 0 => {
+                stack.push((token.range.start(), Open::Quote, 0))
+            }
+            PhpTokenKind::Backtick if *braces > 0 => {
+                stack.push((token.range.start(), Open::Backtick, 0))
+            }
+            PhpTokenKind::StartHeredoc if *braces > 0 => {
+                stack.push((token.range.start(), Open::Heredoc, 0))
+            }
+            _ => {}
+        }
+    }
+    if let Some((start, _, _)) = stack.first() {
+        out.push(TextRange::new(*start, len.max(*start)));
+    }
+    out
+}

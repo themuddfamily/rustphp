@@ -478,12 +478,22 @@ impl<'a> Cx<'a> {
             self.style(node);
             self.security(node);
         }
-        self.goto_labels(&nodes);
-        self.undefined_namespace_references(&nodes);
-        self.redundant_docs();
-        self.unused_imports();
-        self.file_style();
-        self.composer_checks();
+        // File-wide passes: a cancelled run stops between them (each walks
+        // the whole file).
+        let passes: [fn(&mut Self, &[PhpSyntaxNode]); 6] = [
+            |cx, nodes| cx.goto_labels(nodes),
+            |cx, nodes| cx.undefined_namespace_references(nodes),
+            |cx, _| cx.redundant_docs(),
+            |cx, _| cx.unused_imports(),
+            |cx, _| cx.file_style(),
+            |cx, _| cx.composer_checks(),
+        ];
+        for pass in passes {
+            if self.options.cancelled() {
+                return;
+            }
+            pass(self, &nodes);
+        }
     }
 
     // ----- undefined symbols -----------------------------------------------------------

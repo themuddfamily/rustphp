@@ -668,6 +668,10 @@ pub struct PhpDb {
     overlay: RwLock<FxHashMap<PathBuf, Arc<str>>>,
     overlay_class_names: RwLock<FxHashMap<PathBuf, Vec<String>>>,
     overlay_namespaces: RwLock<namespaces::Inventory>,
+    /// The derivations of the last few overlay texts per file: typing and
+    /// deleting (or undo) return to a text seen moments ago, which then
+    /// needs no re-parse or re-model.
+    recent_overlays: parking_lot::Mutex<std::collections::VecDeque<RecentOverlay>>,
     /// Per file: the text the model was built from (pointer identity is the
     /// fast path), its content hash, the model.
     models: RwLock<LruMap<PathBuf, Cached<Arc<FileModel>>>>,
@@ -690,6 +694,21 @@ pub struct PhpDb {
     member_tables: RwLock<Memo<PhpType, Arc<MemberTable>>>,
     inferred_returns: RwLock<Memo<InferredReturnKey, PhpType>>,
 }
+
+/// An overlay text and what [`PhpDb::set_overlay`] derived from it.
+struct RecentOverlay {
+    path: PathBuf,
+    hash: u64,
+    text: Arc<str>,
+    parse: PhpParse,
+    model: Arc<FileModel>,
+    facts: namespaces::Facts,
+}
+
+/// Overlay texts remembered across all files (a few per edited file), of
+/// files up to this size.
+const RECENT_OVERLAYS: usize = 8;
+const RECENT_OVERLAY_BYTES: usize = 1024 * 1024;
 
 /// A file text with the stamp it was read at (modification time, length).
 type DiskText = (std::time::SystemTime, u64, Arc<str>);
@@ -733,6 +752,7 @@ impl PhpDb {
             overlay: RwLock::new(FxHashMap::default()),
             overlay_class_names: RwLock::new(FxHashMap::default()),
             overlay_namespaces: RwLock::new(namespaces::Inventory::default()),
+            recent_overlays: parking_lot::Mutex::new(std::collections::VecDeque::new()),
             models: RwLock::new(LruMap::new(MAX_MODELS)),
             parses: RwLock::new(LruMap::new(MAX_PARSES)),
             disk: RwLock::new(LruMap::new(MAX_TEXTS)),
@@ -1103,22 +1123,53 @@ impl PhpDb {
         if previous.as_deref() == Some(text) {
             return;
         }
-        let text: Arc<str> = Arc::from(text);
-        let parsed = previous
-            .and_then(|old_text| {
-                let (cached_text, _, old_parse) = self.parses.read().get(&path).cloned()?;
-                Arc::ptr_eq(&cached_text, &old_text).then_some((old_text, old_parse))
-            })
-            .map_or_else(
-                || parse(&text),
-                |(old_text, old_parse)| reparse_text(&old_parse, &old_text, &text).0,
-            );
-        let facts = namespaces::Facts::from_root(&parsed.syntax_node(), parsed.errors().is_empty());
-        let names = model::build(&path, &parsed.syntax_node())
-            .classes
-            .iter()
-            .map(|c| c.fqn.clone())
-            .collect();
+        let text_hash = hash(text);
+        let recent = {
+            let mut recent = self.recent_overlays.lock();
+            let at = recent.iter().position(|entry| {
+                entry.path == path && entry.hash == text_hash && &*entry.text == text
+            });
+            at.and_then(|at| recent.remove(at))
+        };
+        let (text, parsed, model, facts) = match recent {
+            Some(entry) => (entry.text, entry.parse, entry.model, entry.facts),
+            None => {
+                let text: Arc<str> = Arc::from(text);
+                let parsed = previous
+                    .and_then(|old_text| {
+                        let (cached_text, _, old_parse) = self.parses.read().get(&path).cloned()?;
+                        Arc::ptr_eq(&cached_text, &old_text).then_some((old_text, old_parse))
+                    })
+                    .map_or_else(
+                        || parse(&text),
+                        |(old_text, old_parse)| reparse_text(&old_parse, &old_text, &text).0,
+                    );
+                let facts =
+                    namespaces::Facts::from_root(&parsed.syntax_node(), parsed.errors().is_empty());
+                // The overlay's model, built once: its class names now, and
+                // the file model lookups ask for next.
+                let model = Arc::new(model::build(&path, &parsed.syntax_node()));
+                (text, parsed, model, facts)
+            }
+        };
+        if text.len() <= RECENT_OVERLAY_BYTES {
+            let mut recent = self.recent_overlays.lock();
+            recent.push_back(RecentOverlay {
+                path: path.clone(),
+                hash: text_hash,
+                text: text.clone(),
+                parse: parsed.clone(),
+                model: model.clone(),
+                facts: facts.clone(),
+            });
+            while recent.len() > RECENT_OVERLAYS {
+                recent.pop_front();
+            }
+        }
+        let names = model.classes.iter().map(|c| c.fqn.clone()).collect();
+        self.models
+            .write()
+            .insert(path.clone(), (text.clone(), text_hash, model), 1);
         let mut namespaces = self.overlay_namespaces.write();
         self.overlay.write().insert(path.clone(), text.clone());
         self.overlay_class_names.write().insert(path.clone(), names);
@@ -1126,7 +1177,7 @@ impl PhpDb {
         drop(namespaces);
         self.parses.write().insert(
             path,
-            (text.clone(), hash(&text), parsed),
+            (text.clone(), text_hash, parsed),
             parse_weight(&text),
         );
         self.bump_revision();
@@ -1223,7 +1274,15 @@ impl PhpDb {
                 return Some(model);
             }
         }
-        let parse = parse(&text);
+        // The parse cached for this exact text (an overlay's), else a parse
+        // that is not kept (models outlive parses in the caches).
+        let cached_parse = self
+            .parses
+            .read()
+            .get(path)
+            .filter(|(t, _, _)| Arc::ptr_eq(t, &text))
+            .map(|(_, _, parse)| parse.clone());
+        let parse = cached_parse.unwrap_or_else(|| parse(&text));
         let model = Arc::new(model::build(path, &parse.syntax_node()));
         // Bounded memory: least recently used models go first.
         self.models

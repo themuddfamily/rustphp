@@ -22,7 +22,7 @@ pub use syntax_kind::{
     PhpLanguage, PhpNodeExt, PhpNodeKind, PhpSyntaxElement, PhpSyntaxKind, PhpSyntaxNode,
     PhpSyntaxToken, PhpTokenExt,
 };
-pub use token::{PhpToken, PhpTokenKind};
+pub use token::{string_literal_ranges, PhpToken, PhpTokenKind};
 
 /// File extensions (lower case, without the dot) treated as PHP source
 /// (with Drupal's `.module` / `.install` / `.theme` / `.profile` / `.engine`).
