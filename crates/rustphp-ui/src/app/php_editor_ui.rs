@@ -79,10 +79,19 @@ struct PhpDocProviderKey {
     unchecked: Vec<String>,
 }
 
+/// Background inlay hints: the `(document, version, index generation)` they
+/// are computed for and where they arrive.
+type HintsJob = (
+    (rustphp_text::DocumentId, u64, u64),
+    std::sync::mpsc::Receiver<Vec<rustphp_semantic::features::InlayHint>>,
+);
+
 #[derive(Default)]
 pub(super) struct PhpEditorUi {
     /// `(document, version)` the inlay hints were computed for.
     hints_for: Option<(rustphp_text::DocumentId, u64, u64)>,
+    /// Inlay hints being computed off the UI thread for that key.
+    hints_job: Option<HintsJob>,
     /// Caret the exit-point highlights were computed for, and whether they are shown.
     exit_for: Option<(rustphp_text::DocumentId, u64, TextSize)>,
     exit_shown: bool,
@@ -118,7 +127,15 @@ impl IdeApp {
 
     /// Supplies the indexed project hierarchy to reader mode without rebuilding
     /// it per frame; only editors whose text changed update their overlays.
-    fn php_reader_provider(&mut self, i: usize) {
+    fn php_reader_provider(&mut self, i: usize, now: f64) {
+        // While typing, edited files' overlays wait for the reparse delay
+        // like the other background analyses (each is a parse and model of
+        // the whole file); reader mode shows the text as of the last pause.
+        let typing = now - self.last_edit_time
+            <= self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0;
+        if typing && self.php_editor.reader_generation.is_some() {
+            return;
+        }
         let db = self.php_index_db();
         let generation = db
             .as_ref()
@@ -169,7 +186,7 @@ impl IdeApp {
         if let Some((start, text)) = self.tabs[i].state.last_paste.take() {
             self.php_after_paste(i, start, &text);
         }
-        self.php_reader_provider(i);
+        self.php_reader_provider(i, now);
         let native = self.settings.php_language_server.native_code_insight();
         let identity = self.tabs[i].state.doc.identity();
         let version = self.tabs[i].state.doc.version();
@@ -193,13 +210,30 @@ impl IdeApp {
             parameters: self.settings.editor.inlay_parameter_hints,
             types: self.settings.editor.inlay_type_hints,
         };
+        let key = (identity, version, self.php_index.generation());
+        // A finished background computation: kept only for the current text.
+        if let Some((for_key, result)) = &self.php_editor.hints_job {
+            match result.try_recv() {
+                Ok(found) => {
+                    if *for_key == key {
+                        self.tabs[i].state.inlay_hints = found;
+                    }
+                    self.php_editor.hints_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.php_editor.hints_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if native
-            && self.php_editor.hints_for != Some((identity, version, self.php_index.generation()))
+            && self.php_editor.hints_for != Some(key)
+            && self.php_editor.hints_job.is_none()
             && now - self.last_edit_time
                 > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
         {
-            self.php_editor.hints_for = Some((identity, version, self.php_index.generation()));
-            let found = if options.parameters || options.types {
+            self.php_editor.hints_for = Some(key);
+            if options.parameters || options.types {
                 let path = self.tabs[i]
                     .state
                     .path
@@ -207,11 +241,24 @@ impl IdeApp {
                     .unwrap_or_else(|| PathBuf::from("untitled.php"));
                 let db = self.php_db();
                 db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
-                hints::inlay_hints(&db, &path, options)
+                if cfg!(test) {
+                    self.tabs[i].state.inlay_hints = hints::inlay_hints(&db, &path, options);
+                } else {
+                    // Off the UI thread: a long script's analysis never
+                    // delays typing; a stale result is dropped above.
+                    let (send, receive) = std::sync::mpsc::channel();
+                    let spawned = std::thread::Builder::new()
+                        .name("php-inlay-hints".into())
+                        .spawn(move || {
+                            let _ = send.send(hints::inlay_hints(&db, &path, options));
+                        });
+                    if spawned.is_ok() {
+                        self.php_editor.hints_job = Some((key, receive));
+                    }
+                }
             } else {
-                Vec::new()
-            };
-            self.tabs[i].state.inlay_hints = found;
+                self.tabs[i].state.inlay_hints = Vec::new();
+            }
         }
         // Exit points / thrown exceptions at the caret.
         let caret = self.tabs[i].state.primary().head();

@@ -11,6 +11,64 @@ pub struct ParameterLanguages {
     /// Complete physical literal ranges, tied to the exact host_source bytes.
     pub languages: HashMap<TextRange, String>,
 }
+impl ParameterLanguages {
+    /// These facts carried over to `source`, an edit of `host_source`: the
+    /// literals before and after the one changed region keep their languages
+    /// (shifted by the edit); literals overlapping it are dropped. Lets the
+    /// editor keep contract-driven injections while typing until the
+    /// background resolution for the new text arrives, instead of resolving
+    /// the whole file on the UI thread per keystroke. None without facts.
+    pub fn carried_over(&self, source: &str) -> Option<ParameterLanguages> {
+        let old = self.host_source.as_ref();
+        if old.is_empty() {
+            return None;
+        }
+        let (old_bytes, new_bytes) = (old.as_bytes(), source.as_bytes());
+        let mut prefix = old_bytes
+            .iter()
+            .zip(new_bytes)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(prefix) || !source.is_char_boundary(prefix) {
+            prefix -= 1;
+        }
+        let limit = old.len().min(source.len()) - prefix;
+        let mut suffix = old_bytes
+            .iter()
+            .rev()
+            .zip(new_bytes.iter().rev())
+            .take(limit)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(old.len() - suffix)
+            || !source.is_char_boundary(source.len() - suffix)
+        {
+            suffix -= 1;
+        }
+        let old_end = (old.len() - suffix) as u32;
+        let shift = source.len() as i64 - old.len() as i64;
+        let languages = self
+            .languages
+            .iter()
+            .filter_map(|(range, language)| {
+                if usize::from(range.end()) <= prefix {
+                    Some((*range, language.clone()))
+                } else if u32::from(range.start()) >= old_end {
+                    let start = (i64::from(u32::from(range.start())) + shift) as u32;
+                    let end = (i64::from(u32::from(range.end())) + shift) as u32;
+                    Some((TextRange::new(start.into(), end.into()), language.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Some(ParameterLanguages {
+            host_source: Arc::from(source),
+            languages,
+        })
+    }
+}
+
 fn unwrap(mut node: PhpSyntaxNode) -> PhpSyntaxNode {
     while kind(&node) == Some(N::ParenExpr) {
         let Some(child) = node.first_child() else {
@@ -377,4 +435,40 @@ pub fn resolve_parameter_languages(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod carried_over_tests {
+    use super::*;
+
+    #[test]
+    fn facts_survive_an_edit_outside_their_literals_and_drop_inside() {
+        let old = "<?php q('SELECT 1'); $x = 1; q('SELECT 2');";
+        let at = |needle: &str| {
+            let start = old.find(needle).unwrap() as u32;
+            TextRange::new(start.into(), (start + needle.len() as u32).into())
+        };
+        let (first, second) = (at("'SELECT 1'"), at("'SELECT 2'"));
+        assert_eq!(&old[first], "'SELECT 1'");
+        assert_eq!(&old[second], "'SELECT 2'");
+        let facts = ParameterLanguages {
+            host_source: Arc::from(old),
+            languages: [(first, "SQL".to_string()), (second, "SQL".to_string())].into(),
+        };
+        // Typing between the literals shifts the later one.
+        let typed = old.replacen("$x = 1;", "$x = 12;", 1);
+        let carried = facts.carried_over(&typed).unwrap();
+        assert_eq!(carried.host_source.as_ref(), typed);
+        let mut ranges: Vec<_> = carried.languages.keys().copied().collect();
+        ranges.sort_by_key(|range| range.start());
+        assert_eq!(&typed[ranges[0]], "'SELECT 1'");
+        assert_eq!(&typed[ranges[1]], "'SELECT 2'");
+        // Editing inside a literal drops only that literal's fact.
+        let inside = old.replacen("SELECT 2", "SELECT 22", 1);
+        let carried = facts.carried_over(&inside).unwrap();
+        assert_eq!(carried.languages.len(), 1);
+        assert!(carried.languages.contains_key(&first));
+        // No facts yet: nothing to carry.
+        assert!(ParameterLanguages::default().carried_over(old).is_none());
+    }
 }

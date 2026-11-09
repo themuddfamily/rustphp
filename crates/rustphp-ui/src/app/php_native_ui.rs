@@ -56,6 +56,28 @@ pub(super) struct PhpNativeUi {
     db: Option<(u64, Option<PathBuf>, Arc<PhpDb>)>,
     cold_overlay: Option<PathBuf>,
     model_helpers: Option<(HelperPolicyOwner, Option<ModelHelperPolicy>)>,
+    /// The completion request being computed off the UI thread.
+    completion_job: Option<PhpCompletionJob>,
+    /// A newer request `(explicit, smart)` made while the job ran: it is
+    /// issued again when the job ends (one computation at a time).
+    completion_pending: Option<(bool, bool)>,
+    /// Unit tests compute on the UI thread (they inspect the popup at once)
+    /// unless they exercise the background path.
+    pub(super) async_in_tests: bool,
+}
+
+/// A native PHP completion computed by a worker thread for one exact
+/// editor state; the popup opens only if the editor is still in it.
+struct PhpCompletionJob {
+    result: std::sync::mpsc::Receiver<completion::PhpCompletion>,
+    view: egui::Id,
+    version: u64,
+    caret: TextSize,
+    text: String,
+    offset: usize,
+    explicit: bool,
+    smart: bool,
+    second: bool,
 }
 
 impl PhpNativeUi {
@@ -254,15 +276,114 @@ impl IdeApp {
         let options = self.php_completion_options(explicit, second, smart);
         let path = self.php_native_path(i);
         let db = self.php_db();
-        let started = std::time::Instant::now();
-        let result = completion::complete(&db, &path, &text, offset, &options);
-        if std::env::var("RUSTPHP_DEBUG_COMPLETION").is_ok() {
-            log::info!(
-                "debug-completion: php native {} items in {:?} (second={second}, smart={smart})",
-                result.items.len(),
-                started.elapsed()
-            );
+        if cfg!(test) && !self.php_native.async_in_tests {
+            let result = completion::complete(&db, &path, &text, offset, &options);
+            self.show_php_completion(i, result, &text, offset, explicit, smart, second);
+            return true;
         }
+        // Off the UI thread: keystrokes never wait for the engine. One
+        // computation runs at a time; a request made meanwhile is issued
+        // again with the editor's state when it ends.
+        if self.php_native.completion_job.is_some() {
+            self.php_native.completion_pending = Some((explicit, smart));
+            return true;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        let job_text = text.clone();
+        let spawned = std::thread::Builder::new()
+            .name("php-completion".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let result = completion::complete(&db, &path, &job_text, offset, &options);
+                if std::env::var("RUSTPHP_DEBUG_COMPLETION").is_ok() {
+                    log::info!(
+                        "debug-completion: php native {} items in {:?} (second={second}, smart={smart})",
+                        result.items.len(),
+                        started.elapsed()
+                    );
+                }
+                let _ = send.send(result);
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        let tab = &self.tabs[i];
+        self.php_native.completion_job = Some(PhpCompletionJob {
+            result: receive,
+            view: tab.view.id,
+            version: tab.state.doc.version(),
+            caret,
+            text,
+            offset,
+            explicit,
+            smart,
+            second,
+        });
+        true
+    }
+
+    /// Each frame: shows a finished background completion if its editor is
+    /// still where it was requested, else drops it (and issues the request
+    /// made meanwhile). Keeps frames coming while the job runs.
+    pub(super) fn poll_php_completion(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.php_native.completion_job else {
+            return;
+        };
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(4));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.php_native.completion_job = None;
+                return;
+            }
+        };
+        let job = self.php_native.completion_job.take().unwrap();
+        if let Some((explicit, smart)) = self.php_native.completion_pending.take() {
+            if smart {
+                self.open_php_completion(explicit, true);
+            } else {
+                self.open_completion(explicit);
+            }
+            ctx.request_repaint();
+            return;
+        }
+        let current = self.tabs.iter().position(|tab| {
+            tab.view.id == job.view
+                && tab.state.doc.version() == job.version
+                && tab.state.primary().head() == job.caret
+        });
+        if let Some(i) = current.filter(|i| self.active == Some(*i)) {
+            self.show_php_completion(
+                i,
+                result,
+                &job.text,
+                job.offset,
+                job.explicit,
+                job.smart,
+                job.second,
+            );
+            ctx.request_repaint();
+        }
+    }
+
+    /// Opens the lookup for a native result computed at `offset` of `text`
+    /// (tab `i`'s current text), with the plugin, postfix and live-template
+    /// contributions of that context.
+    #[allow(clippy::too_many_arguments)]
+    fn show_php_completion(
+        &mut self,
+        i: usize,
+        result: completion::PhpCompletion,
+        text: &str,
+        offset: usize,
+        explicit: bool,
+        smart: bool,
+        second: bool,
+    ) {
+        let caret = self.tabs[i].state.primary().head();
         let mut items = result.items;
         let mut imports = result.imports;
         // Plugin completion contributors for this context.
@@ -331,7 +452,6 @@ impl IdeApp {
                 self.set_status("Press Ctrl+Space again to include library classes and functions");
             }
         }
-        true
     }
 
     /// Commits a native PHP item that needs a `use` statement: the name and
@@ -679,6 +799,53 @@ mod tests {
             .doc
             .text()
             .contains("if ($value)"));
+    }
+
+    /// Off the UI thread: the request returns at once, the lookup opens when
+    /// the worker's result arrives for the same editor state, and a result
+    /// for a state the editor has left is dropped (its request issued again).
+    #[test]
+    fn background_completion_opens_only_for_the_requested_editor_state() {
+        let (mut app, _dir) = php_app(CODE);
+        app.php_native.async_in_tests = true;
+        let ctx = egui::Context::default();
+        let wait = |app: &mut IdeApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while app.php_native.completion_job.is_some()
+                || app.php_native.completion_pending.is_some()
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "completion worker hung"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                app.poll_php_completion(&ctx);
+            }
+        };
+        let at = CODE.rfind("$user->").unwrap() + "$user->".len();
+        caret_at(&mut app, at);
+        assert!(app.open_php_completion(true, false));
+        assert!(
+            !app.completion.visible,
+            "the request must not block on the engine"
+        );
+        wait(&mut app);
+        assert!(app.completion.visible);
+        assert!(app.completion.items.iter().any(|item| item.label == "name"));
+        // The caret moves before the result arrives: nothing opens for it.
+        app.completion.visible = false;
+        assert!(app.open_php_completion(true, false));
+        caret_at(&mut app, at - 1);
+        wait(&mut app);
+        assert!(!app.completion.visible);
+        // A request made while one runs is answered for the newest state.
+        caret_at(&mut app, at);
+        assert!(app.open_php_completion(true, false));
+        assert!(app.open_php_completion(true, false));
+        assert!(app.php_native.completion_pending.is_some());
+        wait(&mut app);
+        assert!(app.completion.visible);
+        assert_eq!(app.completion.caret, TextSize::new(at as u32));
     }
 
     #[test]

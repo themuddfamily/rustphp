@@ -492,6 +492,10 @@ pub fn discover_with_context(
     let local_facts;
     let facts = if facts.host_source.as_ref() == source {
         facts
+    } else if let Some(carried) = facts.carried_over(source) {
+        // An edit of the text the background facts were resolved for.
+        local_facts = carried;
+        &local_facts
     } else {
         // Standalone editors retain correct same-file contracts while the
         // asynchronous indexed context is absent or invalidated.

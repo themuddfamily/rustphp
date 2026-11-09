@@ -107,8 +107,21 @@ impl IdeApp {
     ) -> Option<rustphp_semantic::php::orm_context::OrmContext> {
         let i = self.php_native_tab()?;
         let path = self.tabs[i].state.path.clone()?;
+        let text = self.tabs[i].state.doc.text();
+        // ORM names live in single-quoted string literals: a lexical check
+        // first keeps every other keystroke from re-parsing and re-modelling
+        // the file on the UI thread.
+        let (tokens, _) = rustphp_syntax::php::tokenize(&text);
+        let in_string = tokens.iter().any(|token| {
+            token.kind == rustphp_syntax::php::PhpTokenKind::ConstantEncapsedString
+                && usize::from(token.range.start()) < offset
+                && offset <= usize::from(token.range.end())
+        });
+        if !in_string {
+            return None;
+        }
         let db = self.php_db();
-        db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
+        db.set_overlay(path.clone(), &text);
         orm_context(
             &db,
             &path,
