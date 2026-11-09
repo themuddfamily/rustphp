@@ -343,7 +343,7 @@ fn reparse_file_tail(
     if first >= tokens.len() || tokens[first].range.start() != start || relexed.start < first {
         return None;
     }
-    let (run, mut errors, depth) = parse_file_run(text, &tokens[first..]);
+    let (run, errors, depth) = parse_file_run(text, &tokens[first..]);
     let end = TextSize::new(text.len() as u32);
     if depth >= MAX_DEPTH || run.text_len() != end - start {
         return None;

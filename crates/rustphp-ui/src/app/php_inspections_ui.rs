@@ -185,6 +185,44 @@ mod trust_tests {
             .any(|(kind, data)| kind == "analysis_cancel" && data["id"] == 78));
     }
 
+    /// A completion lookup being computed has the CPU first: the current
+    /// document's running inspection is cancelled and none starts until the
+    /// lookup is in; then inspection resumes.
+    #[test]
+    fn a_pending_completion_pauses_php_inspections() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("source.php");
+        std::fs::write(&path, "<?php $value = 1;\n").unwrap();
+        let mut app = super::super::php_run_ui::tests::app_with_project(&root);
+        app.open_file(&path);
+        let index = app.active.unwrap();
+        app.last_edit_time = 0.0;
+        app.php_native.set_completion_pending_for_tests(true);
+        app.php_inspections_tick(index, 100.0, None);
+        assert!(!app.php_inspections.busy(), "no inspection starts during a lookup");
+        let document = app.tabs[index].state.doc.identity();
+        let version = app.tabs[index].state.doc.version();
+        let handle = rustphp_core::TaskManager::global()
+            .task("running PHP inspection fixture")
+            .hidden()
+            .spawn(|progress| {
+                while !progress.token().is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok((Vec::new(), Vec::new()))
+            });
+        let token = handle.token().clone();
+        let generation = app.php_inspections_generation_for_tests();
+        app.php_inspections.job = Some((path, document, version, generation, 79, handle));
+        app.php_inspections_tick(index, 100.0, None);
+        assert!(token.is_cancelled(), "the running inspection yields to the lookup");
+        assert!(!app.php_inspections.busy());
+        app.php_native.set_completion_pending_for_tests(false);
+        app.php_inspections_tick(index, 100.0, None);
+        assert!(app.php_inspections.busy(), "inspection resumes after the lookup");
+    }
+
     #[test]
     fn revoking_trust_discards_metadata_findings_before_the_next_php_inspection() {
         let directory = tempfile::tempdir().unwrap();
@@ -508,6 +546,13 @@ impl IdeApp {
         .ok()
     }
 
+    /// The index generation a PHP (not Blade) inspection runs against now.
+    #[cfg(test)]
+    pub(super) fn php_inspections_generation_for_tests(&self) -> Option<u64> {
+        (self.settings.php_language_server.native_inspections && self.php_index.current().is_some())
+            .then(|| self.php_index.generation() * 2 + u64::from(!self.project_safe_mode()))
+    }
+
     /// Per frame (from `sync_analysis`): inspects the active PHP editor `i`
     /// (spelling too, with `dictionary`).
     pub(super) fn php_inspections_tick(
@@ -627,6 +672,14 @@ impl IdeApp {
                 }
                 return;
             }
+            // A completion lookup being computed has the CPU first: the
+            // running inspection is cancelled (and restarts after it).
+            if self.php_native.completion_busy() {
+                self.php_inspections.cancel_pending();
+            }
+            return;
+        }
+        if self.php_native.completion_busy() {
             return;
         }
         let delay = self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0;
@@ -716,6 +769,7 @@ impl IdeApp {
                         None => Vec::new(),
                     }
                 };
+                progress.check()?;
                 let typos = dictionary
                     .map(|dictionary| {
                         let source = session

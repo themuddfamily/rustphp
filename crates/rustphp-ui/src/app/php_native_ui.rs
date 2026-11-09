@@ -83,8 +83,14 @@ struct PhpCompletionJob {
 }
 
 impl PhpNativeUi {
-    /// A completion is being computed (or a newer request waits for it).
+    /// A completion is being computed (or a newer request waits for it):
+    /// background analyses of the editor wait (the lookup has the CPU).
+    /// Tests: a completion request waits for the one in flight.
     #[cfg(test)]
+    pub(super) fn set_completion_pending_for_tests(&mut self, pending: bool) {
+        self.completion_pending = pending.then_some((true, false));
+    }
+
     pub(super) fn completion_busy(&self) -> bool {
         self.completion_job.is_some() || self.completion_pending.is_some()
     }

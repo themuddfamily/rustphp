@@ -235,6 +235,8 @@ impl IdeApp {
         if native
             && self.php_editor.hints_for != Some(key)
             && self.php_editor.hints_job.is_none()
+            // A completion being computed has the CPU first.
+            && !self.php_native.completion_busy()
             && now - self.last_edit_time
                 > self.settings.editor.preferences.reparse_delay_ms.min(5000) as f64 / 1000.0
         {

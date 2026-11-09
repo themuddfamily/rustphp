@@ -18,16 +18,27 @@ pub fn inspect(
     rules: &[Template],
     cancellation: Option<&CancellationToken>,
 ) -> Vec<Problem> {
-    let Some(text) = db.text(path) else {
-        return Vec::new();
-    };
-    let suppressed = suppressions(&text);
-    let mut problems = Vec::new();
-    for rule in rules
+    let php_rules: Vec<&Template> = rules
         .iter()
         .filter(|rule| rule.inspection && rule.options.language.as_deref() == Some("php"))
         .take(128)
-    {
+        .collect();
+    // No rules (the usual case): nothing to search, and no suppression
+    // comments to find in the whole file.
+    if php_rules.is_empty() || cancellation.is_some_and(CancellationToken::is_cancelled) {
+        return Vec::new();
+    }
+    let Some(text) = db.text(path) else {
+        return Vec::new();
+    };
+    // The database's cached parse of this text (else a parse of it).
+    let parse = db
+        .parse(path)
+        .filter(|parse| usize::from(parse.syntax_node().text_range().len()) == text.len())
+        .unwrap_or_else(|| rustphp_syntax::php::parse(&text));
+    let suppressed = suppressions(&text, &parse.syntax_node());
+    let mut problems = Vec::new();
+    for rule in php_rules {
         if cancellation.is_some_and(CancellationToken::is_cancelled) {
             return Vec::new();
         }
@@ -72,8 +83,7 @@ pub fn inspect(
 }
 
 /// PHP comments only: string literals containing marker text never suppress findings.
-fn suppressions(text: &str) -> Vec<TextRange> {
-    let root = rustphp_syntax::php::parse(text).syntax_node();
+fn suppressions(text: &str, root: &rustphp_syntax::php::PhpSyntaxNode) -> Vec<TextRange> {
     let mut ranges = Vec::new();
     for token in root
         .descendants_with_tokens()
