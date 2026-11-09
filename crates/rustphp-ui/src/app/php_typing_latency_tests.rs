@@ -82,7 +82,6 @@ struct Fixture {
     app: IdeApp,
     ctx: egui::Context,
     time: f64,
-    index: usize,
     _dir: tempfile::TempDir,
 }
 
@@ -111,7 +110,6 @@ impl Fixture {
             app,
             ctx,
             time: 0.0,
-            index,
             _dir: dir,
         };
         // Warm-up: first layout, the index and the first background analyses.

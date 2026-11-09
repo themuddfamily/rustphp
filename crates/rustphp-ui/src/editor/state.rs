@@ -584,7 +584,7 @@ pub struct EditorState {
     /// Gutter ▶ lines of a PHP script, keyed by (document, version, path,
     /// project root): test discovery lexes the whole file, and the gutter
     /// asks every frame.
-    pub(crate) php_run_lines: Option<(DocumentId, u64, Option<PathBuf>, PathBuf, Vec<usize>)>,
+    pub(crate) php_run_lines: Option<PhpRunLines>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
     /// The text `syntax` was parsed from: the next reparse diffs against it
@@ -3522,6 +3522,9 @@ fn map_range_through_edits(
         .first()
         .map(|span| span.range)
 }
+
+/// Cached gutter ▶ lines: (document, version, path, project root, lines).
+pub(crate) type PhpRunLines = (DocumentId, u64, Option<PathBuf>, PathBuf, Vec<usize>);
 
 /// Documents at least this large get their highlighting (built-in, rainbow
 /// and injected languages) computed off the UI thread.
