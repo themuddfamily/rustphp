@@ -241,7 +241,7 @@ impl IdeApp {
                     .unwrap_or_else(|| PathBuf::from("untitled.php"));
                 let db = self.php_db();
                 db.set_overlay(path.clone(), &self.tabs[i].state.doc.text());
-                if cfg!(test) {
+                if cfg!(test) && !self.php_native.async_in_tests {
                     self.tabs[i].state.inlay_hints = hints::inlay_hints(&db, &path, options);
                 } else {
                     // Off the UI thread: a long script's analysis never

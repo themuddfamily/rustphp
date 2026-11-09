@@ -221,6 +221,8 @@ mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
 mod idle_repaint_tests;
+#[cfg(test)]
+mod php_typing_latency_tests;
 mod image_grid;
 #[cfg(test)]
 mod implementation_navigation_tests;
