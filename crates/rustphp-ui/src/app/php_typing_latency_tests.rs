@@ -3,9 +3,11 @@
 //! on the UI thread, with completion and inlay hints computed off it as in
 //! production.
 //!
-//! The bounds are in units of the idle frame measured alongside (this
-//! crate's tests build unoptimised); the release targets are a keystroke
-//! frame p95 under 16 ms and a completion popup under 100 ms.
+//! Release builds only (`cargo test --release`): an unoptimised build says
+//! nothing about the targets. The bounds are the roadmap's keystroke frame
+//! p95 under 16 ms and a lookup costing the UI thread well under the 100 ms
+//! popup target, as UI-thread CPU time (a loaded machine delays a frame
+//! without making it cost more).
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -164,6 +166,10 @@ impl Fixture {
 /// Keystrokes at the end of the script (`x`, Backspace) and Ctrl+Space
 /// lookups, as the driver types them: the UI thread's own time per frame.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release-only latency bounds (cargo test --release)"
+)]
 fn typing_and_completion_in_the_five_thousand_line_script_stay_off_the_ui_thread() {
     let mut f = Fixture::new();
     let mut idle = Vec::new();
@@ -215,13 +221,12 @@ fn typing_and_completion_in_the_five_thousand_line_script_stay_off_the_ui_thread
         "php 5,000-line script: idle frame p50 {idle_p50:?}; keystroke frame p95 {typing_p95:?}; \
          lookup UI-thread time p95 {popup_ui_p95:?}, wall p95 {popup_wall_p95:?}"
     );
-    let budget = idle_p50 * 6;
     assert!(
-        typing_p95 < budget,
-        "keystroke frame p95 {typing_p95:?} exceeds six idle frames ({idle_p50:?} each)"
+        typing_p95 < Duration::from_millis(16),
+        "keystroke frame p95 {typing_p95:?} (idle frame {idle_p50:?})"
     );
     assert!(
-        popup_ui_p95 < budget * 2,
+        popup_ui_p95 < Duration::from_millis(40),
         "the lookup cost the UI thread {popup_ui_p95:?} (idle frame {idle_p50:?})"
     );
 }
