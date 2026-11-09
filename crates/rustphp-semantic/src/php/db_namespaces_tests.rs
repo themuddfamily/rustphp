@@ -85,3 +85,31 @@ fn index_source_answers_namespace_only_files_without_reading_their_disk_paths() 
     assert_eq!(db.namespace_exists("Declared"), Some(false));
     assert_eq!(db.namespace_exists("Moved"), Some(true));
 }
+
+/// Returning to a recent overlay text (typing then deleting, undo) reuses
+/// its parse and model; the overlay's facts and classes follow the text.
+#[test]
+fn a_recent_overlay_text_reuses_its_parse_and_model() {
+    let source = Arc::new(MemorySource::new());
+    let db = PhpDb::new(source);
+    let path = Path::new("/p/script.php");
+    let text = "<?php\nnamespace App;\nclass First {}\n$a = 1;\n";
+    db.set_overlay(path, text);
+    let model = db.file_model(path).unwrap();
+    let parse = db.parse(path).unwrap();
+    db.set_overlay(path, &format!("{text}class Second {{}}\n"));
+    assert!(db.class("App\\Second").is_some());
+    assert!(!Arc::ptr_eq(&model, &db.file_model(path).unwrap()));
+    db.set_overlay(path, text);
+    assert!(Arc::ptr_eq(&model, &db.file_model(path).unwrap()), "model rebuilt");
+    assert_eq!(db.parse(path).unwrap().green(), parse.green());
+    assert!(db.class("App\\First").is_some());
+    assert!(db.class("App\\Second").is_none());
+    assert_eq!(db.namespace_exists("App"), Some(true));
+    // Another file's identical text is not reused for this one.
+    db.set_overlay(Path::new("/p/other.php"), text);
+    assert!(!Arc::ptr_eq(
+        &model,
+        &db.file_model(Path::new("/p/other.php")).unwrap()
+    ));
+}

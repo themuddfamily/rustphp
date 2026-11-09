@@ -20,6 +20,10 @@ struct Sink {
     /// Completed frames, written or not (index rows carry it, so busy
     /// intervals stay measurable when `frame` rows are count-only).
     frames: u64,
+    /// Why frames were painted (egui's repaint causes, `file:line`) since
+    /// the last `repaint_causes` row (written at most once per second).
+    repaints: BTreeMap<String, u64>,
+    repaints_written: Option<Instant>,
     rows: RowLimits,
 }
 
@@ -118,6 +122,8 @@ fn sink() -> Option<&'static Mutex<Sink>> {
             index: None,
             mode: None,
             frames: 0,
+            repaints: BTreeMap::new(),
+            repaints_written: None,
             rows: RowLimits::from_env(),
         }))
     })
@@ -168,6 +174,29 @@ pub(crate) fn event(kind: &str, data: Value) {
         if let Ok(mut sink) = sink.lock() {
             write(&mut sink, kind, data);
         }
+    }
+}
+/// Counts what requested the frame being painted (egui's repaint causes of
+/// the previous pass); a `repaint_causes` row sums them once per second, so
+/// a measurement can tell what keeps an idle IDE painting.
+pub(crate) fn repaint_causes(ctx: &egui::Context) {
+    let Some(sink) = sink() else { return };
+    let Ok(mut sink) = sink.lock() else { return };
+    for cause in ctx.repaint_causes() {
+        *sink
+            .repaints
+            .entry(format!("{}:{}", cause.file, cause.line))
+            .or_insert(0) += 1;
+    }
+    let now = Instant::now();
+    if sink
+        .repaints_written
+        .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
+        && !sink.repaints.is_empty()
+    {
+        sink.repaints_written = Some(now);
+        let counts = std::mem::take(&mut sink.repaints);
+        write(&mut sink, "repaint_causes", json!({ "counts": counts }));
     }
 }
 pub(crate) fn next_id() -> u64 {
