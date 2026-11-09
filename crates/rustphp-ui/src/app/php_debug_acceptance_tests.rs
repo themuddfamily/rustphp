@@ -897,7 +897,7 @@ fn vagrant_interpreter_debugs_a_script_and_a_phpunit_test_through_a_reverse_forw
         .map(|s| s.command_line.clone())
         .collect::<Vec<_>>();
     assert!(
-        commands.iter().any(|c| c.starts_with("vagrant ssh")
+        commands.iter().any(|c| c.contains("vagrant ssh -c")
             && c.contains("-R")
             && c.contains("ExitOnForwardFailure")),
         "vagrant ssh owns the reverse forward: {commands:?}"
