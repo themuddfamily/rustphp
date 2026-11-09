@@ -597,7 +597,7 @@ pub struct EditorState {
     rainbow: BackgroundSpans,
     /// Language injection and doctest spans of a large file, likewise.
     injections: BackgroundSpans,
-    /// Built-in highlighting of a large Python file, likewise.
+    /// Built-in highlighting of a large Python or PHP file, likewise.
     python_spans: BackgroundSpans,
     /// A large Python file's reparse running off the UI thread:
     /// (document, version, run giving the parse, its fold regions and text).
@@ -1582,6 +1582,9 @@ impl EditorState {
                     &self.doc.text(),
                 ),
                 Language::Sql => rustphp_highlight::highlight_for("sql", &self.doc.text()),
+                Language::Php if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES => {
+                    self.background_php_spans()
+                }
                 Language::Php => rustphp_highlight::highlight_php_with_outer(
                     &self.doc.text(),
                     &template_data_language(self.path.as_deref()),
@@ -1735,6 +1738,60 @@ impl EditorState {
                     .into_iter()
                     .map(|span| Span {
                         range: span.range + range.start(),
+                        tag: span.tag,
+                    }),
+            );
+        }
+        fill_gaps(spans, extra)
+    }
+
+    /// Built-in highlighting of a large PHP file, computed off the UI thread
+    /// (lexing and classifying the whole file takes several milliseconds per
+    /// keystroke). Until the run for this version is in, the newest result
+    /// moved through the edits since stands in; in a pure PHP file the caret
+    /// lines are lexed on their own to fill the gaps the edits left.
+    fn background_php_spans(&mut self) -> Vec<Span> {
+        let doc = &self.doc;
+        let outer = template_data_language(self.path.as_deref());
+        let (spans, current) = self.python_spans.spans_for(doc, "Highlighting", || {
+            let text = doc.text();
+            move || rustphp_highlight::highlight_php_with_outer(&text, &outer)
+        });
+        if current {
+            return spans;
+        }
+        // A lone line lexes as PHP code only where the whole file is PHP.
+        let pure_php = doc.line_text(0).trim_start().starts_with("<?php")
+            && !doc.text().contains("?>");
+        if !pure_php {
+            return spans;
+        }
+        let mut lines: Vec<usize> = self
+            .carets
+            .iter()
+            .map(|caret| self.doc.line_of(caret.head()))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        const OPEN: &str = "<?php ";
+        let mut extra = Vec::new();
+        for line in lines.into_iter().take(64) {
+            let range = self.doc.line_range(line);
+            // Inside a multi-line string or comment the line is not code.
+            let i = spans.partition_point(|span| span.range.end() <= range.start());
+            if spans.get(i).is_some_and(|span| {
+                span.range.start() < range.start() && span.range.end() >= range.end()
+            }) {
+                continue;
+            }
+            let text = format!("{OPEN}{}", self.doc.line_text(line));
+            let open = TextSize::new(OPEN.len() as u32);
+            extra.extend(
+                rustphp_highlight::highlight_php_with_outer(&text, "html")
+                    .into_iter()
+                    .filter(|span| span.range.start() >= open)
+                    .map(|span| Span {
+                        range: span.range - open + range.start(),
                         tag: span.tag,
                     }),
             );
@@ -3400,7 +3457,6 @@ fn python_syntax_spans(text: &str, parse: &Parse) -> Vec<Span> {
 }
 
 /// `base` (sorted, disjoint) with the spans of `extra` that overlap none of it.
-#[cfg(feature = "python")]
 fn fill_gaps(base: Vec<Span>, extra: Vec<Span>) -> Vec<Span> {
     if extra.is_empty() {
         return base;

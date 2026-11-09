@@ -1114,11 +1114,14 @@ impl PhpDb {
                 |(old_text, old_parse)| reparse_text(&old_parse, &old_text, &text).0,
             );
         let facts = namespaces::Facts::from_root(&parsed.syntax_node(), parsed.errors().is_empty());
-        let names = model::build(&path, &parsed.syntax_node())
-            .classes
-            .iter()
-            .map(|c| c.fqn.clone())
-            .collect();
+        // The overlay's model, built once: its class names now, and the
+        // file model lookups ask for next (constants, functions, classes).
+        let model = Arc::new(model::build(&path, &parsed.syntax_node()));
+        let names = model.classes.iter().map(|c| c.fqn.clone()).collect();
+        let text_hash = hash(&text);
+        self.models
+            .write()
+            .insert(path.clone(), (text.clone(), text_hash, model), 1);
         let mut namespaces = self.overlay_namespaces.write();
         self.overlay.write().insert(path.clone(), text.clone());
         self.overlay_class_names.write().insert(path.clone(), names);
@@ -1126,7 +1129,7 @@ impl PhpDb {
         drop(namespaces);
         self.parses.write().insert(
             path,
-            (text.clone(), hash(&text), parsed),
+            (text.clone(), text_hash, parsed),
             parse_weight(&text),
         );
         self.bump_revision();
@@ -1223,7 +1226,15 @@ impl PhpDb {
                 return Some(model);
             }
         }
-        let parse = parse(&text);
+        // The parse cached for this exact text (an overlay's), else a parse
+        // that is not kept (models outlive parses in the caches).
+        let cached_parse = self
+            .parses
+            .read()
+            .get(path)
+            .filter(|(t, _, _)| Arc::ptr_eq(t, &text))
+            .map(|(_, _, parse)| parse.clone());
+        let parse = cached_parse.unwrap_or_else(|| parse(&text));
         let model = Arc::new(model::build(path, &parse.syntax_node()));
         // Bounded memory: least recently used models go first.
         self.models
