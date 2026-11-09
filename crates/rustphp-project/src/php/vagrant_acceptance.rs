@@ -162,10 +162,7 @@ impl Drop for VagrantAcceptance {
     fn drop(&mut self) {
         let out = vagrant(&self.dir, &["destroy", "-f"]);
         if !out.status.success() {
-            eprintln!(
-                "vagrant destroy: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            eprintln!("vagrant destroy: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
 }

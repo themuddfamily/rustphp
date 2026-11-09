@@ -794,7 +794,10 @@ mod tests {
         );
         let xdebug = info.xdebug.as_ref().expect("Xdebug in the box");
         assert!(xdebug.version.starts_with('3'), "{xdebug:?}");
-        assert!(matches!(probe_state(&php, &root), InterpreterState::Valid(_)));
+        assert!(matches!(
+            probe_state(&php, &root),
+            InterpreterState::Valid(_)
+        ));
         assert!(parse_phpinfo(&phpinfo_text(&php, &root).unwrap())
             .iter()
             .any(|s| s.title == "xdebug"));
@@ -821,10 +824,7 @@ mod tests {
             let output = crate::probe::command_output(line.to_command(), REMOTE_TIMEOUT).unwrap();
             String::from_utf8_lossy(&output).into_owned()
         };
-        assert_eq!(
-            run(&root),
-            "/vagrant|/vagrant/sub/hello.php|77M|it's,$HOME"
-        );
+        assert_eq!(run(&root), "/vagrant|/vagrant/sub/hello.php|77M|it's,$HOME");
         assert_eq!(
             run(&root.join("sub")),
             "/vagrant/sub|/vagrant/sub/hello.php|77M|it's,$HOME"
@@ -833,7 +833,10 @@ mod tests {
         let written = output_with_askpass_helper(
             &php,
             &root,
-            &["-r", "var_export(file_put_contents('/vagrant/from-guest.txt', 'guest'));"],
+            &[
+                "-r",
+                "var_export(file_put_contents('/vagrant/from-guest.txt', 'guest'));",
+            ],
             None,
         )
         .unwrap();
