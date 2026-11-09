@@ -2066,6 +2066,133 @@ mod tests {
         assert_eq!(app.npm_packages()[0].1[0].name, "dev");
     }
 
+    /// Types `typed` into the empty version of `package` in the open
+    /// `package.json`, asks for completion, waits for the background registry
+    /// fetch and returns the proposals.
+    fn registry_completion(app: &mut IdeApp, package: &str, typed: &str) -> Vec<String> {
+        let i = app.active.unwrap();
+        let text = app.tabs[i].state.doc.text();
+        let key = format!("\"{package}\": \"");
+        caret(app, text.find(&key).unwrap() + key.len());
+        app.tabs[i]
+            .state
+            .insert_text(typed, &crate::editor::EditOptions::default());
+        app.completion.visible = false;
+        assert!(app.open_frontend_completion(true));
+        assert!(app
+            .frontend
+            .versions_job
+            .as_ref()
+            .is_some_and(|(p, _)| p == package));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.frontend.versions_job.is_some() {
+            assert!(std::time::Instant::now() < deadline, "fetch timed out");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.poll_frontend();
+        }
+        if let Some(Err(error)) = app.frontend.versions.get(package) {
+            panic!("{package}: {error}");
+        }
+        assert!(app.completion.visible, "{package}: no popup");
+        labels(app)
+    }
+
+    /// Accepts proposal `label` and returns the document text.
+    fn accept_version(app: &mut IdeApp, label: &str) -> String {
+        app.completion.selected = labels(app).iter().position(|l| l == label).unwrap();
+        app.accept_completion(false);
+        app.tabs[app.active.unwrap()].state.doc.text()
+    }
+
+    /// The whole path offline: a project-configured registry (a local HTTP
+    /// server with a path prefix) serves a scoped package's document to the
+    /// background fetch, and the proposals reopen and insert.
+    #[test]
+    fn package_json_version_completion_from_a_configured_registry() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let registry = format!("http://{}/repo/", listener.local_addr().unwrap());
+        let (tx, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            while reader.read_line(&mut String::new()).unwrap() > 2 {}
+            tx.send(line).unwrap();
+            let body = r#"{"dist-tags":{"latest":"2.1.0"},"versions":{"1.9.0":{},"2.0.0":{},"2.1.0":{},"3.0.0-rc.10":{},"3.0.0-rc.2":{}}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let package = "{\n  \"dependencies\": {\n    \"@acme/ui\": \"\"\n  }\n}\n";
+        let mut app = app(dir.path(), "package.json", package);
+        let mut settings = app.node_settings();
+        settings.registry = registry;
+        app.save_node_settings(settings);
+        let proposals = registry_completion(&mut app, "@acme/ui", "^2");
+        assert!(requests
+            .recv()
+            .unwrap()
+            .starts_with("GET /repo/@acme%2fui "));
+        assert_eq!(proposals, ["^2.1.0", "~2.1.0", "2.1.0", "2.0.0"]);
+        let text = accept_version(&mut app, "~2.1.0");
+        assert!(text.contains("\"@acme/ui\": \"~2.1.0\""), "{text}");
+    }
+
+    /// Real registry.npmjs.org through the IDE: typing in `package.json`
+    /// dependencies fetches in the background and offers the versions.
+    #[test]
+    #[ignore = "requires RUSTPHP_NPM_REGISTRY_ACCEPTANCE=1 and network access to registry.npmjs.org"]
+    fn real_npm_registry_version_completion_in_package_json() {
+        assert_eq!(
+            std::env::var("RUSTPHP_NPM_REGISTRY_ACCEPTANCE").as_deref(),
+            Ok("1")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let package = "{\n  \"name\": \"demo\",\n  \"dependencies\": {\n    \"left-pad\": \"\",\n    \"@vue/reactivity\": \"\",\n    \"rustphp-acceptance-no-such-package-7f3c9a\": \"\"\n  }\n}\n";
+        let mut app = app(dir.path(), "package.json", package);
+        assert!(app.node_settings().registry.is_empty());
+
+        let proposals = registry_completion(&mut app, "left-pad", "^1");
+        assert_eq!(&proposals[..3], ["^1.3.0", "~1.3.0", "1.3.0"]);
+        assert!(proposals.iter().any(|p| p == "1.0.0"));
+        let text = accept_version(&mut app, "^1.3.0");
+        assert!(text.contains("\"left-pad\": \"^1.3.0\""), "{text}");
+
+        let proposals = registry_completion(&mut app, "@vue/reactivity", "");
+        let latest = proposals[0].trim_start_matches('^').to_string();
+        assert!(latest.starts_with("3."), "{proposals:?}");
+        assert_eq!(proposals[1], format!("~{latest}"));
+        // The plain versions follow newest first (pre-releases included).
+        let plain: Vec<&String> = proposals[2..]
+            .iter()
+            .take_while(|p| p.as_str() != "latest")
+            .collect();
+        assert!(plain.len() >= 30, "{plain:?}");
+        for pair in plain.windows(2) {
+            assert_eq!(
+                npm::compare_versions(pair[0], pair[1]),
+                std::cmp::Ordering::Greater,
+                "{pair:?}"
+            );
+        }
+        let text = accept_version(&mut app, &format!("^{latest}"));
+        assert!(
+            text.contains(&format!("\"@vue/reactivity\": \"^{latest}\"")),
+            "{text}"
+        );
+
+        // 404: no versions, only the generic proposals.
+        let proposals =
+            registry_completion(&mut app, "rustphp-acceptance-no-such-package-7f3c9a", "");
+        assert_eq!(proposals, ["latest", "*"]);
+    }
+
     #[test]
     fn untrusted_project_never_fetches_its_configured_npm_registry() {
         let dir = tempfile::tempdir().unwrap();
