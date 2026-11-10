@@ -29,25 +29,26 @@ re-inspection 45.5 s with identical results; peak 762 MB.
 | Background indexing / Power Save / Invalidate Caches | ✔ | ✔ | — |
 | File watcher (< 2 s) | 207 ms ✔ | 97 ms ✔ | — |
 | Large-file mode | — | — | ✔ |
-| Typing p95, 5,000-line script (< 16 ms) | 13.2 ms ✔ | 17.7 ms ✘ | — |
-| Completion popup p95 (< 100 ms) | 87.7 ms ✔ | 149 ms ✘ | — |
-| Cancellation p95 (< 100 ms) | 3.6 ms ✔ (1 sample) | 4.8 ms ✔ (2 samples) | — |
+| Typing p95, 5,000-line script (< 16 ms) | 7.1 ms ✔ | 8.5–13.3 ms ✔ | — |
+| Completion popup p95 (< 100 ms) | 55.7 ms ✔ | 65.9–71.7 ms ✔ | — |
+| Cancellation p95 (< 100 ms) | 3.8 ms ✔ (1 sample) | 4.2–10.1 ms ✔ (1–2 samples) | — |
 
 Laravel completion (engine, `php_laravel_latency`): p95 10–25 ms for `$this->`, `$request->`,
 `User::`, `User::where()->`, `$user->`, `Route::`, `DB::table()->`, `collect()->`,
 `response()->`; first request on a fresh database 57–81 ms.
 
-Typing, popup and cancellation rows re-measured 2026-11-09 at ae4023d7 (release, 2 cores,
-Xvfb llvmpipe); cold start then 281 / 352 ms.
+Typing, popup and cancellation rows re-measured 2026-11-10 at 35e14333 (release, 2 cores,
+Xvfb llvmpipe; memory100k over 3 runs). Same runs: peak app memory 344 MB / 739–752 MB, cold start
+254 ms / 394–418 ms (1,976 ms on the first launch after a rebuild).
 
-Open: on memory100k, explicit Ctrl+Space lookups returning 2,000 items take 90–220 ms. The engine
-needs ~29 ms uncontended, but llvmpipe rendering takes ~64% of the 2 cores. In the engine,
-inference over the 5,000 top-level statements (~45%) and name/declaration lookup (~22%) dominate;
-the next step is caching the inference unit across overlay revisions. Cancellation has only 1–2
-samples per stage because most analyses finish before the next edit.
+Open: cancellation evidence is thin (1–2 samples per stage, most analyses finish before the next
+edit); hardware GPU, Windows and macOS are not measured.
 
 ## Fixes found by this stage
 
+- Every completion and inlay-hint request re-inferred all 5,000 top-level statements: the walk
+  now resumes from a checkpoint before the edited statement. Reindexing re-parsed open buffers
+  and freed the old index on the UI thread; completion collected all ~234k project symbols.
 - Per-keystroke injection discovery, gutter markers and (≥48 KB) highlighting ran on the UI
   thread; completion repainted every 4 ms while computing; cancels were logged for finished jobs.
 
