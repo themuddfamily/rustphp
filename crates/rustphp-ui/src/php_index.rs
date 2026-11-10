@@ -38,15 +38,47 @@ pub fn stub_extensions() -> &'static [String] {
 
 /// Whether `root` looks like a PHP project worth indexing.
 pub fn is_php_project(root: &Path) -> bool {
-    root.join("composer.json").is_file()
+    const DIRS: [&str; 4] = ["", "src", "public", "app"];
+    if root.join("composer.json").is_file()
         || rustphp_project::php::project_settings::settings_path(root).is_file()
-        || ["", "src", "public", "app"].iter().any(|dir| {
-            std::fs::read_dir(root.join(dir))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|entry| rustphp_index::php::index::is_php_path(&entry.path()))
-        })
+    {
+        return true;
+    }
+    // Listing the directories is the slow part, and this is asked every
+    // frame: the answer stands while none of them changed (adding or
+    // removing an entry updates a directory's modification time).
+    type Scanned = (PathBuf, Vec<Option<std::time::SystemTime>>, bool);
+    static SCANNED: std::sync::Mutex<Vec<Scanned>> = std::sync::Mutex::new(Vec::new());
+    let stamps: Vec<_> = DIRS
+        .iter()
+        .map(|dir| std::fs::metadata(root.join(dir)).and_then(|m| m.modified()).ok())
+        .collect();
+    let mut scanned = SCANNED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, php)) = scanned
+        .iter()
+        .find(|(scanned_root, scanned_stamps, _)| scanned_root == root && *scanned_stamps == stamps)
+    {
+        return *php;
+    }
+    let php = DIRS.iter().any(|dir| {
+        std::fs::read_dir(root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| rustphp_index::php::index::is_php_path(&entry.path()))
+    });
+    scanned.retain(|(scanned_root, _, _)| scanned_root != root);
+    // A coarse timestamp (a second on some file systems) misses a change in
+    // the same tick: recently changed directories are listed again.
+    let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
+    if stamps.iter().flatten().any(|stamp| *stamp > settled) {
+        return php;
+    }
+    if scanned.len() >= 16 {
+        scanned.remove(0);
+    }
+    scanned.push((root.to_path_buf(), stamps, php));
+    php
 }
 
 fn version_of(level: rustphp_project::php::PhpLanguageLevel) -> (u8, u8) {
@@ -628,6 +660,28 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    /// The directory listing behind the answer is kept while the listed
+    /// directories are unchanged; adding a PHP file is seen at once.
+    #[test]
+    fn php_project_detection_follows_directory_changes() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("readme.txt"), "").unwrap();
+        let backdate = |dir: &Path| {
+            let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            std::fs::File::open(dir).unwrap().set_modified(past).unwrap();
+        };
+        backdate(root.path());
+        assert!(!is_php_project(root.path()));
+        assert!(!is_php_project(root.path()), "cached answer");
+        std::fs::create_dir(root.path().join("src")).unwrap();
+        std::fs::write(root.path().join("src/index.php"), "<?php").unwrap();
+        backdate(root.path());
+        backdate(&root.path().join("src"));
+        assert!(is_php_project(root.path()), "src changed: listed again");
+        std::fs::remove_file(root.path().join("src/index.php")).unwrap();
+        assert!(!is_php_project(root.path()));
     }
 
     #[test]

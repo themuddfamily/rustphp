@@ -1110,6 +1110,11 @@ impl IdeApp {
             return Vec::new();
         };
         let path = tab.state.path.clone();
+        // Without a schema nothing is unresolved: skip finding the
+        // injections (a parse of the whole file per keystroke).
+        if !self.db_panel.has_sql_schema(path.as_deref()) {
+            return Vec::new();
+        }
         let source = tab.state.doc.text();
         let injections = tab.state.php_injections();
         let mut out = Vec::new();
