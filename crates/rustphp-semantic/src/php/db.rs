@@ -2268,8 +2268,14 @@ impl PhpSource for IndexSource {
         use rustphp_index::php::{PhpHit, PhpOrigin, PhpSymbolKind as K};
         let mut seen: rustc_hash::FxHashSet<(SymbolKind, String)> = Default::default();
         let mut out = Vec::new();
+        // The result is the first `limit` entries by (scope, order found):
+        // once `limit` project entries are in, no later one can enter.
+        let mut project = 0;
         // Files are sorted by origin (project, vendor, …, stubs).
         for file in self.index.php_index().files() {
+            if project >= limit {
+                break;
+            }
             let scope = match file.origin {
                 PhpOrigin::Project => SymbolScope::Project,
                 PhpOrigin::Stub(_) => SymbolScope::Runtime,
@@ -2296,12 +2302,16 @@ impl PhpSource for IndexSource {
                     symbol.fqn.to_ascii_lowercase()
                 };
                 if seen.insert((kind, key)) {
+                    project += usize::from(scope == SymbolScope::Project);
                     out.push(SymbolEntry {
                         kind,
                         fqn: symbol.fqn.trim_start_matches('\\').to_string(),
                         scope,
                         deprecated: symbol.deprecated,
                     });
+                    if project >= limit {
+                        break;
+                    }
                 }
             }
         }

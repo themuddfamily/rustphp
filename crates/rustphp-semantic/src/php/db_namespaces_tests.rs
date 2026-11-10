@@ -113,3 +113,39 @@ fn a_recent_overlay_text_reuses_its_parse_and_model() {
         &db.file_model(Path::new("/p/other.php")).unwrap()
     ));
 }
+
+/// Listing index symbols stops once `limit` project entries are found; the
+/// result is the full listing's first `limit` entries by scope.
+#[test]
+fn index_symbols_stop_early_with_the_full_listings_prefix() {
+    use rustphp_index::php::{parse_scan, PhpIndex, PhpOrigin};
+    let mut index = PhpIndex::default();
+    // Stubs and libraries interleaved with project files, duplicates too.
+    for i in 0..40 {
+        let origin = match i % 4 {
+            0 => PhpOrigin::Stub("standard".into()),
+            1 => PhpOrigin::Vendor("acme/lib".into()),
+            _ => PhpOrigin::Project,
+        };
+        index.insert(
+            format!("/p/f{i}.php").into(),
+            origin,
+            parse_scan(&format!(
+                "<?php class C{i} {{}} function f{i}() {{}} class Shared {{}} const K{} = 1;",
+                i % 7
+            )),
+        );
+    }
+    let source = IndexSource {
+        index: Arc::new(index),
+        filter: Default::default(),
+    };
+    for first in ["", "c", "f", "K", "x"] {
+        let all = source.symbols(first, usize::MAX);
+        for limit in [0, 1, 5, 17, 30, 60, 1000] {
+            let mut expected = all.clone();
+            expected.truncate(limit);
+            assert_eq!(source.symbols(first, limit), expected, "{first:?} {limit}");
+        }
+    }
+}
