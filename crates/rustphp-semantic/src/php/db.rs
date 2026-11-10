@@ -693,6 +693,11 @@ pub struct PhpDb {
     hierarchies: RwLock<Memo<PhpType, Arc<Hierarchy>>>,
     member_tables: RwLock<Memo<PhpType, Arc<MemberTable>>>,
     inferred_returns: RwLock<Memo<InferredReturnKey, PhpType>>,
+    /// Per file: the revision bumps its own overlay changes made (see
+    /// [`PhpDb::foreign_stamp`]).
+    own_bumps: parking_lot::Mutex<FxHashMap<PathBuf, u64>>,
+    /// Resumable top-level walks of the files analysed last.
+    top_level: parking_lot::Mutex<Vec<Arc<super::infer::top_level::TopLevelCache>>>,
 }
 
 /// An overlay text and what [`PhpDb::set_overlay`] derived from it.
@@ -766,6 +771,8 @@ impl PhpDb {
             hierarchies: RwLock::new(Memo::new(MAX_HIERARCHY_MEMO)),
             member_tables: RwLock::new(Memo::new(MAX_MEMBER_MEMO)),
             inferred_returns: RwLock::new(Memo::new(MAX_RETURN_MEMO)),
+            own_bumps: parking_lot::Mutex::new(FxHashMap::default()),
+            top_level: parking_lot::Mutex::new(Vec::new()),
         }
     }
 
@@ -789,6 +796,55 @@ impl PhpDb {
     fn bump_revision(&self) {
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A revision bump made by a change of `path`'s own overlay.
+    fn bump_own_revision(&self, path: &Path) {
+        *self.own_bumps.lock().entry(path.to_path_buf()).or_default() += 1;
+        self.bump_revision();
+    }
+
+    /// Like [`PhpDb::inference_stamp`], but blind to changes of `path`'s own
+    /// overlay: what code in `path` sees of everything else (other files,
+    /// extensions, policy). Callers compare `path`'s text themselves.
+    pub(crate) fn foreign_stamp(&self, path: &Path) -> u64 {
+        let own = self.own_bumps.lock().get(path).copied().unwrap_or(0);
+        let extensions = self.extensions.read();
+        let stamp = extensions
+            .iter()
+            .fold(0u64, |acc, e| acc.wrapping_mul(31).wrapping_add(e.stamp()));
+        drop(extensions);
+        let mut h = FxHasher::default();
+        self.revision
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .wrapping_sub(own)
+            .hash(&mut h);
+        self.source.revision().hash(&mut h);
+        stamp.hash(&mut h);
+        h.finish()
+    }
+
+    /// The resumable top-level walk last left for `path`.
+    pub(crate) fn top_level_walk(
+        &self,
+        path: &Path,
+    ) -> Option<Arc<super::infer::top_level::TopLevelCache>> {
+        self.top_level
+            .lock()
+            .iter()
+            .find(|entry| entry.path() == path)
+            .cloned()
+    }
+
+    /// Keeps `entry` for the next top-level walk of its file (a few files).
+    pub(crate) fn keep_top_level_walk(&self, entry: Arc<super::infer::top_level::TopLevelCache>) {
+        const FILES: usize = 4;
+        let mut walks = self.top_level.lock();
+        walks.retain(|kept| kept.path() != entry.path());
+        walks.push(entry);
+        if walks.len() > FILES {
+            walks.remove(0);
+        }
     }
 
     /// The stamp memo entries are valid for: the revision and the
@@ -1176,11 +1232,11 @@ impl PhpDb {
         namespaces.replace(path.clone(), facts);
         drop(namespaces);
         self.parses.write().insert(
-            path,
+            path.clone(),
             (text.clone(), text_hash, parsed),
             parse_weight(&text),
         );
-        self.bump_revision();
+        self.bump_own_revision(&path);
     }
 
     pub fn remove_overlay(&self, path: &Path) {
@@ -1190,7 +1246,7 @@ impl PhpDb {
         namespaces.remove(path);
         drop(namespaces);
         if removed {
-            self.bump_revision();
+            self.bump_own_revision(path);
         }
     }
 
