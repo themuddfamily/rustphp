@@ -693,6 +693,11 @@ pub struct PhpDb {
     hierarchies: RwLock<Memo<PhpType, Arc<Hierarchy>>>,
     member_tables: RwLock<Memo<PhpType, Arc<MemberTable>>>,
     inferred_returns: RwLock<Memo<InferredReturnKey, PhpType>>,
+    /// Per file: the revision bumps its own overlay changes made (see
+    /// [`PhpDb::foreign_stamp`]).
+    own_bumps: parking_lot::Mutex<FxHashMap<PathBuf, u64>>,
+    /// Resumable top-level walks of the files analysed last.
+    top_level: parking_lot::Mutex<Vec<Arc<super::infer::top_level::TopLevelCache>>>,
 }
 
 /// An overlay text and what [`PhpDb::set_overlay`] derived from it.
@@ -766,6 +771,8 @@ impl PhpDb {
             hierarchies: RwLock::new(Memo::new(MAX_HIERARCHY_MEMO)),
             member_tables: RwLock::new(Memo::new(MAX_MEMBER_MEMO)),
             inferred_returns: RwLock::new(Memo::new(MAX_RETURN_MEMO)),
+            own_bumps: parking_lot::Mutex::new(FxHashMap::default()),
+            top_level: parking_lot::Mutex::new(Vec::new()),
         }
     }
 
@@ -789,6 +796,55 @@ impl PhpDb {
     fn bump_revision(&self) {
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A revision bump made by a change of `path`'s own overlay.
+    fn bump_own_revision(&self, path: &Path) {
+        *self.own_bumps.lock().entry(path.to_path_buf()).or_default() += 1;
+        self.bump_revision();
+    }
+
+    /// Like [`PhpDb::inference_stamp`], but blind to changes of `path`'s own
+    /// overlay: what code in `path` sees of everything else (other files,
+    /// extensions, policy). Callers compare `path`'s text themselves.
+    pub(crate) fn foreign_stamp(&self, path: &Path) -> u64 {
+        let own = self.own_bumps.lock().get(path).copied().unwrap_or(0);
+        let extensions = self.extensions.read();
+        let stamp = extensions
+            .iter()
+            .fold(0u64, |acc, e| acc.wrapping_mul(31).wrapping_add(e.stamp()));
+        drop(extensions);
+        let mut h = FxHasher::default();
+        self.revision
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .wrapping_sub(own)
+            .hash(&mut h);
+        self.source.revision().hash(&mut h);
+        stamp.hash(&mut h);
+        h.finish()
+    }
+
+    /// The resumable top-level walk last left for `path`.
+    pub(crate) fn top_level_walk(
+        &self,
+        path: &Path,
+    ) -> Option<Arc<super::infer::top_level::TopLevelCache>> {
+        self.top_level
+            .lock()
+            .iter()
+            .find(|entry| entry.path() == path)
+            .cloned()
+    }
+
+    /// Keeps `entry` for the next top-level walk of its file (a few files).
+    pub(crate) fn keep_top_level_walk(&self, entry: Arc<super::infer::top_level::TopLevelCache>) {
+        const FILES: usize = 4;
+        let mut walks = self.top_level.lock();
+        walks.retain(|kept| kept.path() != entry.path());
+        walks.push(entry);
+        if walks.len() > FILES {
+            walks.remove(0);
+        }
     }
 
     /// The stamp memo entries are valid for: the revision and the
@@ -1176,11 +1232,59 @@ impl PhpDb {
         namespaces.replace(path.clone(), facts);
         drop(namespaces);
         self.parses.write().insert(
-            path,
+            path.clone(),
             (text.clone(), text_hash, parsed),
             parse_weight(&text),
         );
-        self.bump_revision();
+        self.bump_own_revision(&path);
+    }
+
+    /// Takes over `previous`'s overlays with what was derived from them
+    /// (parse, model, namespace facts: all of the text alone), so a database
+    /// built for a new index does not parse the open buffers again.
+    pub fn adopt_overlays(&self, previous: &PhpDb) {
+        let overlays: Vec<(PathBuf, Arc<str>)> = previous
+            .overlay
+            .read()
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect();
+        for (path, text) in overlays {
+            let derived = {
+                let parses = previous.parses.read();
+                let models = previous.models.read();
+                let namespaces = previous.overlay_namespaces.read();
+                let parse = parses
+                    .get(&path)
+                    .filter(|(cached, _, _)| Arc::ptr_eq(cached, &text))
+                    .map(|(_, hash, parse)| (*hash, parse.clone()));
+                let model = models
+                    .get(&path)
+                    .filter(|(cached, _, _)| Arc::ptr_eq(cached, &text))
+                    .map(|(_, _, model)| model.clone());
+                let facts = namespaces.facts(&path).cloned();
+                parse.zip(model).zip(facts)
+            };
+            let Some((((text_hash, parsed), model), facts)) = derived else {
+                self.set_overlay(path, &text);
+                continue;
+            };
+            let names = model.classes.iter().map(|c| c.fqn.clone()).collect();
+            self.models
+                .write()
+                .insert(path.clone(), (text.clone(), text_hash, model), 1);
+            let mut namespaces = self.overlay_namespaces.write();
+            self.overlay.write().insert(path.clone(), text.clone());
+            self.overlay_class_names.write().insert(path.clone(), names);
+            namespaces.replace(path.clone(), facts);
+            drop(namespaces);
+            self.parses.write().insert(
+                path.clone(),
+                (text.clone(), text_hash, parsed),
+                parse_weight(&text),
+            );
+            self.bump_own_revision(&path);
+        }
     }
 
     pub fn remove_overlay(&self, path: &Path) {
@@ -1190,7 +1294,7 @@ impl PhpDb {
         namespaces.remove(path);
         drop(namespaces);
         if removed {
-            self.bump_revision();
+            self.bump_own_revision(path);
         }
     }
 
@@ -2164,8 +2268,14 @@ impl PhpSource for IndexSource {
         use rustphp_index::php::{PhpHit, PhpOrigin, PhpSymbolKind as K};
         let mut seen: rustc_hash::FxHashSet<(SymbolKind, String)> = Default::default();
         let mut out = Vec::new();
+        // The result is the first `limit` entries by (scope, order found):
+        // once `limit` project entries are in, no later one can enter.
+        let mut project = 0;
         // Files are sorted by origin (project, vendor, …, stubs).
         for file in self.index.php_index().files() {
+            if project >= limit {
+                break;
+            }
             let scope = match file.origin {
                 PhpOrigin::Project => SymbolScope::Project,
                 PhpOrigin::Stub(_) => SymbolScope::Runtime,
@@ -2192,12 +2302,16 @@ impl PhpSource for IndexSource {
                     symbol.fqn.to_ascii_lowercase()
                 };
                 if seen.insert((kind, key)) {
+                    project += usize::from(scope == SymbolScope::Project);
                     out.push(SymbolEntry {
                         kind,
                         fqn: symbol.fqn.trim_start_matches('\\').to_string(),
                         scope,
                         deprecated: symbol.deprecated,
                     });
+                    if project >= limit {
+                        break;
+                    }
                 }
             }
         }
@@ -2409,6 +2523,37 @@ mod tests {
             source.insert(*path, text);
         }
         PhpDb::new(Arc::new(source))
+    }
+
+    #[test]
+    fn adopted_overlays_keep_their_parse_model_and_namespaces() {
+        let path = Path::new("/p/A.php");
+        let previous = db(&[("/p/A.php", "<?php\n")]);
+        let text = "<?php\nnamespace Acme\\Edit;\nclass Draft {}\n$x = 1;\n";
+        previous.set_overlay(path, text);
+        let fresh = db(&[("/p/A.php", "<?php\n")]);
+        fresh.adopt_overlays(&previous);
+        assert_eq!(fresh.text(path).as_deref(), Some(text));
+        let (old, new) = (previous.parse(path).unwrap(), fresh.parse(path).unwrap());
+        assert!(
+            std::ptr::eq(&*old.syntax_node().green(), &*new.syntax_node().green()),
+            "the parse is shared, not redone"
+        );
+        assert!(Arc::ptr_eq(
+            &previous.file_model(path).unwrap(),
+            &fresh.file_model(path).unwrap()
+        ));
+        assert!(fresh.class("Acme\\Edit\\Draft").is_some());
+        assert_eq!(fresh.namespace_exists("Acme\\Edit"), Some(true));
+        // Later edits reparse from the adopted tree.
+        fresh.set_overlay(path, &format!("{text}$y = 2;\n"));
+        assert!(fresh
+            .parse(path)
+            .unwrap()
+            .syntax_node()
+            .text()
+            .to_string()
+            .ends_with("$y = 2;\n"));
     }
 
     #[test]

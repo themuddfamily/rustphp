@@ -659,7 +659,13 @@ pub fn exit_point_highlights_in(
     db: Option<&PhpDb>,
     path: Option<&std::path::Path>,
 ) -> Option<Vec<TextRange>> {
-    let parse = parse(text);
+    // The file's overlay holds `text`: its parse is cached (no whole-file
+    // parse per caret move).
+    let parse = db
+        .zip(path)
+        .filter(|(db, path)| db.text(path).as_deref() == Some(text))
+        .and_then(|(db, path)| db.parse(path))
+        .unwrap_or_else(|| parse(text));
     let root = parse.syntax_node();
     let token = significant_token_at(&root, offset)?;
     let names = NameContext::at(&root, offset);

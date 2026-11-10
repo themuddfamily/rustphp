@@ -979,6 +979,11 @@ impl DbPanel {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+    /// Whether SQL in `path` resolves against an introspected schema (else
+    /// [`DbPanel::sql_schema_hints`] reports nothing).
+    pub(crate) fn has_sql_schema(&self, path: Option<&Path>) -> bool {
+        !self.scope_objects(path).is_empty()
+    }
     pub(crate) fn sql_schema_hints(
         &self,
         path: Option<&Path>,

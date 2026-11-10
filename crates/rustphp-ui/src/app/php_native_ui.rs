@@ -190,7 +190,19 @@ impl IdeApp {
                 for extension in self.php_framework_extensions() {
                     db.add_extension(extension);
                 }
-                self.php_native.db = Some((generation, project_root.clone(), db.clone()));
+                let previous =
+                    self.php_native
+                        .db
+                        .replace((generation, project_root.clone(), db.clone()));
+                if let Some((_, previous_root, previous)) = previous {
+                    // The open buffers' parses and models depend on their
+                    // text only: a new index generation keeps them.
+                    if previous_root == project_root {
+                        db.adopt_overlays(&previous);
+                    }
+                    // Its caches are large: freed off the UI thread.
+                    crate::deferred_drop::drop_in_background(previous);
+                }
                 db
             }
         };

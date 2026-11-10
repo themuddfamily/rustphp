@@ -3,6 +3,7 @@
 use super::*;
 /// Truthy/falsey environments a lazy boolean operator produced while it was
 /// evaluated, tagged with that evaluation's serial.
+#[derive(Clone)]
 pub(super) struct LazyPaths {
     pub(super) serial: u64,
     pub(super) truthy: Option<Env>,

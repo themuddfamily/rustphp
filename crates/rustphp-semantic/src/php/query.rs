@@ -145,9 +145,7 @@ pub fn unit_at(db: &PhpDb, path: &Path, root: &PhpSyntaxNode, offset: TextSize) 
         Some(f) => {
             analyzer.function(f, Env::default());
         }
-        None => {
-            analyzer.statements(root, Some(Env::default()));
-        }
+        None => super::infer::top_level::walk(&mut analyzer, path, root, offset),
     }
     Unit {
         types: analyzer.out,

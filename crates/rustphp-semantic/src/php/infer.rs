@@ -51,6 +51,8 @@ use super::types::PhpType;
 mod expression_flow;
 #[path = "infer_flow.rs"]
 mod flow;
+#[path = "infer_top_level.rs"]
+pub(crate) mod top_level;
 use flow::{Edge, Outcome};
 
 #[path = "infer_symbols.rs"]
@@ -111,6 +113,30 @@ impl BodyTypes {
     pub fn type_of(&self, node: &PhpSyntaxNode) -> Option<&PhpType> {
         self.exprs.get(&(node.text_range(), node.kind().raw()))
     }
+}
+
+/// Everything an [`Analyzer`] accumulates while it walks, apart from its fixed
+/// inputs (database, path, names, class): restoring it resumes a walk exactly
+/// where it was taken (see [`top_level`]).
+#[derive(Clone)]
+pub(crate) struct AnalyzerState {
+    this_disabled: bool,
+    out: BodyTypes,
+    depth: u32,
+    infer_calls: u32,
+    symbol_aliases: bool,
+    abrupt: Vec<Edge>,
+    expression_serial: u64,
+    ambiguous_depth: u8,
+    completed_abrupt: std::collections::HashSet<(TextRange, u16)>,
+    evaluated: FxHashMap<(TextRange, u16), (u64, PhpType)>,
+    cached_expressions: FxHashMap<(TextRange, u16), PhpType>,
+    chain_states: FxHashMap<(TextRange, u16), expression_flow::ChainState>,
+    operation_envs: FxHashMap<(TextRange, u16), Option<Env>>,
+    lazy_paths: FxHashMap<(TextRange, u16), expression_flow::LazyPaths>,
+    flow_steps: usize,
+    unwind_depth: usize,
+    flow_scopes: FxHashMap<TextRange, usize>,
 }
 
 /// Walks one body.
@@ -257,6 +283,94 @@ impl<'a> Analyzer<'a> {
         self
     }
 
+    /// A copy of the walk state (every field but the fixed inputs; the
+    /// exhaustive destructuring keeps it complete when fields are added).
+    pub(crate) fn snapshot(&self) -> AnalyzerState {
+        let Analyzer {
+            db: _,
+            path: _,
+            names: _,
+            class: _,
+            this_disabled,
+            out,
+            depth,
+            infer_calls,
+            symbol_aliases,
+            abrupt,
+            expression_serial,
+            ambiguous_depth,
+            completed_abrupt,
+            evaluated,
+            cached_expressions,
+            chain_states,
+            operation_envs,
+            lazy_paths,
+            flow_steps,
+            unwind_depth,
+            flow_scopes,
+        } = self;
+        AnalyzerState {
+            this_disabled: *this_disabled,
+            out: out.clone(),
+            depth: *depth,
+            infer_calls: *infer_calls,
+            symbol_aliases: *symbol_aliases,
+            abrupt: abrupt.clone(),
+            expression_serial: *expression_serial,
+            ambiguous_depth: *ambiguous_depth,
+            completed_abrupt: completed_abrupt.clone(),
+            evaluated: evaluated.clone(),
+            cached_expressions: cached_expressions.clone(),
+            chain_states: chain_states.clone(),
+            operation_envs: operation_envs.clone(),
+            lazy_paths: lazy_paths.clone(),
+            flow_steps: *flow_steps,
+            unwind_depth: *unwind_depth,
+            flow_scopes: flow_scopes.clone(),
+        }
+    }
+
+    /// Puts back a walk state taken by [`Analyzer::snapshot`] from an analyzer
+    /// with the same fixed inputs.
+    pub(crate) fn restore(&mut self, state: AnalyzerState) {
+        let AnalyzerState {
+            this_disabled,
+            out,
+            depth,
+            infer_calls,
+            symbol_aliases,
+            abrupt,
+            expression_serial,
+            ambiguous_depth,
+            completed_abrupt,
+            evaluated,
+            cached_expressions,
+            chain_states,
+            operation_envs,
+            lazy_paths,
+            flow_steps,
+            unwind_depth,
+            flow_scopes,
+        } = state;
+        self.this_disabled = this_disabled;
+        self.out = out;
+        self.depth = depth;
+        self.infer_calls = infer_calls;
+        self.symbol_aliases = symbol_aliases;
+        self.abrupt = abrupt;
+        self.expression_serial = expression_serial;
+        self.ambiguous_depth = ambiguous_depth;
+        self.completed_abrupt = completed_abrupt;
+        self.evaluated = evaluated;
+        self.cached_expressions = cached_expressions;
+        self.chain_states = chain_states;
+        self.operation_envs = operation_envs;
+        self.lazy_paths = lazy_paths;
+        self.flow_steps = flow_steps;
+        self.unwind_depth = unwind_depth;
+        self.flow_scopes = flow_scopes;
+    }
+
     // ----- entry points -------------------------------------------------------------
 
     /// Walks a function-like body: parameters, then the statements (arrow
@@ -364,6 +478,17 @@ impl<'a> Analyzer<'a> {
     pub fn statements(&mut self, list: &PhpSyntaxNode, env: Option<Env>) -> Option<Env> {
         let saved = std::mem::take(&mut self.abrupt);
         let result = self.flow_statements(list, env, None);
+        self.finish_statements(list, saved, result)
+    }
+
+    /// The end of [`Analyzer::statements`]: the list's own abrupt edges
+    /// become returns (unresolved jumps widen it), `saved` ones come back.
+    fn finish_statements(
+        &mut self,
+        list: &PhpSyntaxNode,
+        saved: Vec<Edge>,
+        result: Option<Env>,
+    ) -> Option<Env> {
         let edges = std::mem::replace(&mut self.abrupt, saved);
         let unresolved = edges.iter().any(|edge| {
             matches!(

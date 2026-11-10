@@ -23,6 +23,7 @@ pub mod breakpoints;
 mod collaboration;
 pub mod composer_panel;
 mod concurrency_panel;
+pub mod deferred_drop;
 pub mod console_panel;
 pub mod console_view;
 mod console_workspace;
