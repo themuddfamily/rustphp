@@ -4,8 +4,8 @@
 //! so every keystroke in a long script walked every statement again (twice:
 //! completion and inlay hints). Without labels the walk of a statement list is
 //! linear, so the analyzer state before a statement is enough to continue from
-//! it. A [`TopLevelCache`] keeps that state before the statement near the
-//! caret; the next walk of the file resumes there when
+//! it. A [`TopLevelCache`] keeps that state before the statement last edited
+//! (or at the caret); the next walk of the file resumes there when
 //!
 //! * everything before that statement is the same text (tokens and trees),
 //! * the rest of the database is unchanged ([`PhpDb::foreign_stamp`]) and the
@@ -42,7 +42,7 @@ pub(crate) struct TopLevelCache {
     names: NameContext,
     /// The file's tree the checkpoint belongs to.
     green: GreenNode,
-    checkpoint: Checkpoint,
+    checkpoint: Arc<Checkpoint>,
     /// The declarations of the statements from the checkpoint on.
     declarations: Vec<GreenNode>,
 }
@@ -113,32 +113,37 @@ fn declaring(kind: N) -> bool {
     )
 }
 
-/// Whether the elements of the two file trees before `end` are the same.
-fn same_prefix(old: &rowan::GreenNodeData, new: &rowan::GreenNodeData, end: TextSize) -> bool {
+/// Where two file trees first differ: the start of the first top-level
+/// element (statement, token or trivia) that is not the same, `None` when
+/// the trees are equal.
+fn first_difference(old: &rowan::GreenNodeData, new: &rowan::GreenNodeData) -> Option<TextSize> {
     let mut at = TextSize::new(0);
     let mut old_children = old.children();
     let mut new_children = new.children();
-    while at < end {
-        let (Some(a), Some(b)) = (old_children.next(), new_children.next()) else {
-            return false;
-        };
-        let same = match (a, b) {
-            (NodeOrToken::Node(a), NodeOrToken::Node(b)) => std::ptr::eq(a, b) || a == b,
-            (NodeOrToken::Token(a), NodeOrToken::Token(b)) => a == b,
-            _ => false,
-        };
-        if !same {
-            return false;
+    loop {
+        match (old_children.next(), new_children.next()) {
+            (None, None) => return None,
+            (Some(a), Some(b)) => {
+                let same = match (a, b) {
+                    (NodeOrToken::Node(a), NodeOrToken::Node(b)) => std::ptr::eq(a, b) || a == b,
+                    (NodeOrToken::Token(a), NodeOrToken::Token(b)) => a == b,
+                    _ => false,
+                };
+                if !same {
+                    return Some(at);
+                }
+                at += a.text_len();
+            }
+            _ => return Some(at),
         }
-        at += a.text_len();
     }
-    at == end
 }
 
 /// `analyzer.statements(root, Some(Env::default()))` for a file's top-level
-/// code at `offset` (a fresh analyzer of `path` without a class), resumed
-/// from the cached walk of an earlier text when its prefix still holds, and
-/// leaving a checkpoint near `offset` for the next walk.
+/// code (a fresh analyzer of `path` without a class), resumed from the cached
+/// walk of an earlier text when its prefix still holds. The checkpoint for
+/// the next walk goes before the statement edited since that text (else
+/// before the one at `offset`): the next edit is likely there too.
 pub(crate) fn walk(analyzer: &mut Analyzer, path: &Path, root: &PhpSyntaxNode, offset: TextSize) {
     let db = analyzer.db;
     let statements = statements(root);
@@ -148,10 +153,18 @@ pub(crate) fn walk(analyzer: &mut Analyzer, path: &Path, root: &PhpSyntaxNode, o
     }
     let foreign = db.foreign_stamp(path);
     let green = root.green().into_owned();
-    let cached = db.top_level_walk(path).filter(|cached| {
-        cached.foreign == foreign
-            && cached.names == analyzer.names
-            && same_prefix(&cached.green, &green, cached.checkpoint.start)
+    let cached = db
+        .top_level_walk(path)
+        .filter(|cached| cached.foreign == foreign && cached.names == analyzer.names);
+    // Where this text first differs from the cached walk's (`Some(None)`: not
+    // at all), and whether everything before its checkpoint is unchanged.
+    let difference = cached
+        .as_ref()
+        .map(|cached| first_difference(&cached.green, &green));
+    let cached = cached.filter(|cached| {
+        difference
+            .flatten()
+            .is_none_or(|at| at >= cached.checkpoint.start)
     });
     // Declarations from the resume point on: the earlier statements may see
     // them, so they must be the cached walk's. (The cached prefix was checked
@@ -177,16 +190,21 @@ pub(crate) fn walk(analyzer: &mut Analyzer, path: &Path, root: &PhpSyntaxNode, o
         };
         declared = all;
     }
-    // The statement the caret is in or after; the checkpoint goes one before
-    // it, so typing at a statement's edge keeps it.
-    let caret = statements.partition_point(|statement| statement.text_range().end() < offset);
-    let record_at = caret.saturating_sub(1).min(statements.len() - 1);
+    // The statement the edit (else the caret) is in or after; the
+    // checkpoint goes one before it, so typing at a statement's edge keeps it.
+    let edited = match difference {
+        Some(Some(at)) => statements.partition_point(|s| s.text_range().end() <= at),
+        Some(None) => statements.len(),
+        None => statements.partition_point(|s| s.text_range().end() < offset),
+    };
     let start = resume.as_ref().map_or(0, |cached| cached.checkpoint.index);
-    let record = (record_at >= start
-        && resume
-            .as_ref()
-            .is_none_or(|cached| cached.checkpoint.index != record_at))
-    .then_some(record_at);
+    let record_at = edited.saturating_sub(1).min(statements.len() - 1);
+    let record = match &resume {
+        // Unchanged text keeps its checkpoint; an edit further on moves it.
+        Some(_) if difference == Some(None) => None,
+        Some(cached) => (record_at > cached.checkpoint.index).then_some(record_at),
+        None => Some(record_at),
+    };
     #[cfg(test)]
     tests::RESUMED.with(|resumed| resumed.set(resumed.get() + usize::from(resume.is_some())));
     let saved = std::mem::take(&mut analyzer.abrupt);
@@ -200,18 +218,9 @@ pub(crate) fn walk(analyzer: &mut Analyzer, path: &Path, root: &PhpSyntaxNode, o
     let (result, checkpoint) = analyzer.walk_linear(root, &statements, start, env, record);
     analyzer.finish_statements(root, saved, result);
     let checkpoint = match (checkpoint, resume) {
-        (Some(checkpoint), _) => checkpoint,
-        // The caret moved before the resume point or stayed at it: the
-        // cached state still describes this text's prefix.
-        (None, Some(cached)) => match Arc::try_unwrap(cached) {
-            Ok(cached) => cached.checkpoint,
-            Err(cached) => Checkpoint {
-                index: cached.checkpoint.index,
-                start: cached.checkpoint.start,
-                env: cached.checkpoint.env.clone(),
-                state: cached.checkpoint.state.clone(),
-            },
-        },
+        (Some(checkpoint), _) => Arc::new(checkpoint),
+        // The cached state still describes this text's prefix.
+        (None, Some(cached)) => cached.checkpoint.clone(),
         (None, None) => return,
     };
     let declarations = declared

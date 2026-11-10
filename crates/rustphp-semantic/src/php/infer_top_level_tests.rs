@@ -315,3 +315,26 @@ fn another_files_change_does_not_resume() {
     check(&db, &text, text.len());
     assert_eq!(resumed(), before);
 }
+
+#[test]
+fn typing_mid_script_resumes_although_hints_ask_at_the_end() {
+    let db = database();
+    let mut statements: Vec<String> = (0..300).map(|i| format!("$value_{i} = {i};")).collect();
+    let text = render(&statements);
+    check(&db, &text, text.len());
+    let before = resumed();
+    for (keystroke, typed) in ["$n", "$ne", "$new", "$new ="].into_iter().enumerate() {
+        if keystroke == 0 {
+            statements.insert(150, typed.to_string());
+        } else {
+            statements[150] = typed.to_string();
+        }
+        let text = render(&statements);
+        let caret = start_of(&statements, 150) + typed.len();
+        // Completion at the caret, then hints for the whole file.
+        check(&db, &text, caret);
+        check(&db, &text, text.len());
+    }
+    // The first edit walks in full; every other walk resumes.
+    assert_eq!(resumed() - before, 7);
+}
