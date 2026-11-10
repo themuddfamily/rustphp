@@ -51,7 +51,11 @@ pub fn is_php_project(root: &Path) -> bool {
     static SCANNED: std::sync::Mutex<Vec<Scanned>> = std::sync::Mutex::new(Vec::new());
     let stamps: Vec<_> = DIRS
         .iter()
-        .map(|dir| std::fs::metadata(root.join(dir)).and_then(|m| m.modified()).ok())
+        .map(|dir| {
+            std::fs::metadata(root.join(dir))
+                .and_then(|m| m.modified())
+                .ok()
+        })
         .collect();
     let mut scanned = SCANNED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, php)) = scanned
@@ -670,7 +674,10 @@ mod tests {
         std::fs::write(root.path().join("readme.txt"), "").unwrap();
         let backdate = |dir: &Path| {
             let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-            std::fs::File::open(dir).unwrap().set_modified(past).unwrap();
+            std::fs::File::open(dir)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
         };
         backdate(root.path());
         assert!(!is_php_project(root.path()));

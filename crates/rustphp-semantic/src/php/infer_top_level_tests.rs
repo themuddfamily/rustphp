@@ -66,7 +66,12 @@ fn assert_same(resumed: &BodyTypes, full: &BodyTypes, text: &str) {
         diff.sort();
         panic!("exprs differ:\n{}\n{}", diff.join("\n"), context());
     }
-    assert_eq!(resumed.offset_receivers, full.offset_receivers, "{}", context());
+    assert_eq!(
+        resumed.offset_receivers,
+        full.offset_receivers,
+        "{}",
+        context()
+    );
     assert_eq!(
         resumed.statement_reachability,
         full.statement_reachability,
@@ -74,7 +79,12 @@ fn assert_same(resumed: &BodyTypes, full: &BodyTypes, text: &str) {
         context()
     );
     assert_eq!(resumed.returns, full.returns, "{}", context());
-    assert_eq!(scopes(resumed), scopes(full), "scopes differ\n{}", context());
+    assert_eq!(
+        scopes(resumed),
+        scopes(full),
+        "scopes differ\n{}",
+        context()
+    );
     let mut a: Vec<_> = resumed
         .symbol_calls
         .iter()
@@ -88,7 +98,12 @@ fn assert_same(resumed: &BodyTypes, full: &BodyTypes, text: &str) {
     a.sort();
     b.sort();
     assert_eq!(a, b, "{}", context());
-    assert_eq!(resumed.variable_accesses, full.variable_accesses, "{}", context());
+    assert_eq!(
+        resumed.variable_accesses,
+        full.variable_accesses,
+        "{}",
+        context()
+    );
 }
 
 /// Sets `text` as the overlay and compares the (possibly resumed) unit at
@@ -103,7 +118,13 @@ fn check(db: &PhpDb, text: &str, offset: usize) {
     // Inside a function the unit is that function, not the top-level code.
     let in_function = rustphp_syntax::php::query::significant_token_at(&root, offset)
         .and_then(|token| token.parent())
-        .is_some_and(|node| node.ancestors().any(|n| FunctionLike::cast(n).is_some_and(|f| !matches!(f, FunctionLike::Closure(_) | FunctionLike::ArrowFunction(_)))));
+        .is_some_and(|node| {
+            node.ancestors().any(|n| {
+                FunctionLike::cast(n).is_some_and(|f| {
+                    !matches!(f, FunctionLike::Closure(_) | FunctionLike::ArrowFunction(_))
+                })
+            })
+        });
     if in_function {
         return;
     }
@@ -134,19 +155,38 @@ fn statement(rng: &mut Rng, vars: usize) -> String {
         1 => format!("{} = 'text{}';", v(rng), rng.below(10)),
         2 => format!("{} = [{}, 'k' => {}];", v(rng), v(rng), rng.below(5)),
         3 => format!("{} = {} + {};", v(rng), v(rng), v(rng)),
-        4 => format!("if ({} > 1) {{ {} = 2; }} else {{ {} = 'two'; }}", v(rng), v(rng), v(rng)),
-        5 => format!("foreach ({} as $key => $item) {{ {} = $item; }}", v(rng), v(rng)),
+        4 => format!(
+            "if ({} > 1) {{ {} = 2; }} else {{ {} = 'two'; }}",
+            v(rng),
+            v(rng),
+            v(rng)
+        ),
+        5 => format!(
+            "foreach ({} as $key => $item) {{ {} = $item; }}",
+            v(rng),
+            v(rng)
+        ),
         6 => format!("while ({} < 3) {{ {}++; }}", v(rng), v(rng)),
         7 => format!("{} = lib_number();", v(rng)),
         8 => format!("{} = (new Box())->open();", v(rng)),
         9 => format!("{} = local_{}();", v(rng), rng.below(3)),
-        10 => format!("$f{} = function ($a) use (&{}) {{ return $a . {}; }};", rng.below(3), v(rng), v(rng)),
+        10 => format!(
+            "$f{} = function ($a) use (&{}) {{ return $a . {}; }};",
+            rng.below(3),
+            v(rng),
+            v(rng)
+        ),
         11 => format!("{} = $f{}({});", v(rng), rng.below(3), v(rng)),
         12 => format!("unset({});", v(rng)),
         13 => format!("/** @var int {} */\n{} = mystery();", v(rng), v(rng)),
         14 => format!("{}['x'][] = {};", v(rng), v(rng)),
         15 => format!("echo {} ?? 'none';", v(rng)),
-        16 => format!("{} = {} instanceof Box ? {}->label : null;", v(rng), v(rng), v(rng)),
+        16 => format!(
+            "{} = {} instanceof Box ? {}->label : null;",
+            v(rng),
+            v(rng),
+            v(rng)
+        ),
         17 => format!("if (!isset({})) {{ return; }}", v(rng)),
         18 => format!("extract(['v{}' => 1]);", rng.below(vars)),
         19 => format!("{} = compact('v{}');", v(rng), rng.below(vars)),
@@ -157,7 +197,11 @@ fn statement(rng: &mut Rng, vars: usize) -> String {
 
 fn declaration(rng: &mut Rng) -> String {
     match rng.below(3) {
-        0 => format!("function local_{}($p = 1) {{ return $p + {}; }}", rng.below(3), rng.below(9)),
+        0 => format!(
+            "function local_{}($p = 1) {{ return $p + {}; }}",
+            rng.below(3),
+            rng.below(9)
+        ),
         1 => format!("function local_{}() {{ return 'local'; }}", rng.below(3)),
         _ => format!("const LOCAL_{} = {};", rng.below(3), rng.below(9)),
     }
@@ -183,7 +227,11 @@ fn render(statements: &[String]) -> String {
 
 /// The byte offset where statement `index` starts in `render(statements)`.
 fn start_of(statements: &[String], index: usize) -> usize {
-    "<?php\n".len() + statements[..index].iter().map(|s| s.len() + 1).sum::<usize>()
+    "<?php\n".len()
+        + statements[..index]
+            .iter()
+            .map(|s| s.len() + 1)
+            .sum::<usize>()
 }
 
 #[test]
@@ -230,7 +278,11 @@ fn random_edits_anywhere_equal_full_walks() {
             check(&db, &text, rng.below(text.len()));
         }
     }
-    assert!(resumed() > before + 100, "walks resumed: {}", resumed() - before);
+    assert!(
+        resumed() > before + 100,
+        "walks resumed: {}",
+        resumed() - before
+    );
 }
 
 #[test]
@@ -244,7 +296,11 @@ fn typing_at_the_end_resumes_and_matches() {
         let text = render(&edited);
         check(&db, &text, text.len() - 1);
     }
-    assert_eq!(resumed() - before, 3, "every keystroke after the first resumes");
+    assert_eq!(
+        resumed() - before,
+        3,
+        "every keystroke after the first resumes"
+    );
     // An edit before the checkpoint walks in full again (and still matches).
     statements[3] = "$value_3 = 'three';".to_string();
     let before = resumed();
@@ -256,7 +312,9 @@ fn typing_at_the_end_resumes_and_matches() {
 #[test]
 fn changed_declarations_after_the_checkpoint_do_not_resume() {
     let db = database();
-    let body: Vec<String> = (0..100).map(|i| format!("$value_{i} = helper();")).collect();
+    let body: Vec<String> = (0..100)
+        .map(|i| format!("$value_{i} = helper();"))
+        .collect();
     let with = |ret: &str| {
         let mut s = body.clone();
         s.push(format!("function helper() {{ return {ret}; }}"));
@@ -284,7 +342,10 @@ fn changed_declarations_after_the_checkpoint_do_not_resume() {
 #[test]
 fn labels_and_anonymous_classes_walk_in_full() {
     let db = database();
-    for extra in ["start: $value_1 = 2;", "$o = new class { public int $n = 1; };"] {
+    for extra in [
+        "start: $value_1 = 2;",
+        "$o = new class { public int $n = 1; };",
+    ] {
         let mut statements: Vec<String> = (0..100).map(|i| format!("$value_{i} = {i};")).collect();
         statements.insert(50, extra.to_string());
         let before = resumed();
@@ -301,7 +362,9 @@ fn labels_and_anonymous_classes_walk_in_full() {
 #[test]
 fn another_files_change_does_not_resume() {
     let db = database();
-    let statements: Vec<String> = (0..100).map(|i| format!("$value_{i} = lib_number();")).collect();
+    let statements: Vec<String> = (0..100)
+        .map(|i| format!("$value_{i} = lib_number();"))
+        .collect();
     let text = render(&statements);
     check(&db, &text, text.len());
     db.set_overlay(

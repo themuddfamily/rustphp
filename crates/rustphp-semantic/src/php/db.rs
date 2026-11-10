@@ -2547,7 +2547,13 @@ mod tests {
         assert_eq!(fresh.namespace_exists("Acme\\Edit"), Some(true));
         // Later edits reparse from the adopted tree.
         fresh.set_overlay(path, &format!("{text}$y = 2;\n"));
-        assert!(fresh.parse(path).unwrap().syntax_node().text().to_string().ends_with("$y = 2;\n"));
+        assert!(fresh
+            .parse(path)
+            .unwrap()
+            .syntax_node()
+            .text()
+            .to_string()
+            .ends_with("$y = 2;\n"));
     }
 
     #[test]
