@@ -2,7 +2,8 @@
 //!
 //! Replacing a project index or a semantic database drops the old one, often
 //! its last reference: hundreds of thousands of allocations freed inside one
-//! frame. [`drop_in_background`] hands such values to a worker instead.
+//! frame. [`drop_in_background`] hands such values to a worker instead, which
+//! also returns the freed pages to the system.
 use std::sync::{mpsc, OnceLock};
 
 type Garbage = Box<dyn Send>;
@@ -16,8 +17,15 @@ pub fn drop_in_background<T: Send + 'static>(value: T) {
         std::thread::Builder::new()
             .name("rustphp-drop".into())
             .spawn(move || {
-                for garbage in receiver {
+                while let Ok(garbage) = receiver.recv() {
                     drop(garbage);
+                    while let Ok(more) = receiver.try_recv() {
+                        drop(more);
+                    }
+                    // What was freed (an old index, a database's caches) is
+                    // mostly large: hand the pages back before the next
+                    // build allocates its own.
+                    rustphp_core::memory::release_free_memory();
                 }
             })
             .ok()
