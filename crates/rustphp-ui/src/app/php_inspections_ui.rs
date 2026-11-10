@@ -172,7 +172,10 @@ mod trust_tests {
         // not yet collected.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while rustphp_core::TaskManager::global().is_running(handle.id()) {
-            assert!(std::time::Instant::now() < deadline, "the fixture task never ended");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fixture task never ended"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         app.php_inspections.job = Some((path, document, version + 1, None, 78, handle));
@@ -200,7 +203,10 @@ mod trust_tests {
         app.last_edit_time = 0.0;
         app.php_native.set_completion_pending_for_tests(true);
         app.php_inspections_tick(index, 100.0, None);
-        assert!(!app.php_inspections.busy(), "no inspection starts during a lookup");
+        assert!(
+            !app.php_inspections.busy(),
+            "no inspection starts during a lookup"
+        );
         let document = app.tabs[index].state.doc.identity();
         let version = app.tabs[index].state.doc.version();
         let handle = rustphp_core::TaskManager::global()
@@ -216,11 +222,17 @@ mod trust_tests {
         let generation = app.php_inspections_generation_for_tests();
         app.php_inspections.job = Some((path, document, version, generation, 79, handle));
         app.php_inspections_tick(index, 100.0, None);
-        assert!(token.is_cancelled(), "the running inspection yields to the lookup");
+        assert!(
+            token.is_cancelled(),
+            "the running inspection yields to the lookup"
+        );
         assert!(!app.php_inspections.busy());
         app.php_native.set_completion_pending_for_tests(false);
         app.php_inspections_tick(index, 100.0, None);
-        assert!(app.php_inspections.busy(), "inspection resumes after the lookup");
+        assert!(
+            app.php_inspections.busy(),
+            "inspection resumes after the lookup"
+        );
     }
 
     #[test]

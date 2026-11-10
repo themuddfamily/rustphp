@@ -21,7 +21,11 @@ fn serve(responses: Vec<(u16, String)>) -> (String, mpsc::Receiver<(String, Stri
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
             let mut accept = String::new();
             loop {
                 let mut header = String::new();
@@ -135,7 +139,10 @@ fn real_npm_registry_versions() {
         &npm::version_proposals(&left_pad.versions, "")[..2],
         ["^1.3.0", "~1.3.0"]
     );
-    assert_eq!(npm::version_proposals(&left_pad.versions, "^1.2"), ["1.2.0"]);
+    assert_eq!(
+        npm::version_proposals(&left_pad.versions, "^1.2"),
+        ["1.2.0"]
+    );
     assert_eq!(
         npm::version_proposals(&left_pad.versions, "1.1."),
         ["1.1.3", "1.1.2", "1.1.1", "1.1.0"]

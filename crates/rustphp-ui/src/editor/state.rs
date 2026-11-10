@@ -1761,8 +1761,8 @@ impl EditorState {
             return spans;
         }
         // A lone line lexes as PHP code only where the whole file is PHP.
-        let pure_php = doc.line_text(0).trim_start().starts_with("<?php")
-            && !doc.text().contains("?>");
+        let pure_php =
+            doc.line_text(0).trim_start().starts_with("<?php") && !doc.text().contains("?>");
         if !pure_php {
             return spans;
         }

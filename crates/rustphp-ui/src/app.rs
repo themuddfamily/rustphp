@@ -221,8 +221,6 @@ mod http_workspace;
 mod i18n_workspace;
 #[cfg(test)]
 mod idle_repaint_tests;
-#[cfg(test)]
-mod php_typing_latency_tests;
 mod image_grid;
 #[cfg(test)]
 mod implementation_navigation_tests;
@@ -332,6 +330,8 @@ mod php_symfony_forms_ui;
 mod php_symfony_ui;
 mod php_test_ui;
 mod php_twig_settings_ui;
+#[cfg(test)]
+mod php_typing_latency_tests;
 mod php_unused_ui;
 mod plugin_runtime;
 mod plugin_scripting;
@@ -2717,7 +2717,11 @@ impl IdeApp {
                 .map(|p| p.root.clone())
                 .unwrap_or_default();
             let state = &mut self.tabs[i].state;
-            let key = (state.doc.identity(), state.doc.version(), state.path.clone());
+            let key = (
+                state.doc.identity(),
+                state.doc.version(),
+                state.path.clone(),
+            );
             if let Some((document, version, path, cached_root, lines)) = &state.php_run_lines {
                 if (*document, *version, path) == (key.0, key.1, &key.2) && *cached_root == root {
                     return lines.clone();

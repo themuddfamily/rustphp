@@ -307,7 +307,9 @@ pub fn parse_packument(json: &str) -> Option<Packument> {
 
 /// Versions from an npm registry document (abbreviated or full), newest first.
 pub fn parse_registry(json: &str) -> Vec<String> {
-    parse_packument(json).map(|p| p.versions).unwrap_or_default()
+    parse_packument(json)
+        .map(|p| p.versions)
+        .unwrap_or_default()
 }
 
 /// The registry URL of `package` (`registry` blank: registry.npmjs.org);

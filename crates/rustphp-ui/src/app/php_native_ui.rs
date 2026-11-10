@@ -912,10 +912,16 @@ mod tests {
                 delay >= std::time::Duration::from_millis(50),
                 "polling a running completion asked for a frame after {delay:?}"
             );
-            assert!(std::time::Instant::now() < deadline, "completion worker hung");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "completion worker hung"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(pending_polls > 0, "the 5,000-line completion finished at once");
+        assert!(
+            pending_polls > 0,
+            "the 5,000-line completion finished at once"
+        );
         assert!(app.completion.visible);
     }
 

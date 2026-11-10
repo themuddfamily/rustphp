@@ -151,7 +151,10 @@ impl Fixture {
                     return;
                 }
             }
-            assert!(Instant::now() < deadline, "background analyses never settled");
+            assert!(
+                Instant::now() < deadline,
+                "background analyses never settled"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -193,7 +196,10 @@ fn typing_and_completion_in_the_five_thousand_line_script_stay_off_the_ui_thread
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut opening = Duration::ZERO;
         while !f.app.completion.visible {
-            assert!(Instant::now() < deadline, "the lookup never opened (round {round})");
+            assert!(
+                Instant::now() < deadline,
+                "the lookup never opened (round {round})"
+            );
             std::thread::sleep(Duration::from_millis(1));
             let (app, ctx) = (&mut f.app, &f.ctx);
             f.time += 0.004;

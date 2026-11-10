@@ -18,9 +18,9 @@ pub mod project_settings;
 pub mod project_types;
 pub mod remote;
 pub mod ssh_acceptance;
-pub mod vagrant_acceptance;
 pub mod trust;
 pub mod twig;
+pub mod vagrant_acceptance;
 pub mod wordpress;
 pub mod wordpress_config;
 

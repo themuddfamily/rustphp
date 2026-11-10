@@ -447,9 +447,7 @@ pub fn string_literal_ranges(tokens: &[PhpToken], len: TextSize) -> Vec<TextRang
                 PhpTokenKind::ConstantEncapsedString => out.push(token.range),
                 PhpTokenKind::DoubleQuote => stack.push((token.range.start(), Open::Quote, 0)),
                 PhpTokenKind::Backtick => stack.push((token.range.start(), Open::Backtick, 0)),
-                PhpTokenKind::StartHeredoc => {
-                    stack.push((token.range.start(), Open::Heredoc, 0))
-                }
+                PhpTokenKind::StartHeredoc => stack.push((token.range.start(), Open::Heredoc, 0)),
                 _ => {}
             }
             continue;

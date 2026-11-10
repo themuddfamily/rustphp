@@ -210,7 +210,10 @@ fn mentions_word(source: &str, words: &[&str]) -> bool {
             (true, None) => start = Some(i),
             (false, Some(from)) => {
                 let word = &bytes[from..i];
-                if words.iter().any(|w| word.eq_ignore_ascii_case(w.as_bytes())) {
+                if words
+                    .iter()
+                    .any(|w| word.eq_ignore_ascii_case(w.as_bytes()))
+                {
                     return true;
                 }
                 start = None;
@@ -781,11 +784,25 @@ mod tests {
     /// do not count.
     #[test]
     fn files_without_test_words_are_not_lexed_and_keywords_in_any_case_are() {
-        assert!(!mentions_word("<?php $classic = 1; $results = 2;", &["class"]));
-        assert!(mentions_word("<?php CLASS FooTest extends TestCase {}", &["class"]));
-        assert!(!mentions_word("<?php $item = $edit_test2;", &["it", "test"]));
-        assert!(mentions_word("<?php IT ('works', fn () => 1);", &["it", "test"]));
-        let script: String = (0..200).map(|i| format!("$value_{i:04} = {i};\n")).collect();
+        assert!(!mentions_word(
+            "<?php $classic = 1; $results = 2;",
+            &["class"]
+        ));
+        assert!(mentions_word(
+            "<?php CLASS FooTest extends TestCase {}",
+            &["class"]
+        ));
+        assert!(!mentions_word(
+            "<?php $item = $edit_test2;",
+            &["it", "test"]
+        ));
+        assert!(mentions_word(
+            "<?php IT ('works', fn () => 1);",
+            &["it", "test"]
+        ));
+        let script: String = (0..200)
+            .map(|i| format!("$value_{i:04} = {i};\n"))
+            .collect();
         assert!(discover_phpunit(&format!("<?php\n{script}"), "a.php").is_empty());
         assert!(discover_pest(&format!("<?php\n{script}"), "a.php").is_empty());
         let pest = "<?php\ntest('adds', function () {\n    expect(1)->toBe(1);\n});\n";

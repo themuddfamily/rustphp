@@ -118,9 +118,14 @@ pub fn reparse_with_kind(
     ) {
         return (parse, ReparseKind::Block);
     }
-    if let Some(parse) =
-        reparse_file_run(old, &lexed, relexed.clone(), edit_range, inserted_len, new_text)
-    {
+    if let Some(parse) = reparse_file_run(
+        old,
+        &lexed,
+        relexed.clone(),
+        edit_range,
+        inserted_len,
+        new_text,
+    ) {
         return (parse, ReparseKind::FileRun);
     }
     if let Some(parse) = reparse_file_tail(old, &lexed, relexed, edit_range, new_text) {

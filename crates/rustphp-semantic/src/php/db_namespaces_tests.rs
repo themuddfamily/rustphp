@@ -101,7 +101,10 @@ fn a_recent_overlay_text_reuses_its_parse_and_model() {
     assert!(db.class("App\\Second").is_some());
     assert!(!Arc::ptr_eq(&model, &db.file_model(path).unwrap()));
     db.set_overlay(path, text);
-    assert!(Arc::ptr_eq(&model, &db.file_model(path).unwrap()), "model rebuilt");
+    assert!(
+        Arc::ptr_eq(&model, &db.file_model(path).unwrap()),
+        "model rebuilt"
+    );
     assert_eq!(db.parse(path).unwrap().green(), parse.green());
     assert!(db.class("App\\First").is_some());
     assert!(db.class("App\\Second").is_none());
