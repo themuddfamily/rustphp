@@ -187,6 +187,8 @@ pub(crate) fn walk(analyzer: &mut Analyzer, path: &Path, root: &PhpSyntaxNode, o
             .as_ref()
             .is_none_or(|cached| cached.checkpoint.index != record_at))
     .then_some(record_at);
+    #[cfg(test)]
+    tests::RESUMED.with(|resumed| resumed.set(resumed.get() + usize::from(resume.is_some())));
     let saved = std::mem::take(&mut analyzer.abrupt);
     let env = match &resume {
         Some(cached) => {
@@ -285,3 +287,7 @@ impl Analyzer<'_> {
         (merge(exits), checkpoint)
     }
 }
+
+#[cfg(test)]
+#[path = "infer_top_level_tests.rs"]
+mod tests;
