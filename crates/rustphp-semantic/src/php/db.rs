@@ -1239,6 +1239,54 @@ impl PhpDb {
         self.bump_own_revision(&path);
     }
 
+    /// Takes over `previous`'s overlays with what was derived from them
+    /// (parse, model, namespace facts: all of the text alone), so a database
+    /// built for a new index does not parse the open buffers again.
+    pub fn adopt_overlays(&self, previous: &PhpDb) {
+        let overlays: Vec<(PathBuf, Arc<str>)> = previous
+            .overlay
+            .read()
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .collect();
+        for (path, text) in overlays {
+            let derived = {
+                let parses = previous.parses.read();
+                let models = previous.models.read();
+                let namespaces = previous.overlay_namespaces.read();
+                let parse = parses
+                    .get(&path)
+                    .filter(|(cached, _, _)| Arc::ptr_eq(cached, &text))
+                    .map(|(_, hash, parse)| (*hash, parse.clone()));
+                let model = models
+                    .get(&path)
+                    .filter(|(cached, _, _)| Arc::ptr_eq(cached, &text))
+                    .map(|(_, _, model)| model.clone());
+                let facts = namespaces.facts(&path).cloned();
+                parse.zip(model).zip(facts)
+            };
+            let Some((((text_hash, parsed), model), facts)) = derived else {
+                self.set_overlay(path, &text);
+                continue;
+            };
+            let names = model.classes.iter().map(|c| c.fqn.clone()).collect();
+            self.models
+                .write()
+                .insert(path.clone(), (text.clone(), text_hash, model), 1);
+            let mut namespaces = self.overlay_namespaces.write();
+            self.overlay.write().insert(path.clone(), text.clone());
+            self.overlay_class_names.write().insert(path.clone(), names);
+            namespaces.replace(path.clone(), facts);
+            drop(namespaces);
+            self.parses.write().insert(
+                path.clone(),
+                (text.clone(), text_hash, parsed),
+                parse_weight(&text),
+            );
+            self.bump_own_revision(&path);
+        }
+    }
+
     pub fn remove_overlay(&self, path: &Path) {
         let mut namespaces = self.overlay_namespaces.write();
         let removed = self.overlay.write().remove(path).is_some();
@@ -2465,6 +2513,31 @@ mod tests {
             source.insert(*path, text);
         }
         PhpDb::new(Arc::new(source))
+    }
+
+    #[test]
+    fn adopted_overlays_keep_their_parse_model_and_namespaces() {
+        let path = Path::new("/p/A.php");
+        let previous = db(&[("/p/A.php", "<?php\n")]);
+        let text = "<?php\nnamespace Acme\\Edit;\nclass Draft {}\n$x = 1;\n";
+        previous.set_overlay(path, text);
+        let fresh = db(&[("/p/A.php", "<?php\n")]);
+        fresh.adopt_overlays(&previous);
+        assert_eq!(fresh.text(path).as_deref(), Some(text));
+        let (old, new) = (previous.parse(path).unwrap(), fresh.parse(path).unwrap());
+        assert!(
+            std::ptr::eq(&*old.syntax_node().green(), &*new.syntax_node().green()),
+            "the parse is shared, not redone"
+        );
+        assert!(Arc::ptr_eq(
+            &previous.file_model(path).unwrap(),
+            &fresh.file_model(path).unwrap()
+        ));
+        assert!(fresh.class("Acme\\Edit\\Draft").is_some());
+        assert_eq!(fresh.namespace_exists("Acme\\Edit"), Some(true));
+        // Later edits reparse from the adopted tree.
+        fresh.set_overlay(path, &format!("{text}$y = 2;\n"));
+        assert!(fresh.parse(path).unwrap().syntax_node().text().to_string().ends_with("$y = 2;\n"));
     }
 
     #[test]

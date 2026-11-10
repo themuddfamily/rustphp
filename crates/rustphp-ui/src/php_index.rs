@@ -438,7 +438,9 @@ impl PhpIndexService {
         let excluded: Vec<PathBuf> = excluded.collect();
         if root != self.root {
             self.root = root;
-            self.current = None;
+            if let Some(old) = self.current.take() {
+                crate::deferred_drop::drop_in_background(old);
+            }
             // The previous project's build is never published; stop it at its
             // next check instead of leaving it to compete with the new build.
             if let Some((_, job)) = self.job.take() {
@@ -501,7 +503,11 @@ impl PhpIndexService {
                             build.stats.symbols,
                             build.elapsed
                         );
-                        self.current = Some(Arc::new(build));
+                        // The old build is often freed with this: off the
+                        // UI thread (a large project's index is huge).
+                        if let Some(old) = self.current.replace(Arc::new(build)) {
+                            crate::deferred_drop::drop_in_background(old);
+                        }
                         self.generation += 1;
                         updated = true;
                     }

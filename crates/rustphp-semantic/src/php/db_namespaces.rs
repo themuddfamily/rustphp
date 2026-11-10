@@ -73,6 +73,9 @@ impl Inventory {
             }
         }
     }
+    pub(super) fn facts(&self, path: &Path) -> Option<&Facts> {
+        self.by_file.get(path)
+    }
     pub(super) fn files(&self, namespace: &str) -> NamespaceFiles {
         NamespaceFiles {
             files: self

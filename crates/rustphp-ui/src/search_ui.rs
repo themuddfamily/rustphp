@@ -1532,7 +1532,9 @@ impl SearchEverywhere {
     }
     /// Installs a new PHP index; the list is recomputed.
     pub fn set_php_index(&mut self, index: Option<Arc<crate::php_index::PhpIndexBuild>>) {
-        self.php_index = index;
+        if let Some(old) = std::mem::replace(&mut self.php_index, index) {
+            crate::deferred_drop::drop_in_background(old);
+        }
         self.last_query = "\0".into();
     }
     /// PHP declarations matching `query` as Search Everywhere rows.
