@@ -99,7 +99,10 @@ fn callee_overlay_changes_and_removal_produce_new_immutable_contracts() {
         source,
         &rustphp_core::CancellationToken::new(),
     );
-    db.set_overlay("/project/api.php",r#"<?php namespace Library; function run(#[\rustphp\rustphp\Language('JSON')] $body) {}"#);
+    db.set_overlay(
+        "/project/api.php",
+        r#"<?php namespace Library; function run(#[\rustphp\rustphp\Language('JSON')] $body) {}"#,
+    );
     let changed = resolve_parameter_languages(
         &db,
         Path::new("/project/caller.php"),

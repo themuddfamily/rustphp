@@ -293,7 +293,7 @@ pub fn replacement_edit(
     metadata: &Deprecation,
     level: (u8, u8),
 ) -> Option<ReplacementEdit> {
-    if !metadata.active_at(level) || metadata.kind != Kind::rustphp {
+    if !metadata.active_at(level) || metadata.kind != Kind::Rustphp {
         return None;
     }
     let template = metadata.replacement.as_ref()?;

@@ -1244,10 +1244,7 @@ mod tests {
         let family = |f: FontFamily| defs.families[&f].clone();
         assert_eq!(
             family(FontFamily::Name(MONO_REGULAR.into()))[..2],
-            [
-                "editor: rustphpMono".to_string(),
-                MONO_REGULAR.to_string()
-            ]
+            ["editor: rustphpMono".to_string(), MONO_REGULAR.to_string()]
         );
         assert_eq!(
             family(FontFamily::Name(theme::MONO_BOLD.into()))[0],

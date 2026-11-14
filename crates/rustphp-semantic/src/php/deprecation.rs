@@ -21,7 +21,7 @@ pub use replacement::{replacement_edit, ReplacementEdit};
 mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    rustphp,
+    Rustphp,
     Native,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +59,7 @@ impl Deprecation {
         {
             message.push_str(&format!(
                 " since {}{since}",
-                if self.runtime_stub && self.kind == Kind::rustphp {
+                if self.runtime_stub && self.kind == Kind::Rustphp {
                     "PHP "
                 } else {
                     ""
@@ -178,7 +178,7 @@ pub fn on_node(
         for attr in group.attributes() {
             let name = names.resolve_class_name(&attr.name()?.syntax().text().to_string());
             let kind = if name.eq_ignore_ascii_case("rustphp\\rustphp\\Deprecated") {
-                Kind::rustphp
+                Kind::Rustphp
             } else if name.eq_ignore_ascii_case("Deprecated") {
                 Kind::Native
             } else {
@@ -189,7 +189,7 @@ pub fn on_node(
                 if previous.kind == kind {
                     return None;
                 }
-                if previous.kind == Kind::rustphp {
+                if previous.kind == Kind::Rustphp {
                     continue;
                 }
             }
@@ -204,7 +204,7 @@ pub fn on_node(
                     (8, 4)
                 }
             };
-            let (reason, replace, since, since_known) = if kind == Kind::rustphp {
+            let (reason, replace, since, since_known) = if kind == Kind::Rustphp {
                 let args = arguments(&attr, &["reason", "replacement", "since"])?;
                 let since = args[2].clone().or_else(|| Some("5.6".into()));
                 let known = since.as_deref() != Some("\0");

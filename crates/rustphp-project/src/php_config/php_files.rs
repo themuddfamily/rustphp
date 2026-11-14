@@ -8,7 +8,7 @@ use rustphp_syntax::php::{self, PhpTokenKind as K};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    rustphpMeta,
+    RustphpMeta,
     CsFixer,
 }
 
@@ -24,7 +24,7 @@ pub fn kind(path: &Path) -> Option<Kind> {
                 .and_then(|parent| parent.to_str())
                 .is_some_and(|parent| parent.eq_ignore_ascii_case(".rustphp.meta.php")))
     {
-        Some(Kind::rustphpMeta)
+        Some(Kind::RustphpMeta)
     } else if name.eq_ignore_ascii_case(".php-cs-fixer.php")
         || name.eq_ignore_ascii_case(".php-cs-fixer.dist.php")
     {
@@ -157,7 +157,7 @@ pub fn complete(source: &str, path: &Path, offset: usize) -> Vec<Suggestion> {
         || before.ends_with("->");
     let fixer_member = member && fixer_receiver(before);
     let candidates = match config {
-        Kind::rustphpMeta
+        Kind::RustphpMeta
             if !member && current.is_none_or(|t| t.kind != K::ConstantEncapsedString) =>
         {
             META_FUNCTIONS
@@ -196,7 +196,7 @@ pub fn complete(source: &str, path: &Path, offset: usize) -> Vec<Suggestion> {
 /// editor handles other symbols through its normal semantic documentation.
 pub fn documentation_at(source: &str, path: &Path, offset: usize) -> Option<String> {
     let candidates = match kind(path)? {
-        Kind::rustphpMeta => META_FUNCTIONS,
+        Kind::RustphpMeta => META_FUNCTIONS,
         Kind::CsFixer => FIXER_METHODS,
     };
     let parsed = php::parse(source);
@@ -220,16 +220,13 @@ mod tests {
     #[test]
     fn recognizes_exact_config_names_and_meta_directory() {
         for (name, expected) in [
-            ("/p/.rustphp.meta.php", Some(Kind::rustphpMeta)),
-            (
-                "/p/.rustphp.meta.php/services.php",
-                Some(Kind::rustphpMeta),
-            ),
+            ("/p/.rustphp.meta.php", Some(Kind::RustphpMeta)),
+            ("/p/.rustphp.meta.php/services.php", Some(Kind::RustphpMeta)),
             ("/p/.php-cs-fixer.php", Some(Kind::CsFixer)),
             ("/p/.php-cs-fixer.dist.php", Some(Kind::CsFixer)),
             (".php-cs-fixer.php", Some(Kind::CsFixer)),
             (".php-cs-fixer.dist.php", Some(Kind::CsFixer)),
-            (".rustphp.meta.php/services.php", Some(Kind::rustphpMeta)),
+            (".rustphp.meta.php/services.php", Some(Kind::RustphpMeta)),
             ("/p/php-cs-fixer.php", None),
             ("/p/index.php", None),
             ("/p/.rustphp.meta.php/readme.txt", None),

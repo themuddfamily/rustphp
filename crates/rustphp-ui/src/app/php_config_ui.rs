@@ -459,7 +459,7 @@ impl IdeApp {
             PhpConfig::DotEnv => "PHP project environment variable",
             PhpConfig::Ini => "php.ini directive",
             PhpConfig::PhpFile(php_files::Kind::CsFixer) => "PHP CS Fixer configuration",
-            PhpConfig::PhpFile(php_files::Kind::rustphpMeta) => "rustphp metadata",
+            PhpConfig::PhpFile(php_files::Kind::RustphpMeta) => "rustphp metadata",
             PhpConfig::Nette => "Nette configuration",
             _ => "PHPStan configuration",
         };
@@ -731,7 +731,7 @@ mod tests {
         .contains("injection"));
         assert_eq!(
             php_config_kind(Some(Path::new("/p/.rustphp.meta.php")), Language::Php),
-            Some(PhpConfig::PhpFile(php_files::Kind::rustphpMeta))
+            Some(PhpConfig::PhpFile(php_files::Kind::RustphpMeta))
         );
         assert_eq!(
             php_config_kind(Some(Path::new("/p/.php-cs-fixer.dist.php")), Language::Php),
