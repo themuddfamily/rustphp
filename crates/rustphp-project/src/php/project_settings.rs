@@ -641,7 +641,7 @@ impl PhpProjectSettings {
             .count()
     }
 
-    /// Extensions code insight uses. As in rustphp every bundled stub
+    /// Extensions code insight uses. As in reference-ide every bundled stub
     /// extension (`bundled`) is enabled by default, so `PDO`, `Redis` or
     /// `Memcached` resolve without a composer `ext-*` requirement; detected ones
     /// (interpreter `php -m`, composer `ext-*`) are added, and the PHP Runtime

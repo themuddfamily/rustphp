@@ -13,7 +13,7 @@ name: rustphp
 title: RustPHP
 summary: PHP IDE written in Rust
 description: |
-  RustPHP is a PHP IDE modelled on rustphp, written from scratch in Rust: an editor with
+  RustPHP is a PHP IDE modelled on reference-ide, written from scratch in Rust: an editor with
   PHP code insight (completion, navigation, inspections, refactorings), Composer, Blade and
   Twig support, run, debug and test tool windows, Git integration and a terminal.
   It uses the PHP interpreters and tools installed on your computer. `rustphp.pstorm`

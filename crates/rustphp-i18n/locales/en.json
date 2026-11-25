@@ -1962,7 +1962,7 @@
   "Editor › Color Scheme › PHPDoc": "Editor › Color Scheme › PHPDoc",
   "Editor › Color Scheme › Twig": "Editor › Color Scheme › Twig",
   "Editor › General › Smart Keys › PHP": "Editor › General › Smart Keys › PHP",
-  "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.",
+  "Extensions code insight knows. As in reference-ide, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "Extensions code insight knows. As in reference-ide, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.",
   "External documentation URL:": "External documentation URL:",
   "Extra server arguments (one per line)": "Extra server arguments (one per line)",
   "File associations (one per line)": "File associations (one per line)",

@@ -15,7 +15,7 @@
 ;
 ; Installs rustphp.exe and a Start Menu shortcut, per user by default (no administrator rights;
 ; an administrator can choose "all users"). Optional tasks, all unchecked by default, as in
-; the rustphp installer: a desktop shortcut; adding the installation folder to PATH (with
+; the reference-ide installer: a desktop shortcut; adding the installation folder to PATH (with
 ; rustphp.exe and the pstorm.cmd shim, reference-ide's launcher name); .php, .phtml and .twig file
 ; associations (.blade.php files are .php files) and an "Open with" entry for .json
 ; (composer.json); the Explorer context menu entries "Open Folder as RustPHP Project"

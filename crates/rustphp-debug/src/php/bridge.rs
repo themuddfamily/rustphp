@@ -504,7 +504,7 @@ pub(super) fn handle(
             }
         }
         "disconnect" => {
-            // Stop in the IDE ends the PHP request (as in rustphp); the
+            // Stop in the IDE ends the PHP request (as in reference-ide); the
             // DAP client asks to keep attach-mode debuggees running, but a
             // PHP script left without its debugger would only run to its end.
             let _ = args["terminateDebuggee"].as_bool();

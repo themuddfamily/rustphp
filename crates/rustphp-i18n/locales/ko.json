@@ -1948,7 +1948,7 @@
   "Editor › Color Scheme › PHPDoc": "에디터 › 색 구성표 › PHPDoc 문서",
   "Editor › Color Scheme › Twig": "에디터 › 색 구성표 › Twig 템플릿",
   "Editor › General › Smart Keys › PHP": "에디터 › 일반 › 스마트 키 › PHP",
-  "Extensions code insight knows. As in rustphp, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "코드 인사이트가 인식하는 확장. rustphp과 마찬가지로 번들된 모든 스텁 확장이 기본적으로 활성화되며, 선택을 해제하면 해당 확장의 클래스와 함수가 숨겨집니다. 프로젝트 인터프리터나 composer.json의 ext-* 요구 사항에서 감지된 확장도 표시됩니다.",
+  "Extensions code insight knows. As in reference-ide, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.": "코드 인사이트가 인식하는 확장. reference-ide과 마찬가지로 번들된 모든 스텁 확장이 기본적으로 활성화되며, 선택을 해제하면 해당 확장의 클래스와 함수가 숨겨집니다. 프로젝트 인터프리터나 composer.json의 ext-* 요구 사항에서 감지된 확장도 표시됩니다.",
   "External documentation URL:": "외부 문서 URL:",
   "Extra server arguments (one per line)": "추가 서버 인수(한 줄에 하나)",
   "File associations (one per line)": "파일 연결(한 줄에 하나)",
