@@ -98,13 +98,54 @@ fn members(out: &mut Vec<StructureItem>, text: &str, class: &ClassLike, depth: u
                         depth,
                     ),
                 );
+                // Constructor-promoted parameters are properties of the class.
+                if name.name().eq_ignore_ascii_case("__construct") {
+                    for param in FunctionLike::MethodDecl(m.clone()).params() {
+                        if !param.is_promoted() {
+                            continue;
+                        }
+                        let (Some(var_name), Some(var)) = (param.name(), param.variable()) else {
+                            continue;
+                        };
+                        let ty = param
+                            .ty()
+                            .map(|t| format!(": {}", compact(t.syntax())))
+                            .unwrap_or_default();
+                        let modifiers = param.modifiers();
+                        let readonly = if modifiers
+                            .as_ref()
+                            .is_some_and(|x| x.has(Modifier::Readonly))
+                        {
+                            " readonly"
+                        } else {
+                            ""
+                        };
+                        push(
+                            out,
+                            text,
+                            (
+                                format!("${}", var_name.trim_start_matches('$')),
+                                format!("{ty}  {}{readonly}", visibility(modifiers)),
+                                K::Variable,
+                                param.syntax().text_range(),
+                                var.text_range(),
+                                depth,
+                            ),
+                        );
+                    }
+                }
             }
             Member::PropertyDecl(p) => {
                 let ty = p
                     .ty()
                     .map(|t| format!(": {}", compact(t.syntax())))
                     .unwrap_or_default();
-                let vis = visibility(p.modifiers());
+                let readonly = if p.modifiers().is_some_and(|x| x.has(Modifier::Readonly)) {
+                    " readonly"
+                } else {
+                    ""
+                };
+                let vis = format!("{}{readonly}", visibility(p.modifiers()));
                 for item in p.items() {
                     let (Some(name), Some(var)) = (item.name(), item.variable()) else {
                         continue;
@@ -356,6 +397,33 @@ mod tests {
         assert!(kinds.contains(&("Hearts", K::Constant)));
         assert!(kinds.contains(&("$side", K::Variable)));
         assert_eq!(&text[items[0].name_range], "App");
+    }
+
+    #[test]
+    fn constructor_promoted_parameters_are_class_properties() {
+        let text = "<?php\nfinal class Greeter\n{\n    public readonly int $id;\n    public function __construct(private string $name, protected readonly ?array $tags = null, int $plain = 0) {}\n}\n";
+        let items = outline(text);
+        let rows: Vec<(&str, &str, usize, K)> = items
+            .iter()
+            .map(|i| (i.name.as_str(), i.detail.as_str(), i.depth, i.kind))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("Greeter", "", 0, K::Class),
+                ("$id", ": int  + readonly", 1, K::Variable),
+                (
+                    "__construct(private string $name, protected readonly ?array $tags = null, int $plain = 0)",
+                    "  +",
+                    1,
+                    K::Method
+                ),
+                ("$name", ": string  -", 1, K::Variable),
+                ("$tags", ": ?array  # readonly", 1, K::Variable),
+            ]
+        );
+        let name = items.iter().find(|i| i.name == "$name").unwrap();
+        assert_eq!(&text[name.name_range], "$name");
     }
 
     #[test]
