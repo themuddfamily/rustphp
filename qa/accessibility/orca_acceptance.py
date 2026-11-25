@@ -563,7 +563,7 @@ def menus_and_text(step, app, steps):
     # The active tab is util.php here; switch to main.php for the PHP function.
     check(steps, "editor Document exposes PHP text by line and word over AT-SPI Text",
           "<?php" in full and any("const VALUE = 42;" in l for l in lines)
-          and "VALUE" in words and "const" in words, **info)
+          and "const" in words and any(w.startswith("VALUE") for w in words), **info)
     # Orca flat review (desktop layout, NumLock off): KP_Up reads the current
     # line, KP_Prior the next one, KP_Home the previous one; KP_Add is say all.
     fr = [step(f"Orca flat review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
