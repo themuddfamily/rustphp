@@ -15,11 +15,58 @@ use crate::paths::{normalize_local, rel_string, remote_path};
 /// File name of the configuration inside `<project>/.rustphp/`.
 pub const CONFIG_FILE: &str = "deployment.json";
 
-/// Patterns excluded by default: `.git`, `.venv`, `__pycache__`, `.rustphp`, `*.pyc`.
-pub const DEFAULT_EXCLUDED: [&str; 5] = [".git", ".venv", "__pycache__", ".rustphp", "*.pyc"];
+/// Patterns excluded by default (Python builds): `.git`, `.venv`, `__pycache__`, `.rustphp`,
+/// `*.pyc`.
+#[cfg(feature = "python")]
+pub const DEFAULT_EXCLUDED: &[&str] = &[".git", ".venv", "__pycache__", ".rustphp", "*.pyc"];
+
+/// Patterns excluded by default (PHP builds): VCS and IDE metadata, `node_modules`, PHP tool
+/// caches and framework runtime caches/logs. `vendor/` is deployed, as in rustphp.
+#[cfg(not(feature = "python"))]
+pub const DEFAULT_EXCLUDED: &[&str] = &[
+    ".git",
+    ".svn",
+    ".hg",
+    ".idea",
+    ".rustphp",
+    "node_modules",
+    ".phpunit.cache",
+    ".phpunit.result.cache",
+    ".php-cs-fixer.cache",
+    "var/cache",
+    "var/log",
+    "storage/framework/cache",
+    "storage/framework/sessions",
+    "storage/framework/views",
+    "storage/logs",
+];
 
 /// Shown by the UI next to the FTP password field.
 pub const PLAINTEXT_PASSWORD_WARNING: &str = "The FTP password is stored in plain text in .rustphp/deployment.json. Prefer SFTP with a key, or leave the password empty and use ~/.netrc.";
+
+/// Paths that the build's [`DEFAULT_EXCLUDED`] patterns exclude, for tests that exercise
+/// the default exclusions in both PHP and Python builds.
+#[cfg(test)]
+pub(crate) mod excluded_fixtures {
+    /// A file inside an excluded directory (`pkg/__pycache__` / `pkg/node_modules`).
+    pub const NESTED: &str = if cfg!(feature = "python") {
+        "pkg/__pycache__/mod.pyc"
+    } else {
+        "pkg/node_modules/mod.js"
+    };
+    /// A file excluded by name.
+    pub const FILE: &str = if cfg!(feature = "python") {
+        "x.pyc"
+    } else {
+        ".phpunit.result.cache"
+    };
+    /// Another file excluded by name.
+    pub const OTHER_FILE: &str = if cfg!(feature = "python") {
+        "remote.pyc"
+    } else {
+        ".php-cs-fixer.cache"
+    };
+}
 
 pub fn default_excluded() -> Vec<String> {
     DEFAULT_EXCLUDED.iter().map(|s| s.to_string()).collect()

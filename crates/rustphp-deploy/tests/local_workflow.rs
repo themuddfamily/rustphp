@@ -32,6 +32,18 @@ fn all_ok(results: &[(PathBuf, anyhow::Result<()>)]) {
     }
 }
 
+/// A file under a directory the build's default exclusions skip, and that directory as deployed.
+const EXCLUDED_NESTED: &str = if cfg!(feature = "python") {
+    "pkg/__pycache__/m.cpython-312.pyc"
+} else {
+    "pkg/node_modules/m/index.js"
+};
+const EXCLUDED_DEPLOYED_DIR: &str = if cfg!(feature = "python") {
+    "www/pkg/__pycache__"
+} else {
+    "www/pkg/node_modules"
+};
+
 /// A project with a default mapping to `/www` and `static` mapped to `/public`.
 fn setup() -> (TempDir, TempDir, DeploymentConfig) {
     let project = TempDir::new("project");
@@ -40,7 +52,7 @@ fn setup() -> (TempDir, TempDir, DeploymentConfig) {
     write(&p.join("app.py"), "print('v1')\n", T);
     write(&p.join("pkg/__init__.py"), "", T);
     write(&p.join("pkg/my module.py"), "x = \"it's\"\n", T);
-    write(&p.join("pkg/__pycache__/m.cpython-312.pyc"), "bytecode", T);
+    write(&p.join(EXCLUDED_NESTED), "bytecode", T);
     write(&p.join("static/site.css"), "body {}\n", T);
     write(&p.join(".git/HEAD"), "ref: refs/heads/main\n", T);
     write(&p.join("notes.log"), "debug", T);
@@ -102,7 +114,7 @@ fn upload_sync_and_download_with_a_mounted_folder() {
         "www/notes.log",
         "www/.git",
         "www/.rustphp",
-        "www/pkg/__pycache__",
+        EXCLUDED_DEPLOYED_DIR,
     ] {
         assert!(!m.join(skipped).exists(), "{skipped} must not be deployed");
     }

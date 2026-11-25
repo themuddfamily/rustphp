@@ -277,8 +277,14 @@ fn upload_paths_and_sync_over_rsync() {
     write(&project.join("pages/[id].tsx"), "page", T);
     write(&project.join("pages/[slug]/index.tsx"), "slug", T);
     write(&project.join("my app/main.py"), "main", T);
+    // Under a directory the build's default exclusions skip.
+    let excluded_dir = if cfg!(feature = "python") {
+        "__pycache__"
+    } else {
+        "node_modules"
+    };
     write(
-        &project.join("my app/__pycache__/main.cpython-312.pyc"),
+        &project.join("my app").join(excluded_dir).join("main.bin"),
         "bytecode",
         T,
     );
@@ -311,7 +317,7 @@ fn upload_paths_and_sync_over_rsync() {
     assert_eq!(read(&site.join("pages/[slug]/index.tsx")), "slug");
     assert_eq!(read(&site.join("my app/main.py")), "main");
     assert_eq!(read(&site.join("pages/d.tsx")), "remote only");
-    assert!(!site.join("my app/__pycache__").exists());
+    assert!(!site.join("my app").join(excluded_dir).exists());
 
     let plan = plan_server_sync(
         &t,

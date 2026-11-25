@@ -856,9 +856,9 @@ mod tests {
     fn exclusions_dirs_and_type_conflicts() {
         let local = tree(&[
             ("pkg/mod.py", "1", T),
-            ("pkg/__pycache__/mod.pyc", "1", T),
+            (crate::config::excluded_fixtures::NESTED, "1", T),
             (".git/HEAD", "1", T),
-            ("x.pyc", "1", T),
+            (crate::config::excluded_fixtures::FILE, "1", T),
             ("sub dir/a b.py", "1", T),
             ("clash", "1", T),
             ("dir_clash/inner.py", "1", T),
@@ -868,7 +868,7 @@ mod tests {
             file("pkg/mod.py", 1, T),
             RemoteEntry::dir(".git"),
             file(".git/config", 3, T),
-            file("remote.pyc", 1, T),
+            file(crate::config::excluded_fixtures::OTHER_FILE, 1, T),
             RemoteEntry::dir("clash"),
             file("dir_clash", 1, T),
             RemoteEntry::dir("empty_remote_dir"),
@@ -891,9 +891,10 @@ mod tests {
         // Without exclusions everything shows up.
         let plan = plan_sync(local.path(), &[], &remote, SyncDirection::Upload);
         assert!(plan.iter().any(|i| i.rel_path == ".git/HEAD"));
-        assert!(plan
-            .iter()
-            .any(|i| i.rel_path == "remote.pyc" && i.action == SyncAction::Skip));
+        assert!(plan.iter().any(
+            |i| i.rel_path == crate::config::excluded_fixtures::OTHER_FILE
+                && i.action == SyncAction::Skip
+        ));
         // A missing local root plans downloads of everything.
         let missing = plan_sync(
             &local.path().join("nope"),
@@ -963,7 +964,7 @@ mod tests {
             ("pkg/a.py", "a", T),
             ("pkg/b.py", "b", T),
             ("pkg/sub/c.py", "c", T),
-            ("pkg/__pycache__/a.pyc", "x", T),
+            (crate::config::excluded_fixtures::NESTED, "x", T),
             ("top.py", "t", T),
             ("tests/t.py", "t", T),
         ]);
@@ -1028,7 +1029,13 @@ mod tests {
             "t"
         );
         assert!(
-            !remote.path().join("www/pkg/__pycache__").exists(),
+            !remote
+                .path()
+                .join("www")
+                .join(crate::config::excluded_fixtures::NESTED)
+                .parent()
+                .unwrap()
+                .exists(),
             "default exclusions apply to directories"
         );
     }
@@ -1065,7 +1072,7 @@ mod tests {
             ("app.py", "app v2", T + 50),
             ("static/site.css", "css", T),
             ("static/img/logo.svg", "svg", T),
-            ("notes.pyc", "x", T),
+            (crate::config::excluded_fixtures::FILE, "x", T),
             ("same.py", "same", T),
         ]);
         let remote = TempDir::new("sync-server");
