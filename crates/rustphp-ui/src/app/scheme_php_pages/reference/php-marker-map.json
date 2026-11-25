@@ -1,101 +1,101 @@
 {
   "param": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "PARAMETER",
     "external_name": "PHP_PARAMETER"
   },
   "var": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "VAR",
     "external_name": "PHP_VAR"
   },
   "bg_str": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "STRING",
     "external_name": "PHP_STRING"
   },
   "bg_pr": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "KEYWORD",
     "external_name": "PHP_KEYWORD"
   },
   "bg_tag": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "PHP_TAG",
     "external_name": "PHP_TAG"
   },
   "docparam": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_PARAMETER",
     "external_name": "PHP_DOC_PARAMETER"
   },
   "docproperty": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_PROPERTY_IDENTIFIER",
     "external_name": "PHP_DOC_PROPERTY_IDENTIFIER"
   },
   "docmethod": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_METHOD_IDENTIFIER",
     "external_name": "DOC_METHOD_IDENTIFIER"
   },
   "doctemplate": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_TEMPLATE_PARAMETER",
     "external_name": "DOC_TEMPLATE_PARAMETER"
   },
   "bg": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "PHP_SCRIPTING",
     "external_name": "PHP_SCRIPTING_BACKGROUND"
   },
   "na": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "NAMED_ARGUMENT",
     "external_name": "PHP_NAMED_ARGUMENT"
   },
   "docidentifier": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_IDENTIFIER",
     "external_name": "PHP_DOC_IDENTIFIER"
   },
   "doccomment": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_COMMENT",
     "external_name": "PHP_DOC_COMMENT_ID"
   },
   "doctagname": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_TAG",
     "external_name": "PHP_DOC_TAG"
   },
   "docvar": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DOC_VAR",
     "external_name": "PHP_DOC_VAR"
   },
   "attr": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "ATTRIBUTE",
     "external_name": "PHP_ATTRIBUTE"
   },
   "identifier": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "IDENTIFIER",
     "external_name": "PHP_IDENTIFIER"
   },
   "instance_field": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "INSTANCE_FIELD",
     "external_name": "PHP_INSTANCE_FIELD"
   },
   "dql_expr": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DQL_EXPR",
     "external_name": "DQL_EXPR"
   },
   "dql_placeholder": {
-    "owner": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+    "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
     "field": "DQL_PLACEHOLDER",
     "external_name": "DQL_PLACEHOLDER"
   },
