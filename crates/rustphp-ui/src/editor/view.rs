@@ -2136,7 +2136,7 @@ pub fn show(
         }
 
         // ---- sticky lines (enclosing scopes pinned at the top) ----------------
-        if cfg.settings.show_sticky_lines && cfg.settings.sticky_lines_limit > 0 && state.language == super::Language::Python && first_row > 0 {
+        if cfg.settings.show_sticky_lines && cfg.settings.sticky_lines_limit > 0 && matches!(state.language, super::Language::Python | super::Language::Php) && first_row > 0 {
             let first_line = rows.get(first_row).copied().unwrap_or(0);
             // Probe the first non-blank visible line at its first code character.
             let mut probe_line = first_line.min(line_count.saturating_sub(1));
@@ -2148,9 +2148,16 @@ pub fn show(
             // One char into the first word so the token belongs to the statement, not the indent.
             // Clamped: on an empty last line `start + 1` lies past the end of the text.
             let probe = (state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32)).min(state.doc.len());
+            let mut header_lines: Vec<usize> = if state.language == super::Language::Php {
+                // Native PHP declarations: the line of each enclosing name
+                // (attributes and doc comments above it are skipped).
+                let scopes = state.php_scopes();
+                let len = state.doc.len();
+                super::php_scopes::enclosing(&scopes, probe).into_iter().map(|i| state.doc.line_of(scopes[i].name_start.min(len))).filter(|l| *l < first_line).collect()
+            } else {
             // The per-frame tree: a large file's may lag a keystroke behind.
             let crumbs = super::syntax_support::breadcrumbs(state.frame_syntax(), probe);
-            let mut header_lines: Vec<usize> = crumbs
+            crumbs
                 .iter()
                 .map(|(_, r)| {
                     // Skip decorator lines so the `class`/`def` line is shown.
@@ -2161,7 +2168,8 @@ pub fn show(
                     l
                 })
                 .filter(|l| *l < first_line)
-                .collect();
+                .collect()
+            };
             header_lines.dedup();
             let limit = cfg.settings.sticky_lines_limit;
             if header_lines.len() > limit {

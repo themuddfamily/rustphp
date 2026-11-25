@@ -537,3 +537,47 @@ fn overview_pointer_target_never_steals_tab_after_initial_or_reopened_editor_foc
         assert!(!state.doc.can_undo());
     }
 }
+#[test]
+fn php_sticky_lines_pin_the_enclosing_class_and_method_headers() {
+    let body: String = (0..60).map(|i| format!("        $v{i} = {i};\n")).collect();
+    let source = format!(
+        "<?php\n#[Attribute]\nfinal class Order\n{{\n    /** Doc. */\n    public function add(): void\n    {{\n{body}    }}\n}}\n"
+    );
+    let texts = |frame: &Frame| -> Vec<(String, f32)> {
+        frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.pos.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    for sticky in [true, false] {
+        let ctx = context();
+        let mut state = EditorState::from_text(&source, Language::Php);
+        let mut view = EditorView::new(egui::Id::new(("php-sticky", sticky)));
+        let settings = EditorSettings {
+            smooth_scrolling: false,
+            show_sticky_lines: sticky,
+            ..Default::default()
+        };
+        frame(&ctx, &mut state, &mut view, &settings, 0.0, vec![], &[]);
+        let scrolled = frame(
+            &ctx,
+            &mut state,
+            &mut view,
+            &settings,
+            0.1,
+            wheel(Vec2::new(0.0, -600.0)),
+            &[],
+        );
+        assert!(scrolled.offset.y > 300.0, "{:?}", scrolled.offset);
+        let shown = texts(&scrolled);
+        let header = |needle: &str| shown.iter().any(|(t, _)| t.contains(needle));
+        assert_eq!(header("final class Order"), sticky, "{shown:?}");
+        assert_eq!(header("public function add"), sticky, "{shown:?}");
+        assert!(!header("#[Attribute]") && !header("/** Doc. */"));
+        assert_eq!(state.doc.text(), source);
+    }
+}
