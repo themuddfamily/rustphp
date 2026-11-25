@@ -19,7 +19,7 @@ version = "=0.36.2"
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 [[licenses.exceptions]]
 name = "webpki-roots"
-version = "=1.0.9"
+version = "=1.0.12"
 # CDLA §2.1: distribute the agreement with the embedded root-certificate data.
 allow = ["CDLA-Permissive-2.0"]
 [[licenses.exceptions]]
@@ -27,6 +27,12 @@ name = "webpki-roots"
 version = "=0.26.11"
 # Compatibility re-export of v1 root data; identical retained CDLA agreement.
 allow = ["CDLA-Permissive-2.0"]
+[[licenses.exceptions]]
+name = "libbz2-rs-sys"
+version = "=0.2.6"
+# bzip2 compression for index archives (via bzip2 0.6); BSD-style permissive
+# terms: retain the copyright notice and conditions (packaging/LICENSE-libbz2-rs-sys.txt).
+allow = ["bzip2-1.0.6"]
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
