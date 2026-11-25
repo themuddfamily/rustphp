@@ -37,3 +37,9 @@ binary/crates, `.rustphp` dirs, `org.rustphp.*` plugin ids, `rustphp_alloc` plug
   "rustphp parity" in docs): not changed mechanically.
 - Internal identifiers derived from the old names (`Kind::RustphpMeta`, inspection id
   `rustphpMetaDirectiveInspection`, temp marker `.reference-ide-stubs-*`): ids may be persisted in profiles; unchanged.
+
+## Verification
+`cargo test --no-default-features --no-fail-fast` for the 18 touched crates (rustphp, -analysis, -cli, -core, -format,
+-grammar, -highlight, -i18n, -index, -lsp, -packages, -project, -semantic, -settings, -spell, -templates, -textmate,
+-ui): 4,849 passed, 1 failed (launcher test asserting the old "rustphp's launcher name" text; updated in 5816e1b7,
+launcher tests 7/0 on rerun).
