@@ -56,3 +56,17 @@ Xvfb `scripts/smoke.sh`, fresh config, PHP fixture; caret via `--goto 20:36` on 
 - Row 140, sticky lines: VERIFIED. After a wheel scroll, `class Order` and the method header are pinned at the top.
 - Row 137, breadcrumbs: VERIFIED. `Order.php › Order ⌄ › add() ⌄`.
 - Row 148, current scope: VERIFIED. The `foreach` body guide (lines 20–22) is drawn in the active colour.
+
+## Re-smoke after fix/php-bg-layering (main 9cd426a5, binary rebuilt by the orchestrator, no builds here)
+
+Xvfb `scripts/smoke.sh`, fresh config, PHP fixture with `foreach ([$amount] as $value)` and two reads of `$value`.
+
+- Row 149, caret move (`--goto 16:36` on `$value`): VERIFIED. `as $value` gets the write colour and both reads get
+  the read colour (pixels 52,65,52 vs the code background 35,37,37).
+- Row 149, Ctrl+Shift+F7: VERIFIED. Status "3 usages highlighted (Esc to clear)"; all three occurrences boxed in the
+  text, three marks on the error stripe.
+- Current-line band: VERIFIED over PHP code. On the caret line the band (50,50,50) now covers the token
+  backgrounds (`$this` samples 50,50,50; before the fix it was 35,37,37 under every token).
+- Selection over PHP code (Shift+Down ×2, Shift+End from 13:9): VERIFIED. A continuous selection band across lines
+  13–15 including the tokens, status "(71 chars)".
+- The PHP code background still shows under tokens on other lines (its colour where no higher layer covers it).
