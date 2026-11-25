@@ -144,9 +144,13 @@ impl<'u> LocalizedUi<'u> {
             text
         });
         let top_level = !egui::menu::is_in_menu(self.0);
+        let position = crate::a11y::menu_position(self.0);
+        let mut open_menu = None;
         let response = self.0.menu_button(localize_with(atoms, tr), |ui| {
+            open_menu = Some(crate::a11y::menu_container(ui));
             add_contents(&mut LocalizedUi(ui))
         });
+        crate::a11y::menu_opener(&response.response, position, open_menu);
         if top_level {
             crate::custom_menus::mnemonic(&response.response, &source);
         }
@@ -154,7 +158,9 @@ impl<'u> LocalizedUi<'u> {
     }
 
     pub fn button<'a>(&mut self, label: impl IntoAtoms<'a>) -> egui::Response {
-        self.0.button(localize_with(label, tr))
+        let response = self.0.button(localize_with(label, tr));
+        crate::a11y::menu_item(self.0, &response, None);
+        response
     }
     pub fn small_button<'a>(&mut self, label: impl IntoAtoms<'a>) -> egui::Response {
         self.0.small_button(localize_with(label, tr))
@@ -172,7 +178,9 @@ impl<'u> LocalizedUi<'u> {
         checked: &'a mut bool,
         label: impl IntoAtoms<'a>,
     ) -> egui::Response {
-        self.0.checkbox(checked, localize_with(label, tr))
+        let response = self.0.checkbox(checked, localize_with(label, tr));
+        crate::a11y::menu_item_checkbox(self.0, &response);
+        response
     }
 }
 
