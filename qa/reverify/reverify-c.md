@@ -18,7 +18,7 @@ project with src/Greeter.php (screenshot inspected).
 | 200 | Code style on typing/paste, EditorConfig, encoding … | VERIFIED | 111/14 |
 | 203 | Live Templates engine | VERIFIED | 44/15 (`all_bundled_php_templates_expand_with_valid_caret_and_tab_stops`, `php_surround_templates`) |
 | 208 | Postfix engine | VERIFIED | 7/6 |
-| 210 | Emmet | FIXED+VERIFIED | rustphp-emmet 40 + UI 5; added `php_file_expands_emmet_in_inline_markup_but_not_in_php_code` (no PHP test existed) |
+| 210 | Emmet | FIXED+VERIFIED | rustphp-emmet 40 + UI 5; worktree UI copyright/emmet/file-template/save-action run 39/0 incl. new `php_file_expands_emmet_in_inline_markup_but_not_in_php_code` (no PHP test existed) |
 | 216 | File and Code Templates | VERIFIED | 44/23 (`php_class_with_namespace_parent_and_interfaces`, `php_enum_interface_trait_and_tests`) |
 | 221 | Copyright / Update Copyright | FIXED+VERIFIED | `.php` was refused ("unsupported file type"). Now notice goes after `<?php`, `#[attributes]` never owned; settings copyright suite 15/0 incl. `php_notice_follows_open_tag_keeps_attributes_and_is_idempotent` |
 | 222 | "New" menu | VERIFIED | 5 + `new_php_class_creates_the_psr4_file_and_opens_it`, `new_project_starts_with_php_types_in_both_feature_modes` |
