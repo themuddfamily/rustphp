@@ -327,7 +327,7 @@ fn php_notice_follows_open_tag_keeps_attributes_and_is_idempotent() {
     let source = "<?php\ndeclare(strict_types=1);\n\nnamespace App;\n";
     let result = apply(source, &line, "a.php");
     assert!(
-        result.starts_with("<?php\n// ---\n// Copyright 2026 $file."),
+        result.starts_with("<?php\n// ---\n// Copyright (c) 2026 $file."),
         "{result}"
     );
     assert!(result.ends_with("\ndeclare(strict_types=1);\n\nnamespace App;\n"));
@@ -352,7 +352,7 @@ fn php_notice_follows_open_tag_keeps_attributes_and_is_idempotent() {
     let old = "<?php\n/* Copyright 2000 Old */\n\n#[Copyright]\nfunction f() {}\n";
     let result = apply(old, &block, "a.php");
     assert!(!result.contains("2000") && result.contains("#[Copyright]\nfunction f() {}\n"));
-    assert_eq!(result.matches("Copyright 2026").count(), 1, "{result}");
+    assert_eq!(result.matches("Copyright (c) 2026").count(), 1, "{result}");
     // Markup before the tag is not treated as PHP header context.
     let tag_only = apply("<?php", &line, "a.php");
     assert!(
