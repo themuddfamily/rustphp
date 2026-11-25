@@ -740,7 +740,7 @@ impl IdeApp {
         let mut reload = None;
         let mut export = None;
         let captured_cwd = self.project_root();
-        egui::Window::new("Remote Development").open(&mut open).default_size([660.,600.]).show_modeless(ctx,|ui|{let state=&mut self.remote_development;ui.label("Thin client · installed matching RustPHP server · framed stdio · no project hooks on connect");let live=state.client.is_some();ui.add_enabled_ui(!live,|ui|{egui::ComboBox::from_label("Target").selected_text(format!("{:?}",state.target.kind)).show_ui(ui,|ui|{for kind in [Kind::Ssh,Kind::Docker,Kind::Wsl,Kind::Devcontainer,Kind::Local]{ui.selectable_value(&mut state.target.kind,kind,format!("{kind:?}"));}});for(label,value)in[("Host / container / distribution / devcontainer workspace",&mut state.target.target),("Remote workspace root",&mut state.target.root),("Installed RustPHP executable",&mut state.target.executable),("Transport executable (blank = default)",&mut state.target.transport),("Python executable (explicit Run/Debug)",&mut state.target.python),("SSH user",&mut state.target.user),("SSH key file",&mut state.target.key),("SSH config file",&mut state.target.ssh_config),("SSH jump host",&mut state.target.jump)]{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);}ui.horizontal(|ui|{ui.label("SSH port");ui.add(egui::DragValue::new(&mut state.target.port).range(1..=65535));ui.label("Python static minor");ui.add(egui::DragValue::new(&mut state.target.python_version.1).range(8..=14));});if ui.button("Capture current local directory").clicked(){state.target.local_cwd=captured_cwd.clone();}ui.label(format!("Transport directory: {}",state.target.local_cwd.display()));ui.checkbox(&mut state.trusted,"I trust this target and explicitly admit this client to its captured root");connect=ui.add_enabled(state.trusted,egui::Button::new("Connect")).clicked();if ui.button("Save target settings locally").clicked(){if let Err(error)=state.target.save(){state.status=error;}}});if let Some(client)=&state.client{ui.horizontal(|ui|{ui.label(format!("Session {} · {}",client.id(),client.target().root));if ui.button("Disconnect").clicked(){client.stop();for owner in &state.forwards{owner.stop();}}});if client.ready(){ui.horizontal(|ui|{if ui.button("Root").clicked(){list=Some((String::new(),0));}
+        egui::Window::new("Remote Development").open(&mut open).default_size([660.,600.]).show_modeless(ctx,|ui|{let state=&mut self.remote_development;ui.label("Thin client · installed matching RustPHP server · framed stdio · no project hooks on connect");let live=state.client.is_some();ui.add_enabled_ui(!live,|ui|{egui::ComboBox::from_label("Target").selected_text(format!("{:?}",state.target.kind)).show_ui(ui,|ui|{for kind in [Kind::Ssh,Kind::Docker,Kind::Wsl,Kind::Devcontainer,Kind::Local]{ui.selectable_value(&mut state.target.kind,kind,format!("{kind:?}"));}});for(label,value)in[("Host / container / distribution / devcontainer workspace",&mut state.target.target),("Remote workspace root",&mut state.target.root),("Installed RustPHP executable",&mut state.target.executable),("Transport executable (blank = default)",&mut state.target.transport),(if cfg!(feature = "python") {"Python executable (explicit Run/Debug)"} else {"PHP executable (explicit Run)"},&mut state.target.python),("SSH user",&mut state.target.user),("SSH key file",&mut state.target.key),("SSH config file",&mut state.target.ssh_config),("SSH jump host",&mut state.target.jump)]{ui.label(crate::i18n::tr_static(label));ui.text_edit_singleline(value);}ui.horizontal(|ui|{ui.label("SSH port");ui.add(egui::DragValue::new(&mut state.target.port).range(1..=65535));if cfg!(feature = "python") {ui.label("Python static minor");ui.add(egui::DragValue::new(&mut state.target.python_version.1).range(8..=14));}});if ui.button("Capture current local directory").clicked(){state.target.local_cwd=captured_cwd.clone();}ui.label(format!("Transport directory: {}",state.target.local_cwd.display()));ui.checkbox(&mut state.trusted,"I trust this target and explicitly admit this client to its captured root");connect=ui.add_enabled(state.trusted,egui::Button::new("Connect")).clicked();if ui.button("Save target settings locally").clicked(){if let Err(error)=state.target.save(){state.status=error;}}});if let Some(client)=&state.client{ui.horizontal(|ui|{ui.label(format!("Session {} · {}",client.id(),client.target().root));if ui.button("Disconnect").clicked(){client.stop();for owner in &state.forwards{owner.stop();}}});if client.ready(){ui.horizontal(|ui|{if ui.button("Root").clicked(){list=Some((String::new(),0));}
 if ui.button("Up").clicked(){list=Some((state.directory.rsplit_once('/').map(|(parent,_)|parent).unwrap_or("").into(),0));}
 if ui.button("Refresh").clicked(){list=Some((state.directory.clone(),0));}terminal=ui.button("Terminal").clicked();if ui.button("Run active").clicked(){run=Some(false);}
 if ui.button("Debug active").clicked(){run=Some(true);}});ui.label(format!("Remote project /{}",state.directory));egui::ScrollArea::vertical().max_height(200.).show(ui,|ui|{for row in &state.rows{let Some(path)=row["path"].as_str()else{continue;};let directory=row["directory"].as_bool()==Some(true);if ui.button(format!("{} {}",if directory{"▸"}else{" "},row["name"].as_str().unwrap_or(path))).clicked(){if directory{list=Some((path.into(),0));}else{read=Some(path.into());}}}});if let Some(offset)=state.next{if ui.button("Load next 500").clicked(){list=Some((state.directory.clone(),offset));}}ui.horizontal(|ui|{ui.label("Remote loopback port");ui.add(egui::DragValue::new(&mut state.remote_port).range(1..=65535));forward=ui.button("Forward to free local port").clicked();});for owner in &state.forwards{ui.horizontal(|ui|{ui.label(format!("127.0.0.1:{} → remote 127.0.0.1:{}",owner.local,owner.remote));if ui.button("Stop forward").clicked(){owner.stop();}});}ui.collapsing("Transport log",|ui|{ui.monospace(client.logs());});}}ui.label(&state.status);if let Some((path,text,error))=&state.conflict{ui.separator();ui.label(format!("Remote save rejected: {error}. Your edited buffer is retained."));if ui.button("Export unsaved draft locally…").clicked(){export=Some((path.clone(),text.clone()));}
@@ -874,6 +874,30 @@ if ui.button("Discard edited buffer and reload remote revision").clicked(){reloa
             return;
         }
         let target = client.effective_target();
+        if !cfg!(feature = "python") {
+            // PHP-only builds run the file with the target's PHP executable.
+            // Xdebug connects back to the IDE, which this thin-client tunnel
+            // does not forward: debug through a remote PHP interpreter instead.
+            if debug {
+                self.set_status(
+                    "Remote debugging: add the target as a remote PHP interpreter (SSH/Docker/WSL) and debug with Xdebug",
+                );
+                return;
+            }
+            match target.run_php(&binding.relative) {
+                Ok(spec) => self.spawn_command_session(
+                    "Remote PHP",
+                    crate::run_anything::CommandSpec {
+                        program: spec.program.into(),
+                        args: spec.args,
+                        cwd: target.local_cwd.clone(),
+                        env: self.remote_development.environment.clone(),
+                    },
+                ),
+                Err(error) => self.set_status(error),
+            }
+            return;
+        }
         let local_port = if debug {
             match client.forward(0, 5678) {
                 Ok(owner) => {
