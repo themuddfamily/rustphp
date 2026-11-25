@@ -222,8 +222,8 @@ impl DiagramPanel {
             image.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"210\" height=\"{}\" fill=\"white\" stroke=\"#333\"/><g font-family=\"sans-serif\" font-size=\"12\" fill=\"#111\"><text x=\"{}\" y=\"{}\" font-weight=\"bold\">{}</text>",pos.x,pos.y,32+16*(fields.len()+methods.len()),pos.x+8.0,pos.y+18.0,escape(&class.name)));
             for (index, member) in fields
                 .into_iter()
-                .map(|name| format!("- {name}"))
-                .chain(methods.into_iter().map(|name| format!("+ {name}()")))
+                .map(|name| field_label(name))
+                .chain(methods.into_iter().map(|name| method_label(name)))
                 .enumerate()
             {
                 image.push_str(&format!(
@@ -577,7 +577,7 @@ impl DiagramPanel {
                     painter.text(
                         Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
                         egui::Align2::LEFT_CENTER,
-                        format!("- {f}"),
+                        field_label(f),
                         egui::FontId::proportional(11.5 * zoom),
                         theme.text,
                     );
@@ -602,7 +602,7 @@ impl DiagramPanel {
                     painter.text(
                         Pos2::new(r.left() + 8.0 * zoom, y + row_h / 2.0),
                         egui::Align2::LEFT_CENTER,
-                        format!("+ {m}()"),
+                        method_label(m),
                         egui::FontId::proportional(11.5 * zoom),
                         theme.text,
                     );
@@ -642,6 +642,28 @@ impl DiagramPanel {
             self.zoom = (self.zoom * if scroll > 0.0 { 1.1 } else { 0.9 }).clamp(0.01, 3.5);
         }
         events
+    }
+}
+
+/// A UML field row: `- name` unless the field already carries a visibility
+/// marker (`+ $a: int`, `# readonly $b`).
+fn field_label(field: &str) -> String {
+    if ["+ ", "- ", "# ", "~ "]
+        .iter()
+        .any(|m| field.starts_with(m))
+    {
+        field.to_string()
+    } else {
+        format!("- {field}")
+    }
+}
+
+/// A UML method row: `+ name()`, keeping a name that already ends in `()`.
+fn method_label(method: &str) -> String {
+    if method.ends_with(')') {
+        format!("+ {method}")
+    } else {
+        format!("+ {method}()")
     }
 }
 
@@ -721,6 +743,19 @@ mod accessibility_tests {
 #[cfg(test)]
 mod export_tests {
     use super::*;
+
+    #[test]
+    fn member_rows_keep_existing_visibility_markers_and_call_parentheses() {
+        assert_eq!(field_label("payload"), "- payload");
+        assert_eq!(field_label("const HI"), "- const HI");
+        assert_eq!(field_label("# $count: ?int"), "# $count: ?int");
+        assert_eq!(
+            field_label("+ readonly $tags: array"),
+            "+ readonly $tags: array"
+        );
+        assert_eq!(method_label("run"), "+ run()");
+        assert_eq!(method_label("greet()"), "+ greet()");
+    }
 
     #[test]
     fn diagram_export_preserves_physical_identity_filters_and_xml_escaping() {
