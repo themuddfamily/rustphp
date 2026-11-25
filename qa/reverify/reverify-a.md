@@ -49,3 +49,17 @@ installs weston (`apt-get install -y weston`), and then the run is:
 `weston --backend=headless --socket=wl-rustphp &` followed by `WAYLAND_DISPLAY=wl-rustphp WINIT_UNIX_BACKEND=wayland
 LIBGL_ALWAYS_SOFTWARE=1 RUSTPHP_CONFIG_DIR=<isolated> target/debug/rustphp <proj> --open-file src/Hello.php --screenshot out.png`.
 X11 and fractional scaling stay VERIFIED (see the row above).
+
+## Follow-up 2026-11-25 (later): row 111 Wayland half: VERIFIED
+
+The user installed weston 13.0.0. `weston --backend=headless --socket=wl-rustphp --width=1400 --height=900` ran with
+`XDG_RUNTIME_DIR` in the batch temp dir, so no output reached the user's desktop. The debug binary (main) then ran with
+`DISPLAY` unset, `WAYLAND_DISPLAY=wl-rustphp`, `WINIT_UNIX_BACKEND=wayland`, `LIBGL_ALWAYS_SOFTWARE=1` and an isolated
+`RUSTPHP_CONFIG_DIR`, opening `src/Hello.php` in a PSR-4 project.
+- eframe log: `creating gl context using raw window handle: Some(Wayland(WaylandWindowHandle { surface: … }))`.
+  It rendered through a Wayland surface with no X11 fallback; DISPLAY was unset and no X server was reachable.
+- The screenshot was saved and inspected. It shows the full main window: menus, toolbar, navigation bar, project tree with the
+  PSR-4 source root, highlighted PHP in Darcula with emoji and CJK fallback glyphs, tool stripes, and the status bar (LF/UTF-8/PHP 8.5).
+- Only one warning: `egui_winit::clipboard` could not start its arboard X11 clipboard (no X server). That is expected
+  without X. Real Wayland clipboard copy/paste was not exercised in this headless run.
+Row 111 is now fully VERIFIED: X11, fractional scaling at 1.5, and Wayland.
