@@ -21,4 +21,11 @@ for tool in orca Xvfb xdotool dbus-run-session gdbus python3; do
     command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 77; }
 done
 unset WAYLAND_DISPLAY DISPLAY PULSE_SERVER DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS
-exec dbus-run-session -- python3 qa/accessibility/orca_acceptance.py "$@"
+# Private runtime directory: the AT-SPI bus launcher activated inside the private
+# session binds $XDG_RUNTIME_DIR/at-spi/bus. With the user's XDG_RUNTIME_DIR it would
+# replace the user's own accessibility bus socket.
+XDG_RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/a11y-xdg.XXXXXX")"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_RUNTIME_DIR
+trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+dbus-run-session -- python3 qa/accessibility/orca_acceptance.py "$@"
