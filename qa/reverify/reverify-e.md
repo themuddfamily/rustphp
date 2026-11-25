@@ -85,3 +85,14 @@ All via `scripts/smoke.sh` on Xvfb, no cargo build; every screenshot inspected.
 - Remote Development (PHP-only): dialog shows "PHP executable (explicit Run)" = `php`, no Python static minor. Running a
   file needs a connected thin-client session; not exercised (unit test `php_builds_run_remote_files_with_php` covers the
   command).
+
+## UML re-smoke after 2dbb0ac2 (branch verify/resmoke-e2, binary from main 9cd426a5, 2026-11-25)
+- "UML from active file" on a class with `protected ?int $count`, promoted `private string $name` and
+  `public readonly array $tags`, plain ctor param `$plain`: the Greeter box shows `# $count: ?int`, `- $name: string`,
+  `+ readonly $tags: array` — single markers, `$plain` absent. PASS (screenshot inspected).
+- SVG export (typed path + "Export image / Graphviz"): text rows `Greeter`, `# $count: ?int`, `- $name: string`,
+  `+ readonly $tags: array`, `+ __construct()`, `+ greet()` — no doubled markers or `()()`. PASS. The method rows were
+  below the visible canvas in the 1400×900 Xvfb layout; the canvas uses the same `method_label` as the export.
+- Note: when the PHP index is still building, Show Diagram reports "The PHP index is being built; try again" and the
+  empty panel hint still says "open a Python file and use Navigate → Show Diagram" (Python leftover, not fixed here:
+  no builds in this pass).
