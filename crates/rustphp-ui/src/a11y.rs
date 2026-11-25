@@ -202,6 +202,141 @@ pub fn tree(ctx: &egui::Context, id: egui::Id, label: &str, active: Option<egui:
     });
 }
 
+/// Where a menu opener sits: on the main menu bar, inside a menu (it opens a
+/// submenu), or anywhere else (a toolbar or panel button that drops a menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPosition {
+    Bar,
+    Menu,
+    Other,
+}
+
+/// The position of a menu opener added to `ui` next.
+pub fn menu_position(ui: &egui::Ui) -> MenuPosition {
+    if egui::menu::is_in_menu(ui) {
+        MenuPosition::Menu
+    } else if ui.stack().iter().any(|frame| {
+        frame
+            .info
+            .tags
+            .contains(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG)
+    }) {
+        MenuPosition::Bar
+    } else {
+        MenuPosition::Other
+    }
+}
+
+/// The `Ui` of a menu bar (`egui::MenuBar::ui`'s content): role MenuBar, so a
+/// screen reader announces its entries as the application menu rather than as
+/// unrelated push buttons.
+pub fn menu_bar(ui: &egui::Ui, label: &str) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(Role::MenuBar);
+        node.set_label(label);
+        node.set_orientation(egui::accesskit::Orientation::Horizontal);
+    });
+}
+
+/// The `Ui` inside an open menu popup: role Menu. Returns its id, so the opener
+/// can name the menu after itself and point at it ([`menu_opener`]).
+pub fn menu_container(ui: &egui::Ui) -> egui::Id {
+    let id = ui.unique_id();
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(Role::Menu);
+        node.set_orientation(egui::accesskit::Orientation::Vertical);
+    });
+    id
+}
+
+/// The button that opens a menu: a menu item on the bar or in a menu (a
+/// submenu), else a button; either way it has a menu popup, is expanded while
+/// the menu is open (`open_menu` is the [`menu_container`] shown this frame)
+/// and controls that menu, which is named after the opener.
+pub fn menu_opener(resp: &egui::Response, position: MenuPosition, open_menu: Option<egui::Id>) {
+    let label = resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(match position {
+            MenuPosition::Bar | MenuPosition::Menu => Role::MenuItem,
+            MenuPosition::Other => Role::Button,
+        });
+        node.clear_toggled();
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
+        node.set_expanded(open_menu.is_some());
+        match open_menu {
+            Some(menu) => node.set_controls(vec![menu.accesskit_id()]),
+            None => node.clear_controls(),
+        }
+        node.label().map(str::to_owned)
+    });
+    if let (Some(menu), Some(Some(label))) = (open_menu, label) {
+        resp.ctx
+            .accesskit_node_builder(menu, |node| node.set_label(label));
+    }
+}
+
+/// A command inside a menu: role MenuItem with its keyboard shortcut. Outside
+/// a menu (`ui` is not in one) the widget keeps its own role.
+pub fn menu_item(ui: &egui::Ui, resp: &egui::Response, shortcut: Option<&str>) {
+    if !egui::menu::is_in_menu(ui) {
+        return;
+    }
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(Role::MenuItem);
+        match shortcut.filter(|s| !s.trim().is_empty()) {
+            Some(s) => node.set_keyboard_shortcut(s),
+            None => node.clear_keyboard_shortcut(),
+        }
+    });
+}
+
+/// A check box inside a menu: role MenuItemCheckBox, keeping its checked
+/// state. Outside a menu it stays a check box.
+pub fn menu_item_checkbox(ui: &egui::Ui, resp: &egui::Response) {
+    if !egui::menu::is_in_menu(ui) {
+        return;
+    }
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(Role::MenuItemCheckBox);
+    });
+}
+
+/// Makes the synthetic nodes `children` (ids egui has not seen as widgets) the
+/// children of `owner`, in order. egui attaches such a node to the root when
+/// it is first built, so each is detached from the root first: a node listed
+/// under two parents makes the platform adapter panic ("TreeUpdate includes
+/// duplicate child").
+pub fn adopt(ctx: &egui::Context, owner: egui::Id, children: &[egui::Id]) {
+    if children.is_empty() {
+        return;
+    }
+    let ids: Vec<_> = children.iter().map(|c| c.accesskit_id()).collect();
+    let set: std::collections::HashSet<_> = ids.iter().copied().collect();
+    ctx.accesskit_node_builder(owner, |_| ());
+    ctx.accesskit_node_builder(egui::accesskit_root_id(), |root| {
+        if root.children().iter().any(|c| set.contains(c)) {
+            let kept: Vec<_> = root
+                .children()
+                .iter()
+                .copied()
+                .filter(|c| !set.contains(c))
+                .collect();
+            root.set_children(kept);
+        }
+    });
+    ctx.accesskit_node_builder(owner, |node| {
+        let kept: Vec<_> = node
+            .children()
+            .iter()
+            .copied()
+            .filter(|c| !set.contains(c))
+            .collect();
+        node.set_children(kept);
+        for id in &ids {
+            node.push_child(*id);
+        }
+    });
+}
+
 /// A stable non-focusable polite live region, linked to its actual owner.
 ///
 /// egui attaches a node it has not seen this pass to its nearest registered

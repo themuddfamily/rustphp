@@ -9237,13 +9237,16 @@ impl IdeApp {
                 return;
             }
             let shortcut = km.shortcut_text(a);
-            let btn = egui::Button::new(a.text()).shortcut_text(shortcut);
-            if ui.add(btn).clicked() {
+            let btn = egui::Button::new(a.text()).shortcut_text(shortcut.clone());
+            let response = ui.add(btn);
+            crate::a11y::menu_item(ui, &response, Some(&shortcut));
+            if response.clicked() {
                 pending.push(a);
                 ui.close();
             }
         };
         egui::MenuBar::new().ui(ui, |ui| {
+            crate::a11y::menu_bar(ui, crate::i18n::tr_static("Main menu"));
             if crate::custom_menus::render(ui,"main.root",|ui,a|item(ui,&mut pending,a)){return;}
             // Translates menu_button/checkbox labels: the English literals below are the catalog keys.
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
@@ -9375,7 +9378,10 @@ impl IdeApp {
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode, Action::ToggleZenMode, Action::ExitZenMode] {
                         // "Exit … Mode" while that mode is on.
-                        if ui.add(egui::Button::new(self.view_mode_menu_text(a)).shortcut_text(km.shortcut_text(a))).clicked() {
+                        let shortcut = km.shortcut_text(a);
+                        let response = ui.add(egui::Button::new(self.view_mode_menu_text(a)).shortcut_text(shortcut.clone()));
+                        crate::a11y::menu_item(ui, &response, Some(&shortcut));
+                        if response.clicked() {
                             pending.push(a);
                             ui.close();
                         }

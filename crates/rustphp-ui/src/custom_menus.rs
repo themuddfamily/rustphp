@@ -94,7 +94,13 @@ pub fn render(
                 }
                 Entry::Group { label, children } => {
                     let top_level = !egui::menu::is_in_menu(ui);
-                    let response = ui.menu_button(label, |ui| rows(ui, children, icons, action));
+                    let position = crate::a11y::menu_position(ui);
+                    let mut open_menu = None;
+                    let response = ui.menu_button(label, |ui| {
+                        open_menu = Some(crate::a11y::menu_container(ui));
+                        rows(ui, children, icons, action)
+                    });
+                    crate::a11y::menu_opener(&response.response, position, open_menu);
                     if top_level {
                         mnemonic(&response.response, label);
                     }
