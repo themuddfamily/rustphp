@@ -600,6 +600,7 @@ impl IdeApp {
 /// Diagram classes for `roots` and their supertypes (breadth first, at most
 /// `limit`): extends and implements are bases (implementations marked), trait
 /// use is a dependency edge.
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::type_complexity)]
 pub(super) fn php_diagram(
     index: &rustphp_index::php::PhpIndex,

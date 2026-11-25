@@ -502,7 +502,6 @@ impl Backend {
                 let mut stmt = c.conn.prepare(sql)?;
                 let columns = stmt
                     .column_names()
-                    .into_iter()
                     .map(str::to_string)
                     .collect::<Vec<_>>();
                 if columns.is_empty() {

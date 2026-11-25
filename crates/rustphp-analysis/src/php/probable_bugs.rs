@@ -715,10 +715,10 @@ fn intentional_fallthrough(text: &str) -> bool {
 #[path = "probable_bugs_tests.rs"]
 mod tests;
 
-#[path = "pcre2_ffi.rs"]
-mod pcre2_ffi;
 #[path = "probable_bugs_pcre.rs"]
 mod pcre;
+#[path = "pcre2_ffi.rs"]
+mod pcre2_ffi;
 impl Cx<'_> {
     fn invalid_preg(&mut self, node: &PhpSyntaxNode) {
         let Some(call) = ast::FuncCall::cast(node.clone()) else {
