@@ -1,4 +1,4 @@
-//! Version-dependent rustphp-stubs signatures follow the project's PHP
+//! Version-dependent reference-ide-stubs signatures follow the project's PHP
 //! language level (`#[LanguageLevelTypeAware]`).
 use crate::php::{query::type_at, MemorySource, PhpDb, PhpType as P};
 use rustphp_core::TextSize;

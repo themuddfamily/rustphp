@@ -1,5 +1,5 @@
 //! Golden tests: each `tests/fixtures/php-inspections/<name>.php` is
-//! inspected with the bundled rustphp-stubs available, and the problems are
+//! inspected with the bundled reference-ide-stubs available, and the problems are
 //! compared with `<name>.expected` (`line:column Code: message`, one per
 //! line; `RUSTPHP_UPDATE_GOLDEN=1` rewrites them). `clean.php` must have none.
 
@@ -170,8 +170,8 @@ fn directives(text: &str) -> (Options, Vec<String>) {
 fn metadata_insights_use_indexed_files_and_resolved_attributes() {
     let code = include_str!("../../tests/fixtures/php-metadata-insights/metadata_insights.php");
     let path = PathBuf::from("/project/metadata_insights.php");
-    let meta = PathBuf::from("/project/.rustphp.meta.php");
-    let metadata = "<?php namespace rustphp_META { expectedReturnValues(\\Fixture\\status(), 'ok', 'error'); exitPoint(\\Fixture\\abort()); }";
+    let meta = PathBuf::from("/project/.reference-ide.meta.php");
+    let metadata = "<?php namespace reference-ide_META { expectedReturnValues(\\Fixture\\status(), 'ok', 'error'); exitPoint(\\Fixture\\abort()); }";
     let db = db_with(&[(path.clone(), code.into()), (meta, metadata.into())]);
     let problems = inspect(&db, &path);
     let matching = |id| problems.iter().filter(|p| p.diagnostic.code == id).count();
@@ -183,7 +183,7 @@ fn metadata_insights_use_indexed_files_and_resolved_attributes() {
     );
     assert_eq!(matching(UNREACHABLE), 1, "{}", render(code, &problems));
 
-    // Attribute aliases work independently of the .rustphp.meta.php file.
+    // Attribute aliases work independently of the .reference-ide.meta.php file.
     let only_attributes = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&only_attributes, &path);
     assert_eq!(
@@ -206,10 +206,10 @@ fn metadata_insights_use_indexed_files_and_resolved_attributes() {
 fn metadata_insights_ignore_unknown_values_and_unresolved_calls() {
     let path = PathBuf::from("/project/unknown.php");
     let code = "<?php namespace Fixture; function status() {} if (status() === 'other') {} missing(); echo 1;";
-    let meta = "<?php namespace rustphp_META { expectedReturnValues(\\Fixture\\status(), SOME_DYNAMIC_CONSTANT); exitPoint(\\Fixture\\missing()); }";
+    let meta = "<?php namespace reference-ide_META { expectedReturnValues(\\Fixture\\status(), SOME_DYNAMIC_CONSTANT); exitPoint(\\Fixture\\missing()); }";
     let db = db_with(&[
         (path.clone(), code.into()),
-        (PathBuf::from("/project/.rustphp.meta.php"), meta.into()),
+        (PathBuf::from("/project/.reference-ide.meta.php"), meta.into()),
     ]);
     let problems = inspect(&db, &path);
     assert!(!problems.iter().any(|p| matches!(
@@ -280,7 +280,7 @@ fn immutable_property_writes_match_golden_and_respect_write_scope() {
 #[test]
 fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
     let path = PathBuf::from("/project/uncertain.php");
-    let code = "<?php namespace Fixture; use rustphp\\rustphp\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);";
+    let code = "<?php namespace Fixture; use reference-vendor\\reference-ide\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);";
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     assert!(!problems
@@ -1509,7 +1509,7 @@ fn custom_compact_extract_functions_do_not_get_builtin_variable_privileges() {
 #[test]
 fn immutable_class_scopes_and_storage_mutations() {
     let code = r#"<?php
-use rustphp\rustphp\Immutable as Frozen;
+use reference-vendor\reference-ide\Immutable as Frozen;
 #[Frozen]
 class FrozenDto {
     public int $id = 0;
@@ -1586,7 +1586,7 @@ function outside(PrivateDto $private, ProtectedDto $protected) {
 #[test]
 fn immutable_property_policy_overrides_class_and_ignores_unresolved_contracts() {
     let code = r#"<?php
-use rustphp\rustphp\Immutable as Frozen;
+use reference-vendor\reference-ide\Immutable as Frozen;
 #[Frozen]
 class Dto {
     #[Frozen('private')]
@@ -1641,7 +1641,7 @@ class Promoted {
 #[test]
 fn immutable_static_storage_and_reference_arguments() {
     let code = r#"<?php
-use rustphp\rustphp\Immutable;
+use reference-vendor\reference-ide\Immutable;
 #[Immutable(Immutable::PRIVATE_WRITE_SCOPE)]
 class Shared {
     public static int $counter = 0;
@@ -1736,7 +1736,7 @@ fn runtime_methods_introduced_after_the_level_are_reported() {
 
 /// Every registered PHP inspection has a golden fixture under
 /// `tests/fixtures/php-inspections`, except the project-wide ones (several
-/// files, `composer.json`, `vendor/` or `.rustphp.meta.php` inputs), which
+/// files, `composer.json`, `vendor/` or `.reference-ide.meta.php` inputs), which
 /// list their unit tests here instead.
 #[test]
 fn every_php_inspection_has_a_golden_fixture_or_a_project_wide_test() {

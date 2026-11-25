@@ -22,7 +22,7 @@ fn policy(decl: &PhpSyntaxNode, names: &NameContext) -> Option<Option<WriteScope
             if !attr.name().is_some_and(|name| {
                 names
                     .resolve_class_name(&name_text(name.syntax()))
-                    .eq_ignore_ascii_case("rustphp\\rustphp\\Immutable")
+                    .eq_ignore_ascii_case("reference-vendor\\reference-ide\\Immutable")
             }) {
                 continue;
             }
@@ -48,7 +48,7 @@ fn policy(decl: &PhpSyntaxNode, names: &NameContext) -> Option<Option<WriteScope
                 let class = fetch.class()?;
                 if !names
                     .resolve_class_name(&name_text(&class))
-                    .eq_ignore_ascii_case("rustphp\\rustphp\\Immutable")
+                    .eq_ignore_ascii_case("reference-vendor\\reference-ide\\Immutable")
                 {
                     return Some(None);
                 }

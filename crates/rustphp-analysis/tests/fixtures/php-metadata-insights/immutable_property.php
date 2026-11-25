@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use rustphp\rustphp\Immutable as Frozen;
+use reference-vendor\reference-ide\Immutable as Frozen;
 
 #[\Attribute]
 class Immutable {}
@@ -8,7 +8,7 @@ class Immutable {}
 class Sample {
     #[Frozen]
     public int $id = 1;
-    #[\rustphp\rustphp\Immutable]
+    #[\reference-vendor\reference-ide\Immutable]
     public string $title = '';
     #[\Fixture\Immutable]
     public int $mutable = 0;

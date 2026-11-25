@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use rustphp\rustphp\ExpectedValues as Choices;
+use reference-vendor\reference-ide\ExpectedValues as Choices;
 
 function choose(#[Choices(values: ['small', 'large'])] string $mode, string $other): void {}
 function dynamic(#[Choices(values: [resolveChoice()])] string $mode): void {}

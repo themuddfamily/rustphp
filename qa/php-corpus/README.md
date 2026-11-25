@@ -3,7 +3,7 @@
 `REPORT.md` is the latest summary of the PHP corpus runner
 (`crates/rustphp-analysis/examples/php_corpus.rs`). For each corpus root the runner:
 
-- builds the project index (Composer autoload, vendor packages, rustphp-stubs) once cold
+- builds the project index (Composer autoload, vendor packages, reference-ide-stubs) once cold
   and once warm, from the persisted index;
 - parses every indexed project/vendor PHP file (or an even sample with `--limit`);
 - runs type inference over every function and method body, and counts the member

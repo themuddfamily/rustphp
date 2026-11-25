@@ -9,7 +9,7 @@
 #   -ZendPhp C:\zend\php.exe a PHP with the Zend Debugger extension loaded
 #   -Distro Ubuntu           WSL distribution for the WSL checks (default: WSL's default)
 #   -VagrantDir C:\vm\box    folder holding a Vagrantfile of a running machine with php
-#   -Scheme a.icls,b.jar     rustphp color schemes to import (rustphp's own
+#   -Scheme a.icls,b.jar     reference-ide color schemes to import (reference-ide's own
 #                            %APPDATA%\rustphp\rustphp*\colors\*.icls are found automatically)
 #   -NoManual                skip every question that needs you to look at something
 #   -NoGui                   do not open RustPHP windows (WebView2 preview, MSIX GUI)
@@ -202,17 +202,17 @@ if ($Php -and (Test-Path $Php)) {
     Run-SubScript 'windows-php' '488' 'run-php-acceptance.ps1' @('-Php', $Php) 'php-acceptance-summary.txt'
 } else { Add-Result 'windows-php' '488' 'skip' 'no Windows php.exe on PATH (pass -Php C:\php\php.exe)' }
 
-# --- 4. rustphp color schemes ----------------------------------------------------
+# --- 4. reference-ide color schemes ----------------------------------------------------
 $schemes = @($Scheme | Where-Object { $_ })
 $schemes += @(Get-ChildItem "$env:APPDATA\rustphp\rustphp*\colors\*.icls" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 if (-not $schemes.Count -and -not $NoManual) {
     Write-Host ''
-    Write-Host 'No rustphp color schemes found. In rustphp: Settings > Editor > Color Scheme > gear > Export > IntelliJ IDEA color scheme (.icls).' -ForegroundColor Cyan
+    Write-Host 'No reference-ide color schemes found. In reference-ide: Settings > Editor > Color Scheme > gear > Export > IntelliJ IDEA color scheme (.icls).' -ForegroundColor Cyan
     $typed = (Read-Host '  Path of an exported .icls/.jar (Enter to skip)').Trim().Trim('"')
     if ($typed) { $schemes += $typed }
 }
 if (-not $schemes.Count) {
-    Add-Result 'rustphp-schemes' '127, 298, 303' 'skip' 'no exported rustphp scheme available'
+    Add-Result 'rustphp-schemes' '127, 298, 303' 'skip' 'no exported reference-ide scheme available'
 } else {
     $r = Run-Helper (@('scheme') + $schemes)
     foreach ($s in @($r.schemes)) {

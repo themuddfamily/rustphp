@@ -1,6 +1,6 @@
 //! Redundant declaration tags and inline @var facts. Inline annotations are
 //! removed from a same-byte-length private AST before inferring their baseline.
-//! Contracts: rustphp Inspectopedia PhpRedundantDocCommentInspection and
+//! Contracts: reference-vendor Inspectopedia PhpRedundantDocCommentInspection and
 //! PhpRedundantVariableDocTypeInspection. Authored descriptions remain intact.
 use super::*;
 use rustphp_semantic::php::infer::{DefinitionState, VariableAccessKind};

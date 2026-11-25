@@ -1,4 +1,4 @@
-//! New › PHP Class / Interface / Trait / Enum (rustphp's "Create New PHP
+//! New › PHP Class / Interface / Trait / Enum (reference-ide's "Create New PHP
 //! Class" dialog): name, namespace pre-filled from the PSR-4 root of the
 //! target directory (with completion from the project's namespaces), file
 //! name, directory following the namespace, parent class, interfaces and

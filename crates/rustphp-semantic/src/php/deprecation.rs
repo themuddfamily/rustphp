@@ -177,7 +177,7 @@ pub fn on_node(
     for group in ast::children::<ast::AttributeGroup>(node) {
         for attr in group.attributes() {
             let name = names.resolve_class_name(&attr.name()?.syntax().text().to_string());
-            let kind = if name.eq_ignore_ascii_case("rustphp\\rustphp\\Deprecated") {
+            let kind = if name.eq_ignore_ascii_case("reference-vendor\\reference-ide\\Deprecated") {
                 Kind::Rustphp
             } else if name.eq_ignore_ascii_case("Deprecated") {
                 Kind::Native

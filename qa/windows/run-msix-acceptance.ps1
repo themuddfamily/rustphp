@@ -193,7 +193,7 @@ if ($installed) {
     # --- alias ---
     Check (Test-Path $aliasPath) "alias $aliasPath exists"
     $cmd = @(Get-Command rustphp -All -ErrorAction SilentlyContinue | Where-Object { "$($_.Source)" -like '*\Microsoft\WindowsApps\rustphp.exe' })
-    Check ($cmd.Count -gt 0) "Get-Command rustphp resolves the alias ($(@(Get-Command rustphp -All -ErrorAction SilentlyContinue | ForEach-Object Source) -join '; '))"
+    Check ($cmd.Count -gt 0) "Get-Command reference-ide resolves the alias ($(@(Get-Command rustphp -All -ErrorAction SilentlyContinue | ForEach-Object Source) -join '; '))"
 
     # --- package identity and install kind, through the alias ---
     $v = Invoke-Tool $aliasPath @('--verbose', '--version')

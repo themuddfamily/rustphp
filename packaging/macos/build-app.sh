@@ -12,7 +12,7 @@
 # Output: DIR/RustPHP.app and DIR/RustPHP-<version>-<arch>.dmg (arch: arm64, x86_64, universal).
 #
 # The bundle holds Contents/MacOS/rustphp, Contents/bin/rustphp and Contents/bin/pstorm
-# (command-line launcher scripts to link onto PATH; pstorm is rustphp's launcher name),
+# (command-line launcher scripts to link onto PATH; pstorm is reference-ide's launcher name),
 # Contents/PkgInfo, Contents/Info.plist (bundle id, version from Cargo.toml,
 # CFBundleIconFile=rustphp, document types for .php, .phtml, .blade.php, .twig and
 # composer.json so that Finder's "Open With" lists RustPHP) and

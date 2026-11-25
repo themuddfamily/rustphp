@@ -1,4 +1,4 @@
-//! rustphp's bundled PHP live templates (`fore`, `forek`, `pubf`, `__con`,
+//! reference-ide's bundled PHP live templates (`fore`, `forek`, `pubf`, `__con`,
 //! …). PHP variables are written `$$$NAME$`: `$$` is the literal `$`, then
 //! the template variable.
 

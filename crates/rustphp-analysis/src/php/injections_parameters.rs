@@ -87,12 +87,12 @@ fn annotation(root: &PhpSyntaxNode, param: &ast::Param) -> Option<&'static str> 
             if !attr.name().is_some_and(|n| {
                 names
                     .resolve_class_name(&compact_text(n.syntax()))
-                    .eq_ignore_ascii_case("rustphp\\rustphp\\Language")
+                    .eq_ignore_ascii_case("reference-vendor\\reference-ide\\Language")
             }) {
                 continue;
             }
             count += 1;
-            // rustphp/rustphp-attributes Language::__construct($languageName).
+            // reference-vendor/reference-ide-attributes Language::__construct($languageName).
             // Unknown arguments are not a licence to invent a virtual prefix.
             let args = attr.args()?.args().collect::<Vec<_>>();
             if args.len() != 1

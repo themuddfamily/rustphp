@@ -49,7 +49,7 @@ Diagnostics use the inspection ids as codes (`PyUnresolvedReferences`, `PyUnused
 `PEP8:E302`, `PyArgumentList`, `SpellCheckingInspection`, `syntax`, …) with `source`
 `RustPHP`. Severities map as follows: Error → Error, Warning → Warning, Weak Warning and Typo →
 Information, Information → Hint. Unused imports and locals, unreachable code and redundant
-parentheses are tagged *unnecessary*, so editors grey them out like rustphp IDEs do. As in the
+parentheses are tagged *unnecessary*, so editors grey them out like reference-vendor IDEs do. As in the
 IDE, a `# noqa` or `# noinspection` comment silences the inspections of its line (unresolved
 references and syntax errors are still reported).
 

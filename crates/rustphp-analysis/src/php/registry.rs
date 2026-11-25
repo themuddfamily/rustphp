@@ -152,8 +152,8 @@ const FLOW: &str = "PHP|Control flow and probable bugs";
 const UNUSED: &str = "PHP|Unused code";
 
 pub static PHP_REGISTRY: &[Inspection] = &[
-    php!("rustphpMetaDirectiveInspection", "Invalid rustphp metadata directive", "PHP|Metadata", Warning,
-        "<p>Reports unsupported directive shapes and argument indexes in <code>.rustphp.meta.php</code> without executing the file. Only calls in the <code>rustphp_META</code> namespace are checked.</p>"),
+    php!("rustphpMetaDirectiveInspection", "Invalid reference-ide metadata directive", "PHP|Metadata", Warning,
+        "<p>Reports unsupported directive shapes and argument indexes in <code>.reference-ide.meta.php</code> without executing the file. Only calls in the <code>reference-ide_META</code> namespace are checked.</p>"),
     php!("PhpUndefinedClassInspection", "Undefined class", "PHP|Undefined symbols", Warning,
         "<p>Reports a class, interface, trait or enum name that resolves (through the namespace and <code>use</code> imports) to nothing the project, its Composer packages, the include path or the enabled runtime extensions declare.</p><p><code>Foo::class</code> and attribute names are not reported.</p>"),
     php!("PhpClassNameCaseInspection", "Class name case mismatch", "PHP|Undefined symbols", WeakWarning,
@@ -255,9 +255,9 @@ pub static PHP_REGISTRY: &[Inspection] = &[
     php!("PhpNewResultUnusedInspection", "Result of 'new' unused", "PHP|Control flow and probable bugs", WeakWarning,
         "<p>Reports a <code>new</code> expression whose object is discarded.</p>"),
     php!("PhpPureResultUnusedInspection", "Result of pure call unused", "PHP|Control flow and probable bugs", WeakWarning,
-        "<p>Reports a discarded result of a resolved function or method marked with rustphp <code>#[Pure]</code>.</p>"),
+        "<p>Reports a discarded result of a resolved function or method marked with reference-ide <code>#[Pure]</code>.</p>"),
     php!("PhpImmutablePropertyWriteInspection", "Write to immutable property", "PHP|Control flow and probable bugs", Warning,
-        "<p>Reports an assignment to a property marked with rustphp <code>#[Immutable]</code> outside the declaring class's constructor. Explicit write-scope options are not inferred.</p>"),
+        "<p>Reports an assignment to a property marked with reference-ide <code>#[Immutable]</code> outside the declaring class's constructor. Explicit write-scope options are not inferred.</p>"),
     php!("PhpUnusedDeclarationInspection", "Unreachable project declaration", "PHP|Unused code", WeakWarning,
         "<p>Reports declarations unreachable from project entry points using a complete immutable workspace snapshot. Controllers, commands, tests, public APIs, explicit entries and configuration references are preserved. Incomplete or dynamic exposure suppresses findings. Opt-in batch inspection; no automatic deletion. Project entry points and exposure rules live in <code>.rustphp/unused-code.json</code>. Public API is preserved by default; closed-world application analysis requires an explicit reviewed exposure contract.</p>"),
     php!("PhpUnusedAliasInspection", "Unused import", "PHP|Unused code", WeakWarning,

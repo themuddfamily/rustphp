@@ -1389,7 +1389,7 @@ SOFTWARE.
 
 
 Bundled PHP declaration provenance
-Source: crates/rustphp-index/rustphp-stubs/THIRD_PARTY_REVISION
+Source: crates/rustphp-index/reference-ide-stubs/THIRD_PARTY_REVISION
 ------------------------------------------------------------------------
 Bundled PHP runtime declarations: independent php-src-derived sources.
 PHPStan php-8-stubs: https://github.com/phpstan/php-8-stubs
@@ -1435,7 +1435,7 @@ Bundle ID: php-src-v1-42a1d43dfc1bca75a725054fa9af98f199bede09b63aefb44bdd9b4785
 
 
 Bundled PHP declaration licenses
-Source: crates/rustphp-index/rustphp-stubs/LICENSE
+Source: crates/rustphp-index/reference-ide-stubs/LICENSE
 ------------------------------------------------------------------------
 PHPStan php-8-stubs: MIT license
 
@@ -2190,7 +2190,7 @@ Pass `--words <words_alpha.txt>` to use a local copy of the pinned English list.
 
 
 Independent PHP declaration licenses
-Source: crates/rustphp-spell/rustphp-STUBS-LICENSE
+Source: crates/rustphp-spell/reference-ide-STUBS-LICENSE
 ------------------------------------------------------------------------
 PHPStan php-8-stubs: MIT license
 

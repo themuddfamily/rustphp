@@ -1,4 +1,4 @@
-//! Settings › Editor › Code Style › PHP: rustphp's tabs (Tabs and Indents,
+//! Settings › Editor › Code Style › PHP: reference-ide's tabs (Tabs and Indents,
 //! Spaces, Wrapping and Braces, Blank Lines, PHPDoc, Code Conversion,
 //! Arrangement, Other), "Set from…" presets, IntelliJ code-style XML and
 //! EditorConfig import/export, and a highlighted preview. The options live

@@ -2,7 +2,7 @@
 // level: 8.4
 namespace App\Legacy;
 
-use rustphp\rustphp\Deprecated;
+use reference-vendor\reference-ide\Deprecated;
 
 function modern(string $value): string
 {

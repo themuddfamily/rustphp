@@ -461,7 +461,7 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             preferences: Default::default(),
-            font_family: "rustphp Mono".into(),
+            font_family: "reference-vendor Mono".into(),
             font_size: 13.0,
             line_spacing: 1.2,
             enable_ligatures: false,

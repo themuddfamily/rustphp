@@ -3,7 +3,7 @@
 //!
 //! rustphp bundles deep support for Laravel, Symfony, WordPress, Drupal,
 //! Joomla! and (through its plugin) Magento 2; CakePHP, Yii, Laminas and
-//! CodeIgniter are served by third-party plugins plus `.rustphp.meta.php`
+//! CodeIgniter are served by third-party plugins plus `.reference-ide.meta.php`
 //! files (handled by [`crate::php::meta`] for every project). This module is
 //! the RustPHP counterpart of those plugins' factory typing, active only when
 //! the framework is required in `composer.json`:

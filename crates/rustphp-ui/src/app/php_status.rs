@@ -1,4 +1,4 @@
-//! PHP status-bar widgets (rustphp's language level and CLI interpreter
+//! PHP status-bar widgets (reference-ide's language level and CLI interpreter
 //! selectors) and the "Edit Properties" dialog of a Sources/Test Sources root
 //! (its PSR-4 namespace prefix). The "Listening for PHP debug connections"
 //! indicator is drawn from [`IdeApp::php_debug_listening`], which the phase 3

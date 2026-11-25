@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     fn sql_regex_json_xpath_html_and_directives_are_injected() {
         let source = r#"<?php
-use rustphp\rustphp\Language;
+use reference-vendor\reference-ide\Language;
 $pdo->query('SELECT id FROM users');
 $pdo->query('not sql');
 $db->prepare("UPDATE users SET name = ? WHERE id = $id");
@@ -1119,10 +1119,10 @@ run('SELECT 1');
     fn language_attribute_resolves_imports_and_ignores_unrelated_namesakes() {
         let source = r#"<?php
 namespace Demo;
-use rustphp\rustphp\Language as Embedded;
+use reference-vendor\reference-ide\Language as Embedded;
 class Language {}
 function annotated(#[Embedded(languageName: 'JSON')] string $body) {}
-function fullyQualified(#[\rustphp\rustphp\Language('XML')] string $body) {}
+function fullyQualified(#[\reference-vendor\reference-ide\Language('XML')] string $body) {}
 function impostor(#[Language('CSS')] string $body) {}
 annotated('{"ok":true}');
 fullyQualified('xml body');

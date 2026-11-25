@@ -17,7 +17,7 @@ fn file(resolver: &ModuleResolver, name: &str) -> std::path::PathBuf {
 }
 #[test]
 fn complete_stub_package_owns_missing_children_partial_package_merges_runtime() {
-    let directory = tempfile::TempDir::with_prefix("rustphp-stubs-packages").unwrap();
+    let directory = tempfile::TempDir::with_prefix("reference-ide-stubs-packages").unwrap();
     let root = directory.path();
     write(root, "demo-stubs/__init__.pyi", "name: str\n");
     write(root, "demo-stubs/present.pyi", "value: int\n");

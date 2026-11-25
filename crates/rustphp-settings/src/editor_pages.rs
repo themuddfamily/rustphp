@@ -418,7 +418,7 @@ impl Default for SchemeFont {
     fn default() -> Self {
         Self {
             enabled: false,
-            family: "rustphp Mono".into(),
+            family: "reference-vendor Mono".into(),
             size: 13.0,
         }
     }

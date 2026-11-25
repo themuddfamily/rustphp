@@ -30,7 +30,7 @@ pub struct PhpIndexPlan {
     pub rules: Vec<NamespaceRule>,
 }
 
-/// Extensions with bundled rustphp-stubs (unpacked once per process).
+/// Extensions with bundled reference-ide-stubs (unpacked once per process).
 pub fn stub_extensions() -> &'static [String] {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(stubs::extensions)
@@ -227,7 +227,7 @@ pub fn plan(root: &Path, excluded: &[PathBuf], stub_cache: &Path) -> PhpIndexPla
     }
     match stubs::materialize(stub_cache) {
         Ok(dir) => roots.extend(stubs::stub_roots(&dir)),
-        Err(error) => log::warn!("rustphp-stubs: {error}"),
+        Err(error) => log::warn!("reference-ide-stubs: {error}"),
     }
     for dir in settings.stub_dir_paths(root) {
         roots.push(PhpRoot {
@@ -325,7 +325,7 @@ pub fn export_shared_with_excludes(
     let stubs_dir = stubs::materialize(&cache_dir.join("stubs")).map_err(|e| e.to_string())?;
     for version in php_versions {
         let bundle = rustphp_index::php::PhpSharedIndex::export(
-            "rustphp-stubs",
+            "reference-ide-stubs",
             &stubs::STUBS_COMMIT[..12],
             Some(version),
             &stubs_dir,
@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     /// Library and runtime bundle acceptance on a real Composer project: the
-    /// `laravel/framework` bundle and the rustphp-stubs bundle for the
+    /// `laravel/framework` bundle and the reference-ide-stubs bundle for the
     /// project's PHP version are each generated, loaded on their own and
     /// consumed by a cold build, which then reports the same declarations as
     /// a scan for the files they cover.
@@ -1171,7 +1171,7 @@ mod tests {
                 .clone()
         };
         let library = bundle_named("laravel+framework@");
-        let runtime = bundle_named("rustphp-stubs@");
+        let runtime = bundle_named("reference-ide-stubs@");
         assert!(runtime
             .file_name()
             .unwrap()

@@ -31,13 +31,13 @@ packaging/
 │   ├── rustphp.svg          the logo, a "P" and a prompt chevron on an indigo tile; source of every icon
 │   ├── icons/hicolor/      PNG icon theme sizes 16-512 (generated)
 │   ├── rustphp-mime.xml     MIME types for .phtml, .blade.php, .twig and composer.json
-│   ├── pstorm              /usr/bin/pstorm: rustphp's launcher name, runs rustphp
+│   ├── pstorm              /usr/bin/pstorm: reference-ide's launcher name, runs rustphp
 │   ├── build-appimage.sh   AppDir + appimagetool
 │   └── build-deb.sh        cargo-deb wrapper; the package metadata is in crates/rustphp/Cargo.toml
 ├── windows/
 │   ├── rustphp.iss          Inno Setup script
 │   ├── rustphp.ico          Windows icon 16-256 px (generated)
-│   ├── pstorm.cmd          rustphp's launcher name next to rustphp.exe
+│   ├── pstorm.cmd          reference-ide's launcher name next to rustphp.exe
 │   ├── build.ps1           release build, icon, portable zip and installer
 │   ├── rustphp.wxs          WiX v4/v5 MSI source (per user, feature tree)
 │   ├── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
@@ -402,7 +402,7 @@ and file types.
 |---|---|
 | Application id (Flatpak, AppStream, macOS bundle id, Snap `common-id`) | `dev.rustphp.RustPHP` |
 | Window class (X11 `WM_CLASS`, Wayland `app_id`, `StartupWMClass`) | `rustphp` (`$FLATPAK_ID` inside the Flatpak) |
-| Launchers | `rustphp`, plus `pstorm` (rustphp's name) in every package |
+| Launchers | `rustphp`, plus `pstorm` (reference-ide's name) in every package |
 | MSIX identity | placeholders in `windows/msix/identity.env` until the Partner Center reservation |
 | MSI `UpgradeCode` / Inno `AppId` | new in RustPHP; never RustPy's (tested) |
 | Update feed | `https://api.github.com/repos/themuddfamily/rustphp/releases`, channels `release` (Stable Releases) and `eap` (Early Access Program) |

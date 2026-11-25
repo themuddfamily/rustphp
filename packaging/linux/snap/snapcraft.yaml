@@ -17,7 +17,7 @@ description: |
   PHP code insight (completion, navigation, inspections, refactorings), Composer, Blade and
   Twig support, run, debug and test tool windows, Git integration and a terminal.
   It uses the PHP interpreters and tools installed on your computer. `rustphp.pstorm`
-  (or `sudo snap alias rustphp.pstorm pstorm`) runs it under rustphp's launcher name.
+  (or `sudo snap alias rustphp.pstorm pstorm`) runs it under reference-ide's launcher name.
 adopt-info: rustphp
 base: core24
 confinement: classic

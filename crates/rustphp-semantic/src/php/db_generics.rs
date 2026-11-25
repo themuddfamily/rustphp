@@ -410,7 +410,7 @@ mod origin_fixtures {
             Some(SymbolScope::Runtime)
         );
         assert_eq!(
-            source.origin(Path::new("/looks/like/rustphp-stubs/Deprecated.php")),
+            source.origin(Path::new("/looks/like/reference-ide-stubs/Deprecated.php")),
             None
         );
         assert_eq!(MemorySource::new().origin(Path::new("/p/exact.php")), None);

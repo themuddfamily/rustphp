@@ -1,4 +1,4 @@
-//! New Project › PHP project types (rustphp's PHP generators): an empty PHP
+//! New Project › PHP project types (reference-ide's PHP generators): an empty PHP
 //! project, a Composer package, `composer create-project` from a Packagist
 //! template (Laravel, Symfony, …), a WordPress plugin and a Drupal module.
 //! `composer create-project` runs in the background; its output is shown in

@@ -37,7 +37,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 fn main() {
     // `php_semantic_corpus <analyse-dir> <index-root> [<stub-cache-dir>]`:
     // the index covers `<index-root>` (e.g. the whole `vendor`) and, with a
-    // cache directory, the bundled rustphp-stubs.
+    // cache directory, the bundled reference-ide-stubs.
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     let started = Instant::now();
     let mut analysed = Vec::new();

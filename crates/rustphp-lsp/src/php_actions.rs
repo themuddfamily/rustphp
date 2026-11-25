@@ -61,7 +61,7 @@ fn owned(path: &Path, root: &Path, vendor: Option<&Path>) -> bool {
     if relative.components().any(|c| {
         matches!(
             c.as_os_str().to_str(),
-            Some("vendor" | "node_modules" | ".git" | ".rustphp" | "stubs" | "rustphp-stubs")
+            Some("vendor" | "node_modules" | ".git" | ".rustphp" | "stubs" | "reference-ide-stubs")
         )
     }) {
         return false;

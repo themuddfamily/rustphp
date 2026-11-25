@@ -1,5 +1,5 @@
 //! Unexecuted regression fixtures for the native settings contract:
-//! https://www.rustphp.com/help/rustphp/settings-code-style-php.html
+//! https://www.reference-vendor.com/help/reference-ide/settings-code-style-php.html
 //! Keep-first-column preserves existing comment placement. PHP-tags indentation
 //! contributes one structural level; lexical scopes survive PHP/HTML islands.
 use super::*;

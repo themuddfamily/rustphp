@@ -1,5 +1,5 @@
 //! Namespace references, never namespace declarations. Matches the native
-//! inspection contract: https://www.rustphp.com/help/inspectopedia/PhpUndefinedNamespaceInspection.html
+//! inspection contract: https://www.reference-vendor.com/help/inspectopedia/PhpUndefinedNamespaceInspection.html
 use super::*;
 use rustphp_semantic::php::names::compact_text;
 

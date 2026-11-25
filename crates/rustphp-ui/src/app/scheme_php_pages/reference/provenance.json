@@ -3,12 +3,12 @@
   "version": "rustphp 2026.3 RC",
   "locale": "bundled English default (no language pack)",
   "retrieved_utc": "2026-10-30T15:10:05.243005+00:00",
-  "release_query": "https://data.services.rustphp.com/products/releases?code=PS&latest=true&type=release,eap,rc",
-  "download_url": "https://download.rustphp.com/webide/rustphp-263.7307.117.win.zip",
+  "release_query": "https://data.services.reference-vendor.com/products/releases?code=PS&latest=true&type=release,eap,rc",
+  "download_url": "https://download.reference-vendor.com/webide/reference-ide-263.7307.117.win.zip",
   "archive_bytes": 1203736418,
   "official_archive_checksum": {
-    "url": "https://download.rustphp.com/webide/rustphp-263.7307.117.win.zip.sha256",
-    "text": "1836fff625ee6c23709e204498be6a9d64edb64c481cb59aed334556beabf901 *rustphp-263.7307.117.win.zip",
+    "url": "https://download.reference-vendor.com/webide/reference-ide-263.7307.117.win.zip.sha256",
+    "text": "1836fff625ee6c23709e204498be6a9d64edb64c481cb59aed334556beabf901 *reference-ide-263.7307.117.win.zip",
     "note": "Official checksum text retained; full1.2GBarchive not downloaded or independently hashed."
   },
   "bundled_plugins": {
@@ -105,7 +105,7 @@
   "content_scope": "Short functional color-settings example data, English attribute descriptors and provenance only; no product binaries or decompiled implementation.",
   "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as rustphp palette-output parity.",
   "blade_attribute_key_construction": {
-    "class_entry": "plugins/blade/lib/blade.jar!/com/rustphp/php/blade/highlighter/BladeHighlighter.class",
+    "class_entry": "plugins/blade/lib/blade.jar!/com/reference-vendor/php/blade/highlighter/BladeHighlighter.class",
     "class_sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009",
     "prefix": "BLADE_",
     "note": "BladeHighlighter.create constructs canonical external names by prefixing the descriptor field suffix with BLADE_. Raw field suffixes remain compatibility aliases, not canonical keys. No product implementation is distributed."

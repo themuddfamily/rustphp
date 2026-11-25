@@ -1,6 +1,6 @@
 //! CJK fallback fonts (roadmap §8, "fallback fonts").
 //!
-//! The bundled fonts (egui's and rustphp Mono) have no Chinese, Japanese or Korean glyphs.
+//! The bundled fonts (egui's and reference-vendor Mono) have no Chinese, Japanese or Korean glyphs.
 //! [`CjkFonts`], an egui plugin, appends system fonts found by `rustphp-i18n` to every font
 //! family (proportional, monospace and the editor's named families) as the last fallbacks:
 //!
@@ -607,7 +607,7 @@ pub(crate) struct CjkFonts {
     wanted: [Vec<char>; 3],
     /// The CJK characters egui draws with its fonts other than the fallbacks, by font name,
     /// with the font data they were read from: no fallback is needed for them (egui's emoji
-    /// fonts have ㊙ and 〽, rustphp Mono ｛ and ｝).
+    /// fonts have ㊙ and 〽, reference-vendor Mono ｛ and ｝).
     own_chars: FxHashMap<String, (FontIdentity, Arc<CharSet>)>,
     /// Painted characters that none of the fonts found for their script has: they show as
     /// boxes and are not looked up again (the other characters of the script still are).
@@ -1047,12 +1047,12 @@ mod tests {
     use std::time::Duration;
 
     /// A font egui can parse (it has no CJK glyphs, `fake_font` claims some).
-    const MONO: &[u8] = include_bytes!("../../assets/fonts/rustphpMono-Regular.ttf");
+    const MONO: &[u8] = include_bytes!("../../assets/fonts/reference-vendorMono-Regular.ttf");
 
     /// [`vertical_center`] of Yu Gothic (ascent 0.88, descent -0.222, line gap 0.5 em).
     const YU_GOTHIC_CENTER: f32 = 0.079;
 
-    /// A font egui can load (rustphp Mono's data) claiming `chars`, with Yu Gothic's metrics.
+    /// A font egui can load (reference-vendor Mono's data) claiming `chars`, with Yu Gothic's metrics.
     fn fake_font(file: &str, locale: &str, chars: &str) -> LoadedFont {
         LoadedFont {
             path: PathBuf::from(file),
@@ -1257,7 +1257,7 @@ mod tests {
         let defs = with_fallbacks(base.clone(), &[Arc::clone(&a), Arc::clone(&b)]);
         assert!(
             defs.families.len() >= 4,
-            "proportional, monospace and the editor's rustphp Mono faces"
+            "proportional, monospace and the editor's reference-vendor Mono faces"
         );
         for (family, names) in &defs.families {
             let original = &base.families[family];
@@ -1292,7 +1292,7 @@ mod tests {
 
     #[test]
     fn fallbacks_sit_on_the_baseline_of_each_familys_first_font() {
-        // rustphp Mono: ascent 1.02, descent -0.3, no line gap.
+        // reference-vendor Mono: ascent 1.02, descent -0.3, no line gap.
         assert!((vertical_center(MONO, 0).unwrap() - 0.36).abs() < 1e-3);
         let yu = Arc::new(fake_font("/fonts/YuGothR.ttc", "ja", "あ"));
         let defs = with_fallbacks(crate::theme::font_definitions(), &[yu]);
@@ -1328,7 +1328,7 @@ mod tests {
     #[test]
     fn fonts_are_read_with_their_cjk_characters() {
         let (chars, center) = LoadedFont::inspect(MONO, 0).unwrap();
-        // rustphp Mono's only characters in the CJK blocks are two fullwidth braces.
+        // reference-vendor Mono's only characters in the CJK blocks are two fullwidth braces.
         assert_eq!(chars.len(), 2);
         assert!(chars.contains('｛') && chars.contains('｝') && !chars.contains('中'));
         assert!((center - 0.36).abs() < 1e-3);
@@ -1698,7 +1698,7 @@ mod tests {
         };
         set(Arc::new(FontData::from_static(MONO)));
         let own = h.with(|p| p.own_fonts(&h.ctx, vec![family.clone()]));
-        assert!(own[0].1[0].contains('｛'), "rustphp Mono has ｛");
+        assert!(own[0].1[0].contains('｛'), "reference-vendor Mono has ｛");
         set(hack);
         let own = h.with(|p| p.own_fonts(&h.ctx, vec![family.clone()]));
         assert!(own[0].1[0].is_empty(), "Hack has no CJK characters");
@@ -1787,7 +1787,7 @@ mod tests {
             skip,
             chars: chars.chars().collect(),
         };
-        // rustphp Mono's only CJK characters are ｛ and ｝; the other face is no font.
+        // reference-vendor Mono's only CJK characters are ｛ and ｝; the other face is no font.
         let outcome = load_font(&han("中", Vec::new()), &find, &files);
         assert!(matches!(outcome.found, Found::Nothing));
         let read_faces: Vec<(&str, usize)> = outcome
@@ -1807,7 +1807,7 @@ mod tests {
         assert_eq!(READS.load(Ordering::SeqCst), 2);
         // A face with one of the characters is taken.
         let Found::New(font) = load_font(&han("中｝", Vec::new()), &find, &files).found else {
-            panic!("rustphp Mono has ｝")
+            panic!("reference-vendor Mono has ｝")
         };
         assert_eq!(font.key(), (PathBuf::from("/fonts/mono.ttf"), 0));
         let none = |_: &str| None;

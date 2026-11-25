@@ -103,7 +103,7 @@
         <uap5:Extension Category="windows.appExecutionAlias" Executable="rustphp.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias>
             <uap5:ExecutionAlias Alias="rustphp.exe" />
-            <!-- rustphp's launcher name. -->
+            <!-- reference-ide's launcher name. -->
             <uap5:ExecutionAlias Alias="pstorm.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>

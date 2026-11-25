@@ -1,5 +1,5 @@
 //! External keys defined by rustphp Python PyHighlighter.
-//! https://github.com/rustphp/intellij-community/blob/master/python/python-syntax-core/src/com/rustphp/python/highlighting/PyHighlighter.java
+//! https://github.com/reference-vendor/intellij-community/blob/master/python/python-syntax-core/src/com/reference-vendor/python/highlighting/PyHighlighter.java
 use crate::HighlightTag;
 pub const PYTHON_ATTRIBUTE_KEYS: &[(&str, HighlightTag)] = &[
     ("PY.KEYWORD", HighlightTag::Keyword),

@@ -1,4 +1,4 @@
-//! Conservative, syntax-only consumers of rustphp metadata and attributes.
+//! Conservative, syntax-only consumers of reference-ide metadata and attributes.
 //! Never load or execute PHP code to interpret attribute arguments.
 
 use rustphp_semantic::php::meta::{Called, MetaValue};
@@ -44,13 +44,13 @@ fn comparable(value: &MetaValue) -> Option<MetaValue> {
     }
 }
 
-/// Recognize only the actual rustphp attribute, including aliases, not a
+/// Recognize only the actual reference-ide attribute, including aliases, not a
 /// same-named application attribute. Project PHP source is never evaluated.
 fn attribute_is(attr: &ast::Attribute, names: &NameContext, name: &str) -> bool {
     attr.name().is_some_and(|n| {
         names
             .resolve_class_name(&name_text(n.syntax()))
-            .eq_ignore_ascii_case(&format!("rustphp\\rustphp\\{name}"))
+            .eq_ignore_ascii_case(&format!("reference-vendor\\reference-ide\\{name}"))
     })
 }
 

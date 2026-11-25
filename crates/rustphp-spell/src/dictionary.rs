@@ -21,7 +21,7 @@ const MAX_QUERY_LEN: usize = 64;
 ///
 /// [`Dictionary::bundled`] knows about 370,000 English words (from
 /// dwyl/english-words), the identifier vocabulary of PHP's core and extension
-/// API (from rustphp/rustphp-stubs), programming jargon, and Python
+/// API (from reference-vendor/reference-ide-stubs), programming jargon, and Python
 /// keywords and builtins. User and project words come on top
 /// ([`with_user_words`](Self::with_user_words), [`add_word`](Self::add_word)).
 ///

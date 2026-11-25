@@ -388,7 +388,7 @@ fn complete_inner(
     out
 }
 
-/// The `.rustphp.meta.php` `expectedArguments()` values of the call
+/// The `.reference-ide.meta.php` `expectedArguments()` values of the call
 /// argument at the caret (listed first).
 fn expected_argument_completion(file: &File, out: &mut PhpCompletion) {
     let meta = file.db.meta();

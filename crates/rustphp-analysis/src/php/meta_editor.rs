@@ -1,4 +1,4 @@
-//! Passive validation of rustphp metadata calls in the open PHP buffer.
+//! Passive validation of reference-ide metadata calls in the open PHP buffer.
 //! This never evaluates metadata or opts an untrusted project into code insight.
 
 use rustphp_core::{Diagnostic, Severity};
@@ -73,7 +73,7 @@ pub(super) fn inspect(root: &PhpSyntaxNode) -> Vec<Problem> {
         }
         if !NameContext::at(root, node.text_range().start())
             .namespace
-            .eq_ignore_ascii_case("rustphp_META")
+            .eq_ignore_ascii_case("reference-ide_META")
         {
             continue;
         }
@@ -117,17 +117,17 @@ mod tests {
 
     #[test]
     fn validates_unsaved_metadata_without_enabling_untrusted_overrides() {
-        let path = Path::new("/project/.rustphp.meta.php");
+        let path = Path::new("/project/.reference-ide.meta.php");
         let source = MemorySource::new();
         source.insert(
             path,
-            "<?php namespace rustphp_META { override(\\Factory::get(0), map(['x' => \\Service::class])); expectedArguments(\\Factory::get(0), 0, 'x'); }",
+            "<?php namespace reference-ide_META { override(\\Factory::get(0), map(['x' => \\Service::class])); expectedArguments(\\Factory::get(0), 0, 'x'); }",
         );
         let db = PhpDb::new(Arc::new(WithoutMeta(Arc::new(source))));
         assert!(super::super::inspect(&db, path).is_empty());
         db.set_overlay(
             path.to_path_buf(),
-            "<?php namespace rustphp_META { override(\\Factory::get(0), type('bad')); expectedArguments(\\Factory::get(0), 'bad', 'x'); exitPoint(\\Factory::abort()); }",
+            "<?php namespace reference-ide_META { override(\\Factory::get(0), type('bad')); expectedArguments(\\Factory::get(0), 'bad', 'x'); exitPoint(\\Factory::abort()); }",
         );
         let problems = super::super::inspect(&db, path);
         assert_eq!(
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn validates_only_meta_namespace_and_meta_paths() {
         let source = MemorySource::new();
-        let meta = Path::new("/project/.rustphp.meta.php/rules.php");
+        let meta = Path::new("/project/.reference-ide.meta.php/rules.php");
         source.insert(
             meta,
             "<?php namespace App { override(\\Factory::get(0), type('bad')); }",

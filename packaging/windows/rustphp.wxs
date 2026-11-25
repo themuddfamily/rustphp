@@ -30,7 +30,7 @@
              file, and the folders it creates under %LOCALAPPDATA% are removed on uninstall. -->
         <Component Id="Executable" Guid="CAE427A3-3768-4B23-91AD-988AC60245D3">
           <File Id="RustPHPExe" Source="$(var.BinDir)\rustphp.exe" />
-          <!-- rustphp's launcher name; on the PATH with the AddToPath feature. -->
+          <!-- reference-ide's launcher name; on the PATH with the AddToPath feature. -->
           <File Id="PstormCmd" Source="$(sys.SOURCEFILEDIR)pstorm.cmd" Name="pstorm.cmd" />
           <File Id="ThirdPartyNotices" Source="$(var.Notices)" Name="THIRD-PARTY-NOTICES.txt" />
           <File Id="InstallKind" Source="$(var.Marker)" Name="rustphp-install.kind" />

@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use rustphp\rustphp\ArrayShape as Layout;
+use reference-vendor\reference-ide\ArrayShape as Layout;
 
 #[Layout(['id' => 'int', 'label?' => 'string'])]
 function fetch(): array { return []; }

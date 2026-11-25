@@ -529,7 +529,7 @@ impl Collector {
     }
 }
 
-/// `#[rustphpStubsElementAvailable(from: '…', to: '…')]` and
+/// `#[reference-ideStubsElementAvailable(from: '…', to: '…')]` and
 /// `#[Deprecated]` on a declaration.
 fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
     let (mut from, mut to, mut deprecated) = (None, None, false);
@@ -544,7 +544,7 @@ fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
             if short == "Deprecated" {
                 deprecated = true;
             }
-            if short != "rustphpStubsElementAvailable" {
+            if short != "reference-ideStubsElementAvailable" {
                 continue;
             }
             let Some(args) = attr.args() else { continue };
@@ -625,7 +625,7 @@ enum Suit: string implements Contract {
  * @since 8.0
  * @deprecated
  */
-#[rustphpStubsElementAvailable(from: '8.0', to: '8.3')]
+#[reference-ideStubsElementAvailable(from: '8.0', to: '8.3')]
 function helper(): void {}
 if (!function_exists('polyfill')) { function polyfill() {} }
 $anonymous = new class extends Base { public function inner() {} };

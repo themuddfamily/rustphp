@@ -33,7 +33,7 @@ fn library_path(path: &Path) -> bool {
     path.components().any(|component| {
         matches!(
             component.as_os_str().to_str(),
-            Some("vendor" | "stubs" | "rustphp-stubs")
+            Some("vendor" | "stubs" | "reference-ide-stubs")
         )
     })
 }

@@ -91,7 +91,7 @@ mod tests {
         let text = "<?php\nif ($a < $b) { echo \"π & <tag>\"; }\n";
         let spans = rustphp_highlight::php::highlight_php(text);
         let scheme = ColorScheme::darcula();
-        let html = to_html(text, 0, text.len(), &spans, &scheme, "rustphp Mono", 12.0);
+        let html = to_html(text, 0, text.len(), &spans, &scheme, "reference-vendor Mono", 12.0);
         assert!(html.starts_with("<pre style=\"background-color:#"));
         assert!(html.contains("&lt;"), "markup is escaped: {html}");
         let body = &html[html.find('>').unwrap() + 1..html.len() - "</pre>".len()];
