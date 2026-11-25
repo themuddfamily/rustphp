@@ -376,7 +376,7 @@ mod tests {
             "/srv/pkg".to_string(),
             vec![
                 RemoteEntry::file("m.py", 2, Some(6)),
-                RemoteEntry::file("m.pyc", 2, None),
+                RemoteEntry::file(crate::config::excluded_fixtures::FILE, 2, None),
                 RemoteEntry::dir("sub dir"),
             ],
         );

@@ -331,7 +331,10 @@ mod tests {
         set_mtime(&a, 1_650_000_000);
         tmp.write("site/pkg/m.py", "m");
         tmp.write("site/pkg/sub dir/it's \"q\".txt", "q");
-        tmp.write("site/pkg/__pycache__/m.cpython-312.pyc", "c");
+        tmp.write(
+            &format!("site/{}", crate::config::excluded_fixtures::NESTED),
+            "c",
+        );
         tmp.write("site/.git/HEAD", "ref");
 
         let entries = t.list("/site").unwrap();

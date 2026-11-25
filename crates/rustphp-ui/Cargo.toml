@@ -27,6 +27,7 @@ python = [
     "rustphp-console/python",
     "rustphp-debug/python",
     "rustphp-packages/python",
+    "rustphp-deploy/python",
     "rustphp-cli/python",
     "rustphp-test/python",
     "rustphp-spell/python",

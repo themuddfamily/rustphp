@@ -1586,6 +1586,7 @@ mod tests {
         use crate::test_util::TempDir;
         let tmp = TempDir::new("ssh-scripts");
         let base = tmp.path().join("my dir 'q'");
+        let excluded = format!("sub dir/{}", crate::config::excluded_fixtures::FILE);
         for name in [
             "a b.txt",
             "it's.py",
@@ -1593,7 +1594,7 @@ mod tests {
             "x\"y.md",
             "sub dir/inner.py",
             ".git/HEAD",
-            "sub dir/m.pyc",
+            excluded.as_str(),
         ] {
             let p = base.join(name);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();

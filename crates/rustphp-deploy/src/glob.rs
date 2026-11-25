@@ -305,9 +305,29 @@ mod tests {
         let set = ExcludeSet::new(&defaults);
         assert!(set.is_excluded(".git"));
         assert!(set.is_excluded(".git/config"));
-        assert!(set.is_excluded("pkg/__pycache__/mod.cpython-312.pyc"));
-        assert!(set.is_excluded("pkg/mod.pyc"));
-        assert!(set.is_excluded(".venv/lib/site.py"));
+        if cfg!(feature = "python") {
+            assert!(set.is_excluded("pkg/__pycache__/mod.cpython-312.pyc"));
+            assert!(set.is_excluded("pkg/mod.pyc"));
+            assert!(set.is_excluded(".venv/lib/site.py"));
+        } else {
+            assert!(set.is_excluded("node_modules/vite/index.js"));
+            assert!(set.is_excluded("web/node_modules/x.js"));
+            assert!(set.is_excluded(".idea/workspace.xml"));
+            assert!(set.is_excluded(".phpunit.result.cache"));
+            assert!(set.is_excluded(".phpunit.cache/test-results"));
+            assert!(set.is_excluded("var/cache/prod/container.php"));
+            assert!(set.is_excluded("storage/framework/views/a.php"));
+            assert!(set.is_excluded("storage/logs/laravel.log"));
+            assert!(
+                !set.is_excluded("vendor/autoload.php"),
+                "vendor is deployed"
+            );
+            assert!(
+                !set.is_excluded("src/var/cache/x.php"),
+                "anchored at the root"
+            );
+            assert!(!set.is_excluded("storage/app/public/a.png"));
+        }
         assert!(set.is_excluded(".rustphp/deployment.json"));
         assert!(!set.is_excluded("pkg/mod.py"));
         assert!(!set.is_excluded("my.git/x"));
