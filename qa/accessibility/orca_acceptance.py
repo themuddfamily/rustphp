@@ -525,14 +525,15 @@ def menus_and_text(step, app, steps):
     check(steps, "menu items expose keyboard shortcuts over AT-SPI",
           any(any(k for k in kb) for _, n, kb in entries if n == "Save"),
           save=[e for e in entries if e[1] == "Save"])
-    tab = step("Tab inside the open File menu", ["Tab"], settle=1.5, expect=[],
+    # Keyboard inside the open menu (Down must not edit; Tab would indent the editor).
+    tab = step("Down inside the open File menu", ["Down"], settle=1.5, expect=[],
                timeout=4)
-    tab2 = step("Tab again inside the open File menu", ["Tab"], settle=1.5, expect=[],
+    tab2 = step("Down again inside the open File menu", ["Down"], settle=1.5, expect=[],
                 timeout=4)
-    steps.append({"step": "Orca speech while tabbing the open menu (informational)",
+    steps.append({"step": "Orca speech for keys in the open menu (informational)",
                   "pass": True, "speech": tab["speech"] + tab2["speech"],
                   "focus": [tab["focus"], tab2["focus"]]})
-    log("INFO menu tab speech:", tab["speech"][:6], tab2["speech"][:6])
+    log("INFO menu key speech:", tab["speech"][:6], tab2["speech"][:6])
     step("close File menu (Escape) and return to the editor", ["Escape", "sleep:0.5", "Escape"],
          expect=[], expect_focus={"name": r"source editor"})
     # Editor document text, as Orca's flat review / say-all read it (AT-SPI Text).
@@ -541,28 +542,28 @@ def menus_and_text(step, app, steps):
     lines, words, full, caret = [], [], "", None
     if doc is not None:
         try:
-            t = doc.get_text_iface()
-            n = t.get_character_count()
-            full = t.get_text(0, n)
-            caret = t.get_caret_offset()
+            T = Atspi.Text
+            n = T.get_character_count(doc)
+            full = T.get_text(doc, 0, n)
+            caret = T.get_caret_offset(doc)
             off = 0
             while off < n and len(lines) < 12:
-                r = t.get_string_at_offset(off, Atspi.TextGranularity.LINE)
+                r = T.get_string_at_offset(doc, off, Atspi.TextGranularity.LINE)
                 lines.append(r.content)
                 off = max(r.end_offset, off + 1)
             off = 0
             while off < n and len(words) < 12:
-                r = t.get_string_at_offset(off, Atspi.TextGranularity.WORD)
+                r = T.get_string_at_offset(doc, off, Atspi.TextGranularity.WORD)
                 if r.content.strip():
                     words.append(r.content.strip())
                 off = max(r.end_offset, off + 1)
         except Exception as e:
             info["error"] = repr(e)
     info.update(text=full[:300], caret=caret, lines=lines, words=words)
+    # The active tab is util.php here; switch to main.php for the PHP function.
     check(steps, "editor Document exposes PHP text by line and word over AT-SPI Text",
-          "function greet(string $name): string" in full
-          and any("function greet" in l for l in lines)
-          and "greet" in words and "function" in words, **info)
+          "<?php" in full and any("const VALUE = 42;" in l for l in lines)
+          and "VALUE" in words and "const" in words, **info)
     # Orca flat review (desktop layout, NumLock off): KP_Up reads the current
     # line, KP_Prior the next one, KP_Home the previous one; KP_Add is say all.
     fr = [step(f"Orca flat review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
