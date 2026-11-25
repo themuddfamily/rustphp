@@ -258,13 +258,13 @@ def main():
     # Fixture project: two modules and a package for tree navigation.
     proj = run / "project"
     (proj / "pkg").mkdir(parents=True)
-    (proj / "main.py").write_text(
-        "def greet(name):\n    return 'Hello ' + name\n\n\nprint(greet('Orca'))\n")
-    (proj / "util.py").write_text("VALUE = 42\n")
-    (proj / "pkg" / "__init__.py").write_text("")
+    (proj / "main.php").write_text(
+        "<?php\nfunction greet(string $name): string\n{\n    return 'Hello ' . $name;\n}\n\necho greet('Orca');\n")
+    (proj / "util.php").write_text("<?php\nconst VALUE = 42;\n")
+    (proj / "pkg" / "Helper.php").write_text("<?php\nnamespace Pkg;\n\nfinal class Helper {}\n")
     profile = os.environ.get("RUSTPHP_A11Y_PROFILE", "debug")
     binary = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / profile / "rustphp"
-    ide = spawn([str(binary), str(proj), "--open-file", str(proj / "main.py")],
+    ide = spawn([str(binary), str(proj), "--open-file", str(proj / "main.php")],
                 env=env, cwd=str(proj), stdout=open(run / "rustphp.log", "w"),
                 stderr=subprocess.STDOUT)
     app = wait_for(lambda: find_app(r"rustphp"), 120, 0.5)
@@ -363,38 +363,38 @@ def tab_until(step, pattern, label, limit=80, keys=("Tab",), field="name"):
 
 def drive(step, app, steps):
     step("startup: window and initial focus", settle=3, timeout=30,
-         expect=[r"rustphp|main\.py|source editor"])
+         expect=[r"rustphp|main\.php|source editor"])
     # Editor: Escape returns focus to the editor from anywhere.
     step("focus editor", ["Escape"], expect=[],
-         expect_focus={"role": r"panel", "name": r"source editor: main\.py"})
-    step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"line 2.*return"])
-    step("caret: previous line read", ["Up"], expect=[r"line 1.*def greet"])
-    step("caret: character moves", ["End", "Left"], expect=[r"column 16"])
-    step("type into editor", ["ctrl+End", "Return"], text="x = 1",
-         expect=[r"^x$", r"^1$"])
-    step("line read after typing", ["Up", "Down"], expect=[r"line context: x = 1"])
+         expect_focus={"role": r"panel", "name": r"source editor: main\.php"})
+    step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"line 2.*function greet"])
+    step("caret: previous line read", ["Up"], expect=[r"line 1.*php"])
+    step("caret: character moves", ["End", "Left"], expect=[r"column 5"])
+    step("type into editor", ["ctrl+End", "Return"], text="echo 1",
+         expect=[r"^echo$"])
+    step("line read after typing", ["Up", "Down"], expect=[r"line context: echo 1"])
     # Project tree, keyboard only.
     # The tree keeps focus; its selected row is the active descendant, which
     # AT-SPI reports (and Orca speaks) as the focused tree item.
     step("Alt+1 focuses Project tree (selected row spoken)", ["alt+1"],
-         expect=[r"main\.py"], expect_focus={"role": r"tree item", "name": r"main\.py"})
-    step("tree: Down announces next row", ["Down"], expect=[r"util\.py"],
-         expect_focus={"role": r"tree item", "name": r"util\.py"})
-    step("tree: Up announces previous row", ["Up"], expect=[r"main\.py"],
-         expect_focus={"role": r"tree item", "name": r"main\.py"})
-    # Open util.py from the tree to get a second editor tab.
+         expect=[r"main\.php"], expect_focus={"role": r"tree item", "name": r"main\.php"})
+    step("tree: Down announces next row", ["Down"], expect=[r"util\.php"],
+         expect_focus={"role": r"tree item", "name": r"util\.php"})
+    step("tree: Up announces previous row", ["Up"], expect=[r"main\.php"],
+         expect_focus={"role": r"tree item", "name": r"main\.php"})
+    # Open util.php from the tree to get a second editor tab.
     for _ in range(8):
         f = steps[-1]["focus"] or {}
-        if re.search(r"util\.py", f.get("name", "")):
+        if re.search(r"util\.php", f.get("name", "")):
             break
-        step("tree: seek util.py", ["Down"], expect=[r"\.py|pkg"])
-    step("tree: Enter opens util.py in the editor", ["Return"],
-         expect=[r"source editor: util\.py"],
-         expect_focus={"name": r"source editor: util\.py"})
-    step("tabs: Alt+Left previous tab", ["alt+Left"], expect=[r"source editor: main\.py"],
-         expect_focus={"name": r"source editor: main\.py"})
-    step("tabs: Alt+Right next tab", ["alt+Right"], expect=[r"source editor: util\.py"],
-         expect_focus={"name": r"source editor: util\.py"})
+        step("tree: seek util.php", ["Down"], expect=[r"\.php|pkg"])
+    step("tree: Enter opens util.php in the editor", ["Return"],
+         expect=[r"source editor: util\.php"],
+         expect_focus={"name": r"source editor: util\.php"})
+    step("tabs: Alt+Left previous tab", ["alt+Left"], expect=[r"source editor: main\.php"],
+         expect_focus={"name": r"source editor: main\.php"})
+    step("tabs: Alt+Right next tab", ["alt+Right"], expect=[r"source editor: util\.php"],
+         expect_focus={"name": r"source editor: util\.php"})
     # Settings dialog -> Accessibility page, keyboard only.
     step("open Settings (Ctrl+Alt+S)", ["ctrl+alt+s"], expect=[r"^settings$", r"search settings"],
          expect_focus={"role": r"entry"})
