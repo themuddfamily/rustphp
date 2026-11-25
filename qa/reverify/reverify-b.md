@@ -40,3 +40,19 @@ Xvfb smokes (scripts/smoke.sh, PHP project with a git change): s1/s2 (main binar
 | 179 | Non-text editors | VERIFIED | hex, image viewer, large file, SVG preview, Markdown, CSV/TSV, diff tests (129 matches), e.g. `actual_binary_hex_ascii_paint_*`, `real_large_file_worker_completes_shared_placeholder_*` |
 
 Not covered by this batch: the pre-existing pinned-artifact failure (php-marker-map.json size 3507 vs 3467) belongs to row 303.
+
+## Re-smoke on merged main eb6b9e37 (binary rebuilt by the orchestrator, no builds here)
+
+Xvfb `scripts/smoke.sh`, fresh config, PHP fixture; caret via `--goto 20:36` on `$value` inside a `foreach`.
+
+- Row 149, Ctrl+Shift+F7 (input script `key F7 ctrl shift`): WORKS natively. Status bar "3 usages highlighted
+  (Esc to clear)" (the `as $value` declaration plus two reads), three usage marks on the error stripe at lines 19–21.
+- Row 149, in-text highlight (caret move and sticky): NOT VISIBLE. Cause: PHP tokens are painted with the
+  `PHP_SCRIPTING_BACKGROUND` text background (Darcula 0x232525, `rustphp-highlight/src/php_keys.rs:438`).
+  It is drawn over the line-level layers, so it hides the identifier-under-caret rectangles (`editor/view.rs`,
+  "usage highlights") and also the caret-row band under every token. The usages are computed (status bar, stripe)
+  but hidden. Row 149 stays FIXED in logic but FAILS visually until that painting order is fixed (the background
+  belongs below the caret row, selection and usage layers, or should not be painted in pure-PHP files).
+- Row 140, sticky lines: VERIFIED. After a wheel scroll, `class Order` and the method header are pinned at the top.
+- Row 137, breadcrumbs: VERIFIED. `Order.php › Order ⌄ › add() ⌄`.
+- Row 148, current scope: VERIFIED. The `foreach` body guide (lines 20–22) is drawn in the active colour.
