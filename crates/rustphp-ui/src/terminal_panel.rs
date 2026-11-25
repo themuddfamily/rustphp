@@ -239,7 +239,8 @@ pub enum TerminalEvent {
     OpenFile(std::path::PathBuf, usize),
     OpenUrl(String),
     SmartCommand(String, std::path::PathBuf),
-    PythonConsole,
+    /// Opens the build's language console (PHP, or Python with the `python` feature).
+    LanguageConsole,
 }
 
 const ANSI: [Color32; 16] = [
@@ -680,8 +681,15 @@ impl TerminalPanel {
             if ui.small_button("Float").clicked() {
                 self.detached = !self.detached;
             }
-            if ui.small_button("Python Console").clicked() {
-                self.events.push(TerminalEvent::PythonConsole);
+            // The language console of this build: the PHP Console unless the
+            // Python subsystems are compiled in.
+            let console_label = if cfg!(feature = "python") {
+                "Python Console"
+            } else {
+                "PHP Console"
+            };
+            if ui.small_button(console_label).clicked() {
+                self.events.push(TerminalEvent::LanguageConsole);
             }
             egui::ComboBox::from_id_salt(ui.id().with("terminal-profile"))
                 .selected_text(&self.preferences.selected_profile)
