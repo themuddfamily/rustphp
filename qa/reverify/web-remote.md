@@ -40,3 +40,16 @@ static `pcre2-sys` (PCRE2_SYS_STATIC=1) and the PCRE2 that `libgit2-sys` vendors
 `cargo rustc --profile test … -- -C link-arg=-Wl,--allow-multiple-definition`. The native-web-preview release binary
 link should be checked; a real fix is to build libgit2-sys against the same PCRE2 or drop one copy.
 
+
+### Fixed (fix/pcre2-link, e648f3be)
+Root cause was worse than a link error: `pcre2-sys` (static) and `libgit2-sys` (bundled `deps/pcre2`, PCRE2 10.47)
+compiled two PCRE2 versions with identical symbols, so the default build silently took each symbol from whichever
+copy the linker met first. `pcre2-sys` is dropped; `rustphp-analysis` calls the libgit2-bundled PCRE2 through
+`src/php/pcre2_ffi.rs` (the 9 compile/config/error functions and constants it uses), with `libgit2-sys`
+`vendored` so that copy is always present; `.cargo/config.toml` (only `PCRE2_SYS_STATIC=1`) removed; Cargo.lock and
+qa/Cargo.lock refreshed offline. One PCRE2 on every target (libgit2-sys builds it for Windows too).
+Verified: `rustphp-analysis` suite 0 failures (67 test binaries, incl. the preg_* validation tests);
+`cargo test -p rustphp-ui --features native-web-preview --no-run` links with no duplicate symbols and no extra link
+args; `cargo check --release -p rustphp --features native-web-preview` passes (2 pre-existing warnings in
+feature-gated UI code: unused `HasWindowHandle` import in web_preview_host.rs, unused `php_diagram`). Windows
+cross-build not run.

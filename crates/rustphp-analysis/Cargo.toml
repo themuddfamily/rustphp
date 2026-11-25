@@ -36,7 +36,8 @@ rustphp-packages.workspace = true
 rustphp-grammar.workspace = true
 rustphp-spell.workspace = true
 rustphp-regex.workspace = true
-pcre2-sys = "0.2.10"
+# PCRE2 for compile-only preg_* validation: the copy libgit2 bundles (src/php/pcre2_ffi.rs).
+libgit2-sys = { version = "0.18.8", features = ["vendored"] }
 smol_str.workspace = true
 rustc-hash.workspace = true
 log.workspace = true

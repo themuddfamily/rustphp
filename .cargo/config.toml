@@ -1,4 +1,0 @@
-[env]
-# Use the bundled PCRE2 grammar on developer, CI and packaged builds rather
-# than inheriting different PHP inspection behavior from a host system library.
-PCRE2_SYS_STATIC = "1"
