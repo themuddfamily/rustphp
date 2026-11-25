@@ -161,3 +161,17 @@ fn fingerprint_ignores_the_modifier_order_conversion() {
         crate::php::fingerprint(&after.syntax_node())
     );
 }
+
+#[test]
+fn doc_layout_whitespace_is_normalized_but_verified() {
+    // Found by the qa/fuzz `php` target: tab runs in a one-line PHPDoc become one space.
+    let source = "<?php\nclass Account {\n    /** @return array\t\t\tthe values */\n}\n";
+    let formatted = format_php(source, &PhpStyle::default()).unwrap();
+    let before = rustphp_syntax::php::parse(source);
+    let after = rustphp_syntax::php::parse(&formatted);
+    assert_eq!(
+        crate::php::fingerprint_normalizing_docs(&before.syntax_node()),
+        crate::php::fingerprint_normalizing_docs(&after.syntax_node())
+    );
+    assert_eq!(format_php(&formatted, &PhpStyle::default()).unwrap(), formatted);
+}

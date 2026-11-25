@@ -468,6 +468,13 @@ pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
     fingerprint_with_style(root, false, false)
 }
 
+/// [`fingerprint`] with PHPDoc layout whitespace normalized, as the formatter's
+/// own verification does when it reformats doc comments (literal quoted types
+/// and inline code keep their bytes).
+pub fn fingerprint_normalizing_docs(root: &PhpSyntaxNode) -> Vec<String> {
+    fingerprint_with_style(root, false, true)
+}
+
 fn doc_identity(text: &str) -> String {
     phpdoc::identity(text)
 }
