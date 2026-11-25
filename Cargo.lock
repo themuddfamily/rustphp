@@ -4734,17 +4734,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pcre2-sys"
-version = "0.2.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18b9073c1a2549bd409bf4a32c94d903bb1a09bf845bc306ae148897fa0760a4"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
-]
-
-[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5685,9 +5674,9 @@ version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "jsonschema",
+ "libgit2-sys",
  "log",
  "once_cell",
- "pcre2-sys",
  "pretty_assertions",
  "rayon",
  "regex",

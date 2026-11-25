@@ -1,7 +1,7 @@
 //! Compile-only PHP PCRE validation. No matching, callbacks, PHP, or JIT.
 //! Delimiter scanner/options follow php-src/ext/pcre/php_pcre.c and php.net
 //! regexp.reference.delimiters / reference.pcre.pattern.modifiers.
-use pcre2_sys::*;
+use super::pcre2_ffi::*;
 use std::{ptr::NonNull, sync::OnceLock};
 const MAX_PATTERN: usize = 64 * 1024;
 struct Context(NonNull<pcre2_compile_context_8>);

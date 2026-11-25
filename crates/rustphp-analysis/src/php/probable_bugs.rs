@@ -715,6 +715,8 @@ fn intentional_fallthrough(text: &str) -> bool {
 #[path = "probable_bugs_tests.rs"]
 mod tests;
 
+#[path = "pcre2_ffi.rs"]
+mod pcre2_ffi;
 #[path = "probable_bugs_pcre.rs"]
 mod pcre;
 impl Cx<'_> {
