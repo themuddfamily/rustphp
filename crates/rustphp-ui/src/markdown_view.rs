@@ -242,7 +242,7 @@ pub fn render_document(
                                 ui.label(RichText::new(&lang).color(theme.text_dim).small());
                             }
                             ui.label(highlighted_code(&lang,code_text.trim_end_matches('\n'),base_size,theme));
-                            if matches!(lang.split_whitespace().next(),Some("python"|"python3"|"py"))&&ui.small_button("Run Python block").clicked() {events.push(PreviewEvent::RunPython(code_text.clone()));}
+                            if crate::PYTHON&&matches!(lang.split_whitespace().next(),Some("python"|"python3"|"py"))&&ui.small_button("Run Python block").clicked() {events.push(PreviewEvent::RunPython(code_text.clone()));}
                             if matches!(lang.as_str(),"mermaid"|"plantuml") {ui.small("Diagram rendering is available in enhanced browser preview");}
                         });
                         ui.add_space(6.0);

@@ -694,7 +694,11 @@ impl IdeApp {
                 return;
             }
             if action == Action::ShowUmlDiagram {
-                self.set_status("Choose a Python file to show its class diagram");
+                self.set_status(if crate::PYTHON {
+                    "Choose a PHP or Python file to show its class diagram"
+                } else {
+                    "Choose a PHP file to show its class diagram"
+                });
                 return;
             }
             if matches!(
@@ -1196,7 +1200,7 @@ impl IdeApp {
                 ui.label("Destination directory");ui.text_edit_singleline(&mut target);
                 if let Some(name)=&mut name{ui.label("Destination name");ui.text_edit_singleline(name);}
                 ui.checkbox(&mut copy,"Copy instead of move");
-                if !copy {ui.label("Python module/package moves update imports and preserve relative import targets.");}
+                if !copy && crate::PYTHON {ui.label("Python module/package moves update imports and preserve relative import targets.");}
                 apply=ui.button(if copy{"Copy"}else{"Refactor and Move"}).clicked();
             });
             if apply {

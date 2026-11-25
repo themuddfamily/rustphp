@@ -324,7 +324,7 @@ impl TestPanel {
             ui.toggle_value(&mut self.statistics, "Statistics");
             ui.toggle_value(&mut self.auto_test, "Auto-test")
                 .on_hover_text(
-                    "Rerun after saved Python or feature files change (700 ms debounce)",
+                    "Rerun after saved source or feature files change (700 ms debounce)",
                 );
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.view.show_ignored, "Show skipped / ignored");
