@@ -65,3 +65,23 @@ Totals: 22 VERIFIED, 6 FIXED+VERIFIED, 0 FAILED, 0 UNVERIFIED.
 - Checks: rustphp-deploy 92 + integration pass in both the default (PHP) and `--features python` builds;
   72 focused rustphp-ui tests (`php_structure php_hierarchy deploy services settings_ui`) pass with no warnings.
   Not GUI re-smoked (no `rustphp` binary built from the worktree).
+
+## GUI re-smoke of unit-tested fixes (branch verify/resmoke-e, binary from main abd13c8a, 2026-11-25)
+All via `scripts/smoke.sh` on Xvfb, no cargo build; every screenshot inspected.
+- Terminal toolbar: button reads "PHP Console"; clicking it (input script) opens the PHP Console with PsySH running
+  (`PsySH v0.12.24 (PHP 8.4.28)`). PASS.
+- Settings tree: Editor › General followed by all its children (Appearance … Sticky Lines), then Code Editing, Code
+  Completion, Font, Color Scheme › …; no second "General" node (checked after scrolling the tree). PASS.
+- Find in Files: file-mask placeholder `*.php`. PASS.
+- Services: with long Docker rows the tree stops short and the console column keeps its width ("Select a service to
+  attach its console." on one line). PASS.
+- Structure: `$count: ?int #`, constructor, then promoted `$name: string -` and `$tags: array + readonly` under the
+  class; plain `$plain` not listed. PASS.
+- UML from active file: promoted properties present, but rows rendered with a doubled marker (`- # $count: ?int`,
+  `- - $name: string`) because the renderer prefixed every field with `- ` (and every method with `+ …()`, giving
+  `greet()()` in SVG export). FIXED in 2dbb0ac2 (`field_label`/`method_label` keep existing markers and parentheses;
+  test `diagram_panel::export_tests::member_rows_keep_existing_visibility_markers_and_call_parentheses`; 22 diagram /
+  php_hierarchy tests pass). Not re-smoked: needs a rebuilt binary.
+- Remote Development (PHP-only): dialog shows "PHP executable (explicit Run)" = `php`, no Python static minor. Running a
+  file needs a connected thin-client session; not exercised (unit test `php_builds_run_remote_files_with_php` covers the
+  command).
