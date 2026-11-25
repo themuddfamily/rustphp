@@ -211,7 +211,14 @@ fn php_format_edits_inner(
         chains = more_chains;
         special_wrap = more_special;
     }
-    let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
+    // Gaps kept verbatim (conservative layouts) may already hold "\r\n".
+    let newline = |s: String| {
+        if crlf {
+            s.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            s
+        }
+    };
     let mut edits = Vec::new();
     let mut html_changed = false;
     let mut doc_changed = false;

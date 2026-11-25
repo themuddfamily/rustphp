@@ -175,3 +175,14 @@ fn doc_layout_whitespace_is_normalized_but_verified() {
     );
     assert_eq!(format_php(&formatted, &PhpStyle::default()).unwrap(), formatted);
 }
+
+#[test]
+fn crlf_file_with_leading_inline_html_keeps_its_line_breaks() {
+    // Found by the qa/fuzz `php` target: the kept trailing "\r\n" became "\r\r\n".
+    let defaults = PhpStyle::default();
+    for source in ["x<?php\nfunction f() {\r\n}\r\n", "<p>\r\n<?php\necho 1;\r\n"] {
+        let once = format_php(source, &defaults).unwrap();
+        assert!(!once.contains("\r\r"), "{once:?}");
+        assert_eq!(format_php(&once, &defaults).unwrap(), once, "{source:?}");
+    }
+}
