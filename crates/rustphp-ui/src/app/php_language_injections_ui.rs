@@ -485,7 +485,8 @@ mod tests {
         let caller = r#"<?php \Api\run('payload');"#;
         let original =
             r#"<?php namespace Api; function run(#[\reference-vendor\reference-ide\Language('SQL')] $body) {}"#;
-        let changed = r#"<?php namespace Api; function run(#[\reference-vendor\reference-ide\Language('JSON')] $body) {}"#;
+        let changed =
+            r#"<?php namespace Api; function run(#[\reference-vendor\reference-ide\Language('JSON')] $body) {}"#;
         base.insert("/project/caller.php", caller);
         base.insert("/project/api.php", original);
         let frozen = Arc::new(FrozenSource::new(
