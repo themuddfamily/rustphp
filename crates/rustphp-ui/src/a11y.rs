@@ -1054,3 +1054,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "a11y_menu_tests.rs"]
+mod menu_tests;

@@ -1,6 +1,23 @@
-//! Bounded source-editor announcements. This is a navigable group, not an
-//! editable AT text input: unsupported SetValue/selection actions are not advertised.
+//! Bounded source-editor accessibility. The editor itself is a navigable group,
+//! not an editable AT text input (unsupported SetValue/selection actions are not
+//! advertised): it keeps the keyboard focus and announces caret moves through a
+//! live region. Beside the announcements it owns a read-only Document whose text
+//! runs carry a window of lines around the viewport and the caret, with the
+//! caret and selection as its text selection, so a screen reader can read by
+//! character, word and line beyond the current line (review cursor, AT-SPI
+//! Text). The Document is never focused, so caret moves are not spoken twice.
 use super::EditorState;
+use egui::accesskit::{Node, Role, TextPosition, TextSelection};
+use std::sync::Arc;
+
+/// Lines exposed beyond the visible ones, before and after.
+pub(crate) const TEXT_MARGIN_LINES: usize = 40;
+/// Most lines exposed at once (large files stay cheap).
+pub(crate) const TEXT_MAX_LINES: usize = 400;
+/// Most characters of one line exposed; the caret line is windowed around the caret.
+pub(crate) const LINE_MAX_CHARS: usize = 2000;
+/// Characters per text run: AccessKit addresses word starts with `u8` indices.
+pub(crate) const RUN_CHARS: usize = 200;
 
 pub(crate) fn status(state: &EditorState) -> String {
     let caret = state.primary();
@@ -42,7 +59,12 @@ pub(crate) fn status(state: &EditorState) -> String {
     text
 }
 
-pub(crate) fn editor(resp: &egui::Response, state: &EditorState, focused: bool) {
+pub(crate) fn editor(
+    resp: &egui::Response,
+    state: &EditorState,
+    focused: bool,
+    visible: Option<(usize, usize)>,
+) {
     let name = state
         .path
         .as_ref()
@@ -69,7 +91,193 @@ pub(crate) fn editor(resp: &egui::Response, state: &EditorState, focused: bool) 
             node.set_read_only();
         }
     });
+    text(resp, state, &name, visible);
     if focused {
         crate::a11y::announce(&resp.ctx, resp.id, &status(state));
     }
+}
+
+/// The inclusive line range exposed as text: the visible lines (or the caret's)
+/// with a margin, always including the caret line, at most [`TEXT_MAX_LINES`].
+pub(crate) fn text_window(state: &EditorState, visible: Option<(usize, usize)>) -> (usize, usize) {
+    let count = state.doc.line_count().max(1);
+    let caret = state.doc.offset_to_position(state.primary().head()).line as usize;
+    let (first, last) = visible
+        .map(|(a, b)| (a.min(b), a.max(b)))
+        .unwrap_or((caret, caret));
+    let first = first.min(caret).saturating_sub(TEXT_MARGIN_LINES);
+    let last = (last.max(caret) + TEXT_MARGIN_LINES).min(count - 1);
+    if last - first < TEXT_MAX_LINES {
+        return (first, last);
+    }
+    // Too wide (the caret far from the viewport): centre on the caret.
+    let first = caret
+        .saturating_sub(TEXT_MAX_LINES / 2)
+        .min(count.saturating_sub(TEXT_MAX_LINES));
+    (first, (first + TEXT_MAX_LINES - 1).min(count - 1))
+}
+
+/// One exposed line: its first exposed column, its exposed character count
+/// (without the newline) and its runs.
+struct LineRuns {
+    start: usize,
+    len: usize,
+    runs: Vec<egui::Id>,
+}
+
+/// The text runs of one window, cached per document version and window.
+struct TextCache {
+    key: (u64, usize, usize, usize),
+    lines: Vec<LineRuns>,
+    nodes: Vec<(egui::Id, Node)>,
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The exposed columns `[start, end)` of `line`: all of it, or a window of
+/// [`LINE_MAX_CHARS`] (around `caret_col` on the caret line).
+fn line_span(len: usize, caret_col: Option<usize>) -> (usize, usize) {
+    if len <= LINE_MAX_CHARS {
+        return (0, len);
+    }
+    let start = caret_col
+        .map(|c| c.saturating_sub(LINE_MAX_CHARS / 2).min(len - LINE_MAX_CHARS))
+        .unwrap_or(0);
+    (start, start + LINE_MAX_CHARS)
+}
+
+fn build_runs(owner: egui::Id, state: &EditorState, first: usize, last: usize, caret: (usize, usize)) -> (Vec<LineRuns>, Vec<(egui::Id, Node)>) {
+    let count = state.doc.line_count().max(1);
+    let mut lines = Vec::with_capacity(last + 1 - first);
+    let mut nodes = Vec::new();
+    for line in first..=last {
+        let slice = state.doc.line_slice(line);
+        let full = slice.len_chars();
+        let (start, end) = line_span(full, (line == caret.0).then_some(caret.1));
+        let mut chars: Vec<char> = slice.slice(start..end).chars().collect();
+        let len = chars.len();
+        if end == full && line + 1 < count {
+            chars.push('\n');
+        }
+        let chunks: Vec<&[char]> = if chars.is_empty() {
+            vec![&[][..]]
+        } else {
+            chars.chunks(RUN_CHARS).collect()
+        };
+        let ids: Vec<egui::Id> = (0..chunks.len())
+            .map(|i| owner.with(("a11y-text-run", line, i)))
+            .collect();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let mut node = Node::new(Role::TextRun);
+            node.set_value(chunk.iter().collect::<String>());
+            node.set_character_lengths(
+                chunk.iter().map(|c| c.len_utf8() as u8).collect::<Vec<u8>>(),
+            );
+            let before = if i == 0 {
+                start.checked_sub(1).and_then(|p| slice.get_char(p))
+            } else {
+                chunks[i - 1].last().copied()
+            };
+            let mut prev_word = before.is_some_and(is_word_char);
+            let mut starts = Vec::new();
+            for (k, c) in chunk.iter().enumerate() {
+                let word = is_word_char(*c);
+                if word && !prev_word {
+                    starts.push(k as u8);
+                }
+                prev_word = word;
+            }
+            node.set_word_starts(starts);
+            if i > 0 {
+                node.set_previous_on_line(ids[i - 1].accesskit_id());
+            }
+            if i + 1 < ids.len() {
+                node.set_next_on_line(ids[i + 1].accesskit_id());
+            }
+            nodes.push((ids[i], node));
+        }
+        lines.push(LineRuns { start, len, runs: ids });
+    }
+    (lines, nodes)
+}
+
+/// The text position of document line/column `pos` inside the exposed
+/// window, clamped to the window's start or end.
+fn text_position(lines: &[LineRuns], first: usize, line: usize, col: usize) -> TextPosition {
+    let (index, col) = if line < first {
+        (0, 0)
+    } else if line - first >= lines.len() {
+        (lines.len() - 1, usize::MAX)
+    } else {
+        (line - first, col)
+    };
+    let l = &lines[index];
+    let rel = col.saturating_sub(l.start).min(l.len);
+    let chunk = (rel / RUN_CHARS).min(l.runs.len() - 1);
+    TextPosition {
+        node: l.runs[chunk].accesskit_id(),
+        character_index: rel - chunk * RUN_CHARS,
+    }
+}
+
+/// Exposes the document text around the viewport as a read-only Document of
+/// text runs owned by the editor (see the module docs).
+fn text(resp: &egui::Response, state: &EditorState, name: &str, visible: Option<(usize, usize)>) {
+    let ctx = &resp.ctx;
+    if ctx.accesskit_node_builder(resp.id, |_| ()).is_none() {
+        return;
+    }
+    let (first, last) = text_window(state, visible);
+    let head = state.doc.offset_to_position(state.primary().head());
+    let caret = (head.line as usize, head.column as usize);
+    let long_caret_line = state.doc.line_slice(caret.0).len_chars() > LINE_MAX_CHARS;
+    let key = (
+        state.doc.version(),
+        first,
+        last,
+        if long_caret_line { caret.1 } else { usize::MAX },
+    );
+    let cache_id = resp.id.with("a11y-text-cache");
+    let cached = ctx
+        .data(|d| d.get_temp::<Arc<TextCache>>(cache_id))
+        .filter(|c| c.key == key);
+    let cache = cached.unwrap_or_else(|| {
+        let (lines, nodes) = build_runs(resp.id, state, first, last, caret);
+        let cache = Arc::new(TextCache { key, lines, nodes });
+        ctx.data_mut(|d| d.insert_temp(cache_id, cache.clone()));
+        cache
+    });
+    let sel = state.primary().sel;
+    let anchor = state.doc.offset_to_position(sel.anchor);
+    let selection = TextSelection {
+        anchor: text_position(&cache.lines, first, anchor.line as usize, anchor.column as usize),
+        focus: text_position(&cache.lines, first, caret.0, caret.1),
+    };
+    let doc_id = resp.id.with("a11y-text");
+    let runs: Vec<egui::Id> = cache.nodes.iter().map(|(id, _)| *id).collect();
+    for (id, node) in &cache.nodes {
+        ctx.accesskit_node_builder(*id, |n| *n = node.clone());
+    }
+    let rect = resp.rect;
+    ctx.accesskit_node_builder(doc_id, |node| {
+        node.set_role(Role::Document);
+        node.set_label(format!(
+            "Text of {name}, lines {} to {} of {}",
+            first + 1,
+            last + 1,
+            state.doc.line_count().max(1)
+        ));
+        node.set_read_only();
+        node.set_text_selection(selection);
+        node.set_bounds(egui::accesskit::Rect {
+            x0: rect.min.x as f64,
+            y0: rect.min.y as f64,
+            x1: rect.max.x as f64,
+            y1: rect.max.y as f64,
+        });
+    });
+    crate::a11y::adopt(ctx, doc_id, &runs);
+    crate::a11y::adopt(ctx, resp.id, &[doc_id]);
 }

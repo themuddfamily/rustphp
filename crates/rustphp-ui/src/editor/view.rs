@@ -2759,7 +2759,7 @@ pub fn show(
             }
             state.scroll_to_caret = false;
         }
-        super::accessibility::editor(&resp, state, focused);
+        super::accessibility::editor(&resp, state, focused, view.visible_lines);
     });
     // The line to keep in place next frame (unless this frame edited the text):
     // the caret's while it is on screen, else the first line shown.
