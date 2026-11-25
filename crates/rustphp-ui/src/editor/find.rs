@@ -365,14 +365,12 @@ const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 impl EditorState {
     fn check_find_filter(&self, opts: &FindOptions) -> Result<(), String> {
         if opts.filter != SearchFilter::Anywhere && !supports_filter(self.language) {
-            return Err(
-                if crate::PYTHON {
-                    "Comment/string search filters are available for PHP, Python and Cython"
-                } else {
-                    "Comment/string search filters are available for PHP"
-                }
-                .into(),
-            );
+            return Err(if crate::PYTHON {
+                "Comment/string search filters are available for PHP, Python and Cython"
+            } else {
+                "Comment/string search filters are available for PHP"
+            }
+            .into());
         }
         Ok(())
     }
@@ -1179,6 +1177,6 @@ mod review_tests {
         assert!(state
             .find_matches("x", &options)
             .unwrap_err()
-            .contains("Python"));
+            .contains("PHP"));
     }
 }

@@ -694,13 +694,12 @@ fn watcher_form(ui: &mut egui::Ui, w: &mut FileWatcher, names: &[String], id: &s
     });
     ui.horizontal(|ui| {
         ui.label("File type");
-        ui.text_edit_singleline(&mut w.file_type).on_hover_text(
-            if crate::PYTHON {
+        ui.text_edit_singleline(&mut w.file_type)
+            .on_hover_text(if crate::PYTHON {
                 "Any, PHP, Python, JavaScript, TypeScript, SCSS, Less, or an editor language name"
             } else {
                 "Any, PHP, JavaScript, TypeScript, SCSS, Less, or an editor language name"
-            },
-        );
+            });
         ui.label("Filename mask");
         ui.text_edit_singleline(&mut w.pattern);
     });

@@ -222,8 +222,7 @@ impl IdeApp {
         }
         #[cfg(not(feature = "python"))]
         {
-            st.error =
-                Some("Structural search works in PHP projects: open a PHP project".into());
+            st.error = Some("Structural search works in PHP projects: open a PHP project".into());
         }
         #[cfg(feature = "python")]
         {
@@ -282,8 +281,7 @@ impl IdeApp {
         }
         #[cfg(not(feature = "python"))]
         {
-            st.error =
-                Some("Structural replace works in PHP projects: open a PHP project".into());
+            st.error = Some("Structural replace works in PHP projects: open a PHP project".into());
             0
         }
         #[cfg(feature = "python")]

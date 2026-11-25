@@ -1815,9 +1815,7 @@ impl IdeApp {
             }
             CommandPlan::Process { program, args } => {
                 if debug {
-                    self.set_status(
-                        "This command cannot be debugged; running instead",
-                    );
+                    self.set_status("This command cannot be debugged; running instead");
                 }
                 if !self.save_all() {
                     return;
