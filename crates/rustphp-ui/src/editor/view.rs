@@ -1196,6 +1196,12 @@ pub fn show(
         // pointer targets own a click where the rectangles overlap.
 
 
+        // ---- token backgrounds (e.g. PHP code background) --------------------
+        // Reserved first: syntax backgrounds are a region layer under the caret
+        // row, selection, usage and search highlights (as in reference-ide); the
+        // rectangles are filled in once the lines are laid out.
+        let token_background_slot = painter.add(egui::Shape::Noop);
+
         // ---- current line & selection backgrounds -----------------------
         let primary_line = state.doc.line_of(state.primary().head());
         if cfg.settings.highlight_current_line && !state.has_selection() {
@@ -1250,6 +1256,8 @@ pub fn show(
         let hidden_comments: std::collections::HashMap<_, _> = rows.iter().take(last_row).skip(first_row)
             .map(|&line| (line, super::doc_render::hidden_inline_comment_start(state, line)))
             .collect();
+        // (layout index, start char column, end char column, color)
+        let mut token_backgrounds: Vec<(usize, usize, usize, Color32)> = Vec::new();
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             if vision_rows.is_header(row) { continue; }
             if (row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line)) || doc_at_line(line).is_some() {
@@ -1292,6 +1300,9 @@ pub fn show(
                 span_idx += 1;
             }
             let hidden_comment = hidden_comments.get(&line).copied().flatten();
+            // Token backgrounds of this line (line-local byte ranges), painted
+            // in the reserved layer instead of inside the text.
+            let line_backgrounds: std::cell::RefCell<Vec<(usize, usize, Color32)>> = Default::default();
             let hint_color = if cfg.theme.dark { Color32::from_rgb(0xA0, 0xA4, 0xA8) } else { Color32::from_rgb(0x70, 0x74, 0x78) };
             let push_plain = |job: &mut LayoutJob, a: usize, b: usize, tag: Option<HighlightTag>| {
                 if a == b {
@@ -1306,7 +1317,10 @@ pub fn show(
                     let color = todo_color.map(|color| Color32::from_rgb(color[0], color[1], color[2])).unwrap_or(color);
                     for (range, overlay) in super::diag_style::overlay_segments(&overlays, range) {
                         let background = overlay.and_then(|tag| cfg.scheme.style(tag).bg).or(style.bg).map(rgb).unwrap_or(Color32::TRANSPARENT);
-                        let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, background, strikethrough: if style.strikeout { Stroke::new(1.0, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, italics: style.italic, underline: if style.underline || style.bold_underline { Stroke::new(if style.bold_underline {2.0}else{1.0}, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
+                        if background != Color32::TRANSPARENT {
+                            line_backgrounds.borrow_mut().push((usize::from(range.start()) - line_start, usize::from(range.end()) - line_start, background));
+                        }
+                        let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, strikethrough: if style.strikeout { Stroke::new(1.0, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, italics: style.italic, underline: if style.underline || style.bold_underline { Stroke::new(if style.bold_underline {2.0}else{1.0}, style.effect_color.map(rgb).unwrap_or(color)) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
                         append_reader_segment(job, &text, usize::from(range.start()) - line_start, usize::from(range.end()) - line_start, fmt, hidden_comment, tab_size);
                     }
                 }
@@ -1354,7 +1368,23 @@ pub fn show(
             let origin = Pos2::new(text_origin.x, row_y(row));
             let _ = display;
             layouts.push(LineLayout { line, galley, origin, map, visual, hints: hint_layout });
+            let column = |byte: usize| text.get(..byte.min(text.len())).map_or(0, |prefix| prefix.chars().count());
+            for (a, b, color) in line_backgrounds.take() {
+                token_backgrounds.push((layouts.len() - 1, column(a), column(b), color));
+            }
         }
+        let token_background_shapes: Vec<egui::Shape> = token_backgrounds
+            .iter()
+            .flat_map(|&(index, start, end, color)| {
+                let ll = &layouts[index];
+                let text = state.doc.line_text(ll.line);
+                source_range_rects(ll, &text, start, end, tab_size, line_h)
+                    .into_iter()
+                    .map(move |rect| egui::Shape::rect_filled(rect.translate(ll.origin.to_vec2()), 0.0, color))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        painter.set(token_background_slot, egui::Shape::Vec(token_background_shapes));
 
         if crate::performance_trace::enabled() {
             crate::performance_trace::event("viewport", serde_json::json!({"first":first_row,"last":last_row,"laid_out":layouts.len(),"total_rows":rows.len(),"document_lines":state.doc.line_count(),"large_file":state.is_large_file(),"clip_height":viewport.height(),"line_height":line_h}));
@@ -3675,6 +3705,44 @@ fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) 
 }
 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
+/// Rectangles (relative to the line origin) covering source char columns
+/// `start..end` of a laid-out line: one per visual row the range spans.
+fn source_range_rects(
+    ll: &LineLayout,
+    text: &str,
+    start: usize,
+    end: usize,
+    tab_size: usize,
+    line_h: f32,
+) -> Vec<Rect> {
+    if start >= end {
+        return Vec::new();
+    }
+    if ll.visual.is_some() {
+        return visual_source_rects(ll, text, start, end, tab_size);
+    }
+    let p0 = pos_of_col(ll, text, start, tab_size);
+    let p1 = pos_of_col(ll, text, end, tab_size);
+    if (p0.y - p1.y).abs() < 0.5 {
+        return vec![Rect::from_min_max(p0, Pos2::new(p1.x, p0.y + line_h))];
+    }
+    let width = ll.galley.size().x;
+    let mut out = vec![Rect::from_min_max(p0, Pos2::new(width, p0.y + line_h))];
+    let mut y = p0.y + line_h;
+    while y + 0.5 < p1.y {
+        out.push(Rect::from_min_max(
+            Pos2::new(0.0, y),
+            Pos2::new(width, y + line_h),
+        ));
+        y += line_h;
+    }
+    out.push(Rect::from_min_max(
+        Pos2::new(0.0, p1.y),
+        Pos2::new(p1.x, p1.y + line_h),
+    ));
+    out
+}
+
 fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
     let r = ll
         .galley

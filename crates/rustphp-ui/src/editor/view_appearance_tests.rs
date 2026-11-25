@@ -590,3 +590,76 @@ fn actual_dense_color_line_uses_readable_swatches_and_explicit_overflow() {
     ));
     assert_eq!(state.doc.text(), source);
 }
+#[test]
+fn php_code_background_is_a_layer_under_caret_row_and_usage_highlights() {
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let source = "<?php\n$total = 1;\necho $total;\n";
+    let ctx = context();
+    let mut state = EditorState::from_text(source, Language::Php);
+    state.set_carets(vec![Caret::at(TextSize::from(9))]);
+    let at = source.find("$total;").unwrap() as u32;
+    state.usage_highlights = vec![(
+        TextRange::new(TextSize::from(at), TextSize::from(at + 6)),
+        false,
+    )];
+    let mut view = EditorView::new(egui::Id::new("php-background-layer"));
+    let settings = EditorSettings {
+        highlight_current_line: true,
+        ..Default::default()
+    };
+    let scheme = ColorScheme::darcula();
+    let code_bg = scheme
+        .style(rustphp_highlight::HighlightTag::Keyword)
+        .bg
+        .or(scheme
+            .style(rustphp_highlight::HighlightTag::PhpScriptingBackground)
+            .bg)
+        .map(rgb)
+        .expect("Darcula paints PHP code on the scripting background");
+    let caret_row = rgb(scheme.editor.caret_row);
+    let usage = rgb(scheme.editor.identifier_under_caret_bg);
+    paint(&ctx, &mut state, &mut view, &settings, 0.0, true, true);
+    let frame = paint(&ctx, &mut state, &mut view, &settings, 0.1, true, true);
+    let mut shapes = Vec::new();
+    for clipped in &frame.shapes {
+        flatten(&clipped.shape, &mut shapes);
+    }
+    let rect_index = |color: Color32| -> Vec<usize> {
+        shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == color))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let backgrounds = rect_index(code_bg);
+    let caret = rect_index(caret_row);
+    let usages = rect_index(usage);
+    assert!(
+        !backgrounds.is_empty(),
+        "token backgrounds are painted as rectangles"
+    );
+    assert!(!caret.is_empty() && !usages.is_empty());
+    let last_background = *backgrounds.iter().max().unwrap();
+    assert!(
+        last_background < caret[0],
+        "PHP code background under the caret row"
+    );
+    assert!(
+        last_background < usages[0],
+        "PHP code background under usage highlights"
+    );
+    // The text itself carries no background that would cover those layers.
+    for shape in &shapes {
+        if let egui::Shape::Text(text) = shape {
+            for section in &text.galley.job.sections {
+                assert_eq!(section.format.background, Color32::TRANSPARENT);
+            }
+        }
+    }
+}
