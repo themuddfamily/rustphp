@@ -573,11 +573,14 @@ fn php_sticky_lines_pin_the_enclosing_class_and_method_headers() {
             &[],
         );
         assert!(scrolled.offset.y > 300.0, "{:?}", scrolled.offset);
+        // The next frame paints the scrolled viewport.
+        let scrolled = frame(&ctx, &mut state, &mut view, &settings, 0.2, vec![], &[]);
         let shown = texts(&scrolled);
+        assert!(!shown.iter().any(|(t, _)| t == "<?php"), "scrolled: {shown:?}");
         let header = |needle: &str| shown.iter().any(|(t, _)| t.contains(needle));
         assert_eq!(header("final class Order"), sticky, "{shown:?}");
         assert_eq!(header("public function add"), sticky, "{shown:?}");
-        assert!(!header("#[Attribute]") && !header("/** Doc. */"));
+        assert!(!header("#[Attribute]") && !header("/** Doc. */"), "{shown:?}");
         assert_eq!(state.doc.text(), source);
     }
 }
