@@ -266,6 +266,15 @@ pub fn menu_opener(resp: &egui::Response, position: MenuPosition, open_menu: Opt
             Some(menu) => node.set_controls(vec![menu.accesskit_id()]),
             None => node.clear_controls(),
         }
+        // A submenu opener's text ends with egui's arrow glyph; the role and
+        // popup state already say that it opens a menu.
+        let arrow = egui::containers::menu::SubMenuButton::RIGHT_ARROW;
+        if let Some(label) = node.label().and_then(|l| l.trim_end().strip_suffix(arrow)) {
+            let label = label.trim_end().to_owned();
+            if !label.is_empty() {
+                node.set_label(label);
+            }
+        }
         node.label().map(str::to_owned)
     });
     if let (Some(menu), Some(Some(label))) = (open_menu, label) {
@@ -282,8 +291,18 @@ pub fn menu_item(ui: &egui::Ui, resp: &egui::Response, shortcut: Option<&str>) {
     }
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(Role::MenuItem);
-        match shortcut.filter(|s| !s.trim().is_empty()) {
-            Some(s) => node.set_keyboard_shortcut(s),
+        match shortcut.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                // egui names the button after all its text, shortcut included
+                // ("Save Ctrl+S"); the shortcut is its own property.
+                if let Some(label) = node.label().and_then(|l| l.trim_end().strip_suffix(s)) {
+                    let label = label.trim_end().to_owned();
+                    if !label.is_empty() {
+                        node.set_label(label);
+                    }
+                }
+                node.set_keyboard_shortcut(s);
+            }
             None => node.clear_keyboard_shortcut(),
         }
     });

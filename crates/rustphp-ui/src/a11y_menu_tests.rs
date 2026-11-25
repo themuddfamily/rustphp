@@ -110,8 +110,10 @@ fn main_menu_is_a_menu_bar_of_collapsed_menu_items() {
         assert!(inside, "{label} is not under the menu bar");
     }
     assert!(bar.orientation().is_some());
-    assert!(!update.nodes.iter().any(|(_, n)| n.role() == Role::Button
-        && matches!(n.label(), Some("File" | "Edit"))));
+    assert!(!update
+        .nodes
+        .iter()
+        .any(|(_, n)| n.role() == Role::Button && matches!(n.label(), Some("File" | "Edit"))));
 }
 
 #[test]
@@ -134,7 +136,10 @@ fn open_menu_is_expanded_controls_a_named_menu_of_items_with_shortcuts() {
     assert_eq!(recent.has_popup(), Some(HasPopup::Menu));
     assert_eq!(recent.is_expanded(), Some(false));
     // Edit stays collapsed; no node is listed under two parents.
-    assert_eq!(find(&update, Role::MenuItem, "Edit").unwrap().is_expanded(), Some(false));
+    assert_eq!(
+        find(&update, Role::MenuItem, "Edit").unwrap().is_expanded(),
+        Some(false)
+    );
     let mut seen = std::collections::HashSet::new();
     for (_, n) in &update.nodes {
         for c in n.children() {

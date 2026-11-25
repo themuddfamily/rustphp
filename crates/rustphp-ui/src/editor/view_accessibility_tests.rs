@@ -118,7 +118,10 @@ fn huge_unicode_line_announcement_is_bounded() {
     assert!(text.contains("😀"));
 }
 
-fn text_runs(update: &egui::accesskit::TreeUpdate, view: &EditorView) -> (egui::accesskit::Node, Vec<egui::accesskit::Node>) {
+fn text_runs(
+    update: &egui::accesskit::TreeUpdate,
+    view: &EditorView,
+) -> (egui::accesskit::Node, Vec<egui::accesskit::Node>) {
     let doc_id = view.id.with("a11y-text").accesskit_id();
     let doc = update
         .nodes
@@ -191,7 +194,10 @@ fn editor_exposes_php_text_runs_with_caret_selection_under_the_editor() {
         let value = r.value().unwrap();
         assert_eq!(r.character_lengths().len(), value.chars().count());
         assert_eq!(
-            r.character_lengths().iter().map(|l| *l as usize).sum::<usize>(),
+            r.character_lengths()
+                .iter()
+                .map(|l| *l as usize)
+                .sum::<usize>(),
             value.len()
         );
     }
@@ -202,7 +208,10 @@ fn editor_exposes_php_text_runs_with_caret_selection_under_the_editor() {
     let sel = doc.text_selection().expect("text selection");
     assert_eq!(sel.anchor, sel.focus);
     assert_eq!(sel.focus.node, doc.children()[1]);
-    assert_eq!(sel.focus.character_index, "function greet(string $name): string".chars().count());
+    assert_eq!(
+        sel.focus.character_index,
+        "function greet(string $name): string".chars().count()
+    );
     // The editor keeps focus; the document is not focusable.
     assert!(!doc.is_hidden());
     assert_eq!(update.focus, view.id.accesskit_id());
@@ -215,19 +224,30 @@ fn selection_and_long_unicode_lines_map_to_bounded_linked_runs() {
     let mut state = EditorState::from_text(&format!("<?php\n{line}\n"), Language::Php);
     let mut view = EditorView::new(egui::Id::new("accessible-long-line"));
     frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
-    let off = state.doc.position_to_offset(rustphp_text::Position::new(1, 3));
-    let end = state.doc.position_to_offset(rustphp_text::Position::new(1, 410));
+    let off = state
+        .doc
+        .position_to_offset(rustphp_text::Position::new(1, 3));
+    let end = state
+        .doc
+        .position_to_offset(rustphp_text::Position::new(1, 410));
     state.set_carets(vec![Caret {
-        sel: rustphp_text::Selection { anchor: off, head: end },
+        sel: rustphp_text::Selection {
+            anchor: off,
+            head: end,
+        },
         goal_column: None,
     }]);
     let update = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
     assert_single_parents(&update);
     let (doc, runs) = text_runs(&update, &view);
-    // "<?php\n" + three runs of 200, 200, 50 (+ newline).
-    assert_eq!(runs.len(), 4);
+    // "<?php\n", three runs of 200, 200, 50 (+ newline), and the empty last line.
+    assert_eq!(runs.len(), 5);
+    assert_eq!(runs[4].value(), Some(""));
     let ids = doc.children().to_vec();
-    assert_eq!(runs[1].character_lengths().len(), super::super::accessibility::RUN_CHARS);
+    assert_eq!(
+        runs[1].character_lengths().len(),
+        super::super::accessibility::RUN_CHARS
+    );
     assert_eq!(runs[1].next_on_line(), Some(ids[2]));
     assert_eq!(runs[2].previous_on_line(), Some(ids[1]));
     assert_eq!(runs[3].next_on_line(), None);
@@ -243,7 +263,9 @@ fn huge_documents_expose_a_bounded_window_around_the_caret() {
     let ctx = context();
     let src: String = (0..20_000).map(|i| format!("$v{i} = {i};\n")).collect();
     let mut state = EditorState::from_text(&format!("<?php\n{src}"), Language::Php);
-    let caret = state.doc.position_to_offset(rustphp_text::Position::new(15_000, 2));
+    let caret = state
+        .doc
+        .position_to_offset(rustphp_text::Position::new(15_000, 2));
     state.set_carets(vec![Caret {
         sel: rustphp_text::Selection::caret(caret),
         goal_column: None,

@@ -143,12 +143,21 @@ fn line_span(len: usize, caret_col: Option<usize>) -> (usize, usize) {
         return (0, len);
     }
     let start = caret_col
-        .map(|c| c.saturating_sub(LINE_MAX_CHARS / 2).min(len - LINE_MAX_CHARS))
+        .map(|c| {
+            c.saturating_sub(LINE_MAX_CHARS / 2)
+                .min(len - LINE_MAX_CHARS)
+        })
         .unwrap_or(0);
     (start, start + LINE_MAX_CHARS)
 }
 
-fn build_runs(owner: egui::Id, state: &EditorState, first: usize, last: usize, caret: (usize, usize)) -> (Vec<LineRuns>, Vec<(egui::Id, Node)>) {
+fn build_runs(
+    owner: egui::Id,
+    state: &EditorState,
+    first: usize,
+    last: usize,
+    caret: (usize, usize),
+) -> (Vec<LineRuns>, Vec<(egui::Id, Node)>) {
     let count = state.doc.line_count().max(1);
     let mut lines = Vec::with_capacity(last + 1 - first);
     let mut nodes = Vec::new();
@@ -173,7 +182,10 @@ fn build_runs(owner: egui::Id, state: &EditorState, first: usize, last: usize, c
             let mut node = Node::new(Role::TextRun);
             node.set_value(chunk.iter().collect::<String>());
             node.set_character_lengths(
-                chunk.iter().map(|c| c.len_utf8() as u8).collect::<Vec<u8>>(),
+                chunk
+                    .iter()
+                    .map(|c| c.len_utf8() as u8)
+                    .collect::<Vec<u8>>(),
             );
             let before = if i == 0 {
                 start.checked_sub(1).and_then(|p| slice.get_char(p))
@@ -198,7 +210,11 @@ fn build_runs(owner: egui::Id, state: &EditorState, first: usize, last: usize, c
             }
             nodes.push((ids[i], node));
         }
-        lines.push(LineRuns { start, len, runs: ids });
+        lines.push(LineRuns {
+            start,
+            len,
+            runs: ids,
+        });
     }
     (lines, nodes)
 }
@@ -252,7 +268,12 @@ fn text(resp: &egui::Response, state: &EditorState, name: &str, visible: Option<
     let sel = state.primary().sel;
     let anchor = state.doc.offset_to_position(sel.anchor);
     let selection = TextSelection {
-        anchor: text_position(&cache.lines, first, anchor.line as usize, anchor.column as usize),
+        anchor: text_position(
+            &cache.lines,
+            first,
+            anchor.line as usize,
+            anchor.column as usize,
+        ),
         focus: text_position(&cache.lines, first, caret.0, caret.1),
     };
     let doc_id = resp.id.with("a11y-text");
