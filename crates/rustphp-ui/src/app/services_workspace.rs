@@ -193,7 +193,7 @@ impl IdeApp {
             resources.push(ResourceRow {
                 id: ServiceId::Tests(id),
                 name: "Test run".into(),
-                group: "Python tests".into(),
+                group: "Tests".into(),
                 status: if self.test_panel.is_running() {
                     "running"
                 } else {

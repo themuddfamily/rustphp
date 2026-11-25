@@ -3103,7 +3103,7 @@ impl IdeApp {
         ui.checkbox(&mut e.editorconfig_enabled, "Enable EditorConfig");
         ui.heading("Wrapping and Braces");
         ui.checkbox(&mut e.wrap_on_typing, "Wrap text at right margin while typing")
-            .on_hover_text("Wraps plain text, Python comments and bracket continuations. Preserves long words, string literals and statements that require explicit continuation.");
+            .on_hover_text(if crate::PYTHON { "Wraps plain text, Python comments and bracket continuations. Preserves long words, string literals and statements that require explicit continuation." } else { "Wraps plain text, PHP comments and bracket continuations. Preserves long words, string literals and statements that require explicit continuation." });
         ui.horizontal(|ui| {
             ui.label("Hard wrap at (columns)");
             ui.add(egui::Slider::new(&mut e.right_margin, 40..=200));

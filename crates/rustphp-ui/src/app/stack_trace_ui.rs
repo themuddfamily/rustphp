@@ -293,7 +293,7 @@ impl IdeApp {
         egui::Window::new("Analyze Stack Trace or Thread Dump").id(egui::Id::new("analyze-stack-trace")).default_size([900.0,680.0]).resizable(true).open(&mut open).show_modal(ctx,|ui|{
             ui.horizontal(|ui|{ui.label(&view.origin);paste=ui.button("Paste from clipboard").clicked();analyze=ui.button("Analyze").clicked();});
             preference_changed=ui.checkbox(&mut self.settings.detect_clipboard_stack_traces,"Automatically detect clipboard traces when RustPHP regains focus").changed();
-            let response=egui::ScrollArea::vertical().id_salt("stack-trace-input").max_height(180.0).show(ui,|ui|ui.add(egui::TextEdit::multiline(&mut view.text).font(egui::TextStyle::Monospace).desired_rows(8).desired_width(f32::INFINITY).hint_text("Paste Python tracebacks, Java thread dumps, or native gdb/lldb stacks"))).inner;
+            let response=egui::ScrollArea::vertical().id_salt("stack-trace-input").max_height(180.0).show(ui,|ui|ui.add(egui::TextEdit::multiline(&mut view.text).font(egui::TextStyle::Monospace).desired_rows(8).desired_width(f32::INFINITY).hint_text(if crate::PYTHON {"Paste PHP or Python stack traces, Java thread dumps, or native gdb/lldb stacks"} else {"Paste PHP stack traces, Java thread dumps, or native gdb/lldb stacks"}))).inner;
             if view.focus {response.request_focus();view.focus=false;}
             if response.changed(){view.dirty=true;}
             ui.horizontal(|ui|{ui.label("Local source root:");if ui.text_edit_singleline(&mut view.root).changed(){view.dirty=true;}});

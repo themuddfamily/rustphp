@@ -111,7 +111,11 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("Editor font", "font"),
     ("Color scheme", "scheme"),
     ("Inspections and severities", "inspections"),
-    ("Python interpreter", "interpreter"),
+    if cfg!(feature = "python") {
+        ("Python interpreter", "interpreter")
+    } else {
+        ("PHP interpreters", "php-interpreters")
+    },
     ("Live templates", "templates"),
     ("Plugins", "plugins"),
     ("Code completion", "completion"),

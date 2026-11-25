@@ -99,7 +99,7 @@ pub(crate) fn options(ui: &mut egui::Ui, tool: &mut ExternalTool) {
                 ui.label("Remote project root");
                 ui.text_edit_singleline(&mut ssh.remote_project_root);
                 ui.end_row();
-                ui.label("Remote Python executable (for macros)");
+                ui.label("Remote interpreter executable (for macros)");
                 ui.text_edit_singleline(&mut ssh.remote_interpreter);
                 ui.end_row();
             });

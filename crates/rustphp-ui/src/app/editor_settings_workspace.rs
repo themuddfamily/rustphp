@@ -251,26 +251,29 @@ impl IdeApp {
                             );
                         }
                     });
-                ui.checkbox(
-                    &mut e.insert_self_in_methods,
-                    "Python: insert self / cls in method declarations",
-                );
-                ui.checkbox(
-                    &mut e.insert_docstring_stub,
-                    "Python: insert documentation stub on Enter",
-                );
-                ui.checkbox(
-                    &mut e.insert_type_placeholders_in_docstring_stub,
-                    "Insert type placeholders",
-                );
-                ui.checkbox(
-                    &mut e.insert_rtype_in_docstring_stub,
-                    "Insert return-type placeholder",
-                );
-                ui.checkbox(
-                    &mut e.auto_close_triple_quotes,
-                    "Insert closing triple quote",
-                );
+                // Python editing options exist only with Python support.
+                if crate::PYTHON {
+                    ui.checkbox(
+                        &mut e.insert_self_in_methods,
+                        "Python: insert self / cls in method declarations",
+                    );
+                    ui.checkbox(
+                        &mut e.insert_docstring_stub,
+                        "Python: insert documentation stub on Enter",
+                    );
+                    ui.checkbox(
+                        &mut e.insert_type_placeholders_in_docstring_stub,
+                        "Insert type placeholders",
+                    );
+                    ui.checkbox(
+                        &mut e.insert_rtype_in_docstring_stub,
+                        "Insert return-type placeholder",
+                    );
+                    ui.checkbox(
+                        &mut e.auto_close_triple_quotes,
+                        "Insert closing triple quote",
+                    );
+                }
             }
             SettingsPage::EditorTabs => {
                 let e = &mut self.settings.editor;
@@ -414,7 +417,7 @@ impl IdeApp {
             SettingsPage::Copyright => self.copyright_profiles_panel(ui),
             SettingsPage::Duplicates => {
                 let e = &mut self.settings.editor.preferences;
-                ui.label("Locate Duplicates uses Python syntax statements and the following comparison policy.");
+                ui.label(if crate::PYTHON { "Locate Duplicates uses Python syntax statements and the following comparison policy." } else { "Locate Duplicates compares statements with the following policy." });
                 ui.add(
                     egui::Slider::new(&mut e.duplicate_min_size, 8..=8192)
                         .text("Minimum statement size (bytes)"),
@@ -601,16 +604,18 @@ impl IdeApp {
             &mut self.settings.diff_merge.soft_wrap,
             "Use soft wraps in diff viewers",
         );
-        ui.checkbox(
-            &mut self.settings.python_console.soft_wrap,
-            "Use soft wraps in Python Console",
-        );
-        ui.label("Python Console command history and interpreter options:");
-        ui.label("Command history limit");
-        ui.add(
-            egui::DragValue::new(&mut self.settings.python_console.history_limit)
-                .range(1..=100_000),
-        );
+        if crate::PYTHON {
+            ui.checkbox(
+                &mut self.settings.python_console.soft_wrap,
+                "Use soft wraps in Python Console",
+            );
+            ui.label("Python Console command history and interpreter options:");
+            ui.label("Command history limit");
+            ui.add(
+                egui::DragValue::new(&mut self.settings.python_console.history_limit)
+                    .range(1..=100_000),
+            );
+        }
     }
     fn editor_encoding_preferences(&mut self, ui: &mut egui::Ui) {
         let project = self.project.as_ref().map(|p| p.root.clone());

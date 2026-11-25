@@ -130,7 +130,11 @@ impl IdeApp {
             return;
         };
         let Some(configuration) = self.context_cfg(true) else {
-            self.set_status("Open a Python file to run its context");
+            self.set_status(if cfg!(feature = "python") {
+                "Open a PHP or Python file to run its context"
+            } else {
+                "Nothing to run in this file"
+            });
             return;
         };
         let tab = &self.tabs[index];

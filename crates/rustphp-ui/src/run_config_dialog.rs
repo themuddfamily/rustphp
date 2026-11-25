@@ -579,7 +579,7 @@ fn form(
         ui.label(if is_test { "Additional arguments:" } else { "Parameters:" });
         changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(FIELD_WIDTH).hint_text("$FilePath$, $FileDir$, $ProjectFileDir$ and $Prompt$ are expanded")).changed();
         ui.end_row();
-        if !is_shell && !php {
+        if crate::PYTHON && !is_shell && !php {
             let interpreter_label = ui.label("Python interpreter:");
             let project_label = input.project_interpreter.map(|i| format!("Project Default ({})", i.label())).unwrap_or_else(|| "Project Default".to_string());
             let current = match &cfg.interpreter {

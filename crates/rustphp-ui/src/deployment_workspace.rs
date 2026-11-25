@@ -136,7 +136,14 @@ impl DeployUi {
                     ("OpenSSH configuration file", &mut options.ssh_config_file),
                     ("OpenSSH Host alias", &mut options.ssh_alias),
                     ("Jump hosts (ProxyJump)", &mut options.jump_host),
-                    ("Remote Python executable", &mut options.remote_python),
+                    (
+                        if crate::PYTHON {
+                            "Remote Python executable"
+                        } else {
+                            "Remote interpreter executable"
+                        },
+                        &mut options.remote_python,
+                    ),
                     ("Helpers directory", &mut options.helper_directory),
                 ] {
                     ui.horizontal(|ui| {

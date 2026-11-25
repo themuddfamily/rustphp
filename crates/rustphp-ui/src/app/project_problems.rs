@@ -635,21 +635,27 @@ impl IdeApp {
                 .on_hover_text(if self.bg.problems.inspection.is_some() {
                     "Results of the explicitly selected inspection and scope"
                 } else {
-                    "Errors in every Python file of the project"
+                    if crate::PYTHON {
+                        "Errors in every PHP and Python file of the project"
+                    } else {
+                        "Errors in every PHP file of the project"
+                    }
                 })
                 .clicked()
             {
                 project = true;
                 self.tool_lists.vulnerabilities = false;
             }
-            if ui
-                .selectable_label(self.tool_lists.vulnerabilities, "Vulnerable Dependencies")
-                .clicked()
+            // The vulnerability scan reads the Python package ledger.
+            if crate::PYTHON
+                && ui
+                    .selectable_label(self.tool_lists.vulnerabilities, "Vulnerable Dependencies")
+                    .clicked()
             {
                 self.tool_lists.vulnerabilities = true;
             }
         });
-        if self.tool_lists.vulnerabilities {
+        if self.tool_lists.vulnerabilities && crate::PYTHON {
             #[cfg(feature = "python")]
             {
                 let interpreter = self
