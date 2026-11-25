@@ -150,7 +150,7 @@ Python-flavoured defaults.
 - **Python-only**: `python*`, `requirements`, `jinja`.
 - **PHP**:
   - P2: a `php` highlighter on the PHP lexer, with HTML/JS/CSS region delegation
-    for inline HTML, and rustphp default color keys (`PHP_VAR`, `PHP_DOC_TAG`,
+    for inline HTML, and reference-ide default color keys (`PHP_VAR`, `PHP_DOC_TAG`,
     heredoc, etc.) in `php_keys`/`php_defaults`. `highlight_for` dispatches
     `.php`/`.phtml`/`.inc`.
   - P4: semantic refinement from the CST and resolver (parameters, fields, static

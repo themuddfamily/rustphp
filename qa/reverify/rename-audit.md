@@ -43,3 +43,13 @@ binary/crates, `.rustphp` dirs, `org.rustphp.*` plugin ids, `rustphp_alloc` plug
 -grammar, -highlight, -i18n, -index, -lsp, -packages, -project, -semantic, -settings, -spell, -templates, -textmate,
 -ui): 4,849 passed, 1 failed (launcher test asserting the old "rustphp's launcher name" text; updated in 5816e1b7,
 launcher tests 7/0 on rerun).
+
+## Docs/help prose pass (fix/docs-prose)
+Changed lowercase `rustphp` → reference-ide/reference-vendor where context names the reference-vendor IDE: docs/lsp.md table header
+("reference-ide IDE name"), docs/php-retargeting.md ("reference-ide default color keys"), AppStream metainfo + snapcraft
+descriptions ("modelled on reference-ide"), rustphp.iss ("as in the reference-ide installer"), the PHP Runtime settings hint
+"As in reference-ide, every bundled stub extension is enabled by default" (key + 7 translations + caller), and code
+comments "as in/like reference-ide", "reference-vendor PyHighlighter", "Wire schemas follow reference-vendor' pydevd".
+Left (ambiguous / persisted): the inspection preset name "rustphp default" (stored profile name asserted in tests,
+mentioned in qa/php-corpus README/REPORT) — probably "reference-ide default", rename needs a migration; UI snapshot
+header "# rustphp ui snapshot" (own tool); all binary/crate/command uses.

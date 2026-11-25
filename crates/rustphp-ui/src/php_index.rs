@@ -880,7 +880,7 @@ mod tests {
             origin("Redis").is_some(),
             "ext-redis is required by composer.json"
         );
-        // As in rustphp every bundled stub extension is on by default:
+        // As in reference-ide every bundled stub extension is on by default:
         // PDO resolves on a project without `ext-pdo` (Laravel).
         assert!(matches!(origin("PDO"), Some(PhpOrigin::Stub(_))));
         assert!(

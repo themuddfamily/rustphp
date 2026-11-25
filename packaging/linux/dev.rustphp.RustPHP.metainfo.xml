@@ -18,7 +18,7 @@
 
   <description>
     <p>
-      RustPHP is a PHP IDE modelled on rustphp, written from scratch in Rust. It opens
+      RustPHP is a PHP IDE modelled on reference-ide, written from scratch in Rust. It opens
       large projects quickly and keeps typing responsive while it analyses your code.
     </p>
     <ul>

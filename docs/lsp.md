@@ -17,7 +17,7 @@ Only protocol messages are written to stdout. Log lines go to stderr and to the 
 
 ## Features
 
-| LSP request | What RustPHP does (rustphp IDE name) |
+| LSP request | What RustPHP does (reference-ide IDE name) |
 |---|---|
 | `publishDiagnostics` | Syntax errors and the IDE's inspections for open files: unresolved references and imports, unused imports and variables, argument lists, type checker, PEP 8, compatibility with the interpreter version, code smells, security, naming, docstring/signature mismatches, regular-expression errors, and spelling and grammar when they are enabled. Sent 0.3 s after the last change, like the editor. |
 | `completion`, `completionItem/resolve` | Basic completion (names in scope, members after `.`, imports, keywords, overridable methods after `def`), filtered and ranked like the editor's lookup; names from other project modules and the standard library with their import (the editor's second Ctrl+Space) once three characters are typed; live templates and postfix templates as snippets. Resolve adds the Quick Documentation of the item. |
