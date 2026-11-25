@@ -321,3 +321,42 @@ fn delimiter_markers_are_refused_before_any_header_edit() {
         assert!(settings.validate().is_err());
     }
 }
+#[test]
+fn php_notice_follows_open_tag_keeps_attributes_and_is_idempotent() {
+    let line = CopyrightProfile::default();
+    let source = "<?php\ndeclare(strict_types=1);\n\nnamespace App;\n";
+    let result = apply(source, &line, "a.php");
+    assert!(
+        result.starts_with("<?php\n// ---\n// Copyright (c) 2026 $file."),
+        "{result}"
+    );
+    assert!(result.ends_with("\ndeclare(strict_types=1);\n\nnamespace App;\n"));
+    assert_eq!(apply(&result, &line, "a.php"), result);
+
+    let block = CopyrightProfile {
+        style: CommentStyle::Block,
+        ..Default::default()
+    };
+    let crlf = "\u{feff}<?php  \r\n#[Attribute]\r\nfinal class A {}\r\n";
+    let result = apply(crlf, &block, "A.PHP");
+    assert!(
+        result.starts_with("\u{feff}<?php  \r\n/*\r\n * Copyright"),
+        "{result:?}"
+    );
+    assert!(result.ends_with(" */\r\n\r\n#[Attribute]\r\nfinal class A {}\r\n"));
+    assert!(!result.replace("\r\n", "").contains('\n'));
+    assert_eq!(apply(&result, &block, "A.PHP"), result);
+
+    // An old notice after the tag is replaced; an attribute mentioning the
+    // marker is code, not a header comment.
+    let old = "<?php\n/* Copyright 2000 Old */\n\n#[Copyright]\nfunction f() {}\n";
+    let result = apply(old, &block, "a.php");
+    assert!(!result.contains("2000") && result.contains("#[Copyright]\nfunction f() {}\n"));
+    assert_eq!(result.matches("Copyright (c) 2026").count(), 1, "{result}");
+    // Markup before the tag is not treated as PHP header context.
+    let tag_only = apply("<?php", &line, "a.php");
+    assert!(
+        tag_only.starts_with("<?php\n// ---\n// Copyright"),
+        "{tag_only}"
+    );
+}

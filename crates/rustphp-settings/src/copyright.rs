@@ -281,9 +281,8 @@ fn syntax(path: &Path) -> Result<Syntax, String> {
         .as_str()
     {
         "py" | "pyi" | "pyw" | "sh" | "rb" | "yaml" | "yml" | "toml" => Ok(Syntax::Hash),
-        "js" | "jsx" | "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "rs" | "java" | "go" | "kt" => {
-            Ok(Syntax::Slash)
-        }
+        "js" | "jsx" | "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "rs" | "java" | "go" | "kt"
+        | "php" => Ok(Syntax::Slash),
         "css" | "scss" => Ok(Syntax::BlockOnly),
         "html" | "htm" | "xml" | "svg" => Ok(Syntax::Xml),
         _ => Err("Copyright comments are unsupported for this file type".into()),
@@ -460,6 +459,25 @@ pub fn plan_update(
             insertion += 1;
         }
     }
+    // PHP: the notice goes after a leading `<?php` open tag (rustphp places it
+    // on the line below the tag), never before it.
+    let php = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("php"));
+    if php && source[insertion..].starts_with("<?php") {
+        let rest = &source[insertion + 5..];
+        if rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace()) {
+            insertion += 5;
+            let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            let after = &rest[blanks..];
+            if after.starts_with("\r\n") {
+                insertion += blanks + 2;
+            } else if after.starts_with('\n') {
+                insertion += blanks + 1;
+            }
+        }
+    }
     let lines: Vec<(usize, &str)> = source[insertion..]
         .split_inclusive('\n')
         .take(2)
@@ -510,11 +528,14 @@ pub fn plan_update(
                 end += 1;
             }
             (offset, end)
-        } else if trimmed.starts_with('#') || trimmed.starts_with("//") {
+        } else if (trimmed.starts_with('#') && !(php && trimmed.starts_with("#[")))
+            || trimmed.starts_with("//")
+        {
             let prefix = if trimmed.starts_with('#') { "#" } else { "//" };
             let mut end = offset;
             for line in rest.split_inclusive('\n') {
                 if !line.trim_start().starts_with(prefix)
+                    || php && line.trim_start().starts_with("#[")
                     || cookie(line)
                     || line.starts_with("#!")
                     || directive(line)

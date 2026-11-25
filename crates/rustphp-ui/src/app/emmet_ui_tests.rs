@@ -214,3 +214,40 @@ fn same_version_path_language_column_and_virtual_retarget_refuse_preview() {
         assert!(!app.tabs[index].state.undo());
     }
 }
+
+#[test]
+fn php_file_expands_emmet_in_inline_markup_but_not_in_php_code() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CONFIGURATION.with(|value| *value.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    let markup = "<?php $title = 'x'; ?>\nul>li";
+    let (dir, mut app, _ctx) = fixture(markup, Language::Php);
+    TEST_CONFIGURATION.with(|value| *value.borrow_mut() = Some(dir.path().join("snippets.json")));
+    let index = app.active.unwrap();
+    app.tabs[index].state.path = Some(dir.path().join("page.php"));
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+            markup.len() as u32
+        ))]);
+    assert!(app.try_expand_emmet());
+    let text = app.tabs[index].state.doc.text();
+    assert!(text.starts_with("<?php $title = 'x'; ?>\n<ul>"), "{text}");
+    assert!(text.contains("<li>"), "{text}");
+
+    let code = "<?php\n$items = ul>li";
+    app.push_tab(EditorState::from_text(code, Language::Php));
+    let index = app.active.unwrap();
+    app.tabs[index].state.path = Some(dir.path().join("code.php"));
+    app.tabs[index]
+        .state
+        .set_carets(vec![crate::editor::Caret::at(TextSize::new(
+            code.len() as u32
+        ))]);
+    assert!(!app.try_expand_emmet());
+    assert_eq!(app.tabs[index].state.doc.text(), code);
+}
