@@ -108,7 +108,7 @@ deferred, or only part done) · `[x]` done (implemented + verified)
 - [x] Large-file mode — inherited from RustPy (verified there at 52d68af3); re-verified in RustPHP 2026-11-25 at 5ce26378 (evidence: qa/reverify/reverify-a.md)
 
 ### 0.3 GUI shell (`rustphp-ui`)
-- [~] eframe/egui application window, HiDPI/fractional scaling, Wayland + X11 — inherited from RustPy (verified there at 52d68af3); re-verified in RustPHP 2026-11-25: X11 + 1.5× fractional scaling pass on Xvfb; Wayland unverified (no compositor on this machine) (qa/reverify/reverify-a.md)
+- [x] eframe/egui application window, HiDPI/fractional scaling, Wayland + X11 — inherited from RustPy (verified there at 52d68af3); re-verified in RustPHP 2026-11-25: X11 + 1.5× fractional scaling pass on Xvfb; Wayland verified on headless weston 13 (GL context on a Wayland surface, screenshot inspected; Wayland clipboard not exercised) (qa/reverify/reverify-a.md)
 - [x] Main layout: menu bar, toolbar, navigation bar, editor area, tool-window stripes, status bar — inherited from RustPy (verified there at 52d68af3); re-verified in RustPHP 2026-11-25 at 5ce26378 (evidence: qa/reverify/reverify-a.md)
 - [x] Open folder as project, restore last session, multiple windows — inherited from RustPy (verified there at 52d68af3); re-verified in RustPHP 2026-11-25 at 5ce26378 (evidence: qa/reverify/reverify-a.md)
 - [x] Editor widget: monospace rendering, ligatures toggle, font fallback, emoji — inherited from RustPy (verified there at 52d68af3); re-verified in RustPHP 2026-11-25 at 5ce26378 (evidence: qa/reverify/reverify-a.md)
