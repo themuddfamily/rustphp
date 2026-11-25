@@ -243,7 +243,12 @@ impl DiagramPanel {
         let mut events = Vec::new();
         self.workspace_toolbar(ui);
         if self.classes.is_empty() {
-            ui.label(egui::RichText::new("Diagram: open a Python file and use Navigate → Show Diagram (Ctrl+Alt+Shift+U).").color(theme.text_dim));
+            let hint = if cfg!(feature = "python") {
+                "Diagram: open a PHP or Python file and use Navigate → Show Diagram (Ctrl+Alt+Shift+U)."
+            } else {
+                "Diagram: open a PHP file and use Navigate → Show Diagram (Ctrl+Alt+Shift+U)."
+            };
+            ui.label(egui::RichText::new(hint).color(theme.text_dim));
             return events;
         }
         self.selected = self.selected.min(self.classes.len() - 1);
