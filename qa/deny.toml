@@ -2,6 +2,16 @@
 # No advisory/license exception is pre-approved; resolve findings explicitly.
 [advisories]
 yanked = "deny"
+# Reviewed 2026-11-25: "unmaintained" notices only (no vulnerability), no safe upgrade.
+ignore = [
+    # chrono: used for date formatting/parsing in http, i18n, templates, ui, vcs; migrate to jiff/time later.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no known vulnerability; migration tracked" },
+    # zbus_names / zvariant / zvariant_derive: merged into zbus 6, but accesskit/atspi and the
+    # Secret Service client still require zbus 5. Revisit when atspi moves to zbus 6.
+    { id = "RUSTSEC-2026-0370", reason = "merged into zbus 6; blocked on atspi" },
+    { id = "RUSTSEC-2026-0371", reason = "merged into zbus 6; blocked on atspi" },
+    { id = "RUSTSEC-2026-0372", reason = "merged into zbus 6; blocked on atspi" },
+]
 [licenses]
 confidence-threshold = 0.93
 allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "BSL-1.0", "MPL-2.0"]
