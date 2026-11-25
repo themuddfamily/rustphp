@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(done.pstorm.as_deref(), Some(shim.as_path()));
         let text = std::fs::read_to_string(&shim).unwrap();
         assert!(text.contains(MARKER) && text.contains(&target.display().to_string()));
-        assert!(done.describe().contains("rustphp's launcher name"));
+        assert!(done.describe().contains("reference-ide's launcher name"));
         // Updating keeps it in step.
         assert!(install_for(Some(&bin), &target, false)
             .unwrap()
