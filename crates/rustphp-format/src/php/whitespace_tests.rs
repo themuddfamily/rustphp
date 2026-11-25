@@ -146,3 +146,18 @@ fn file_ending_at_open_tag_formats_to_one_stable_line_break() {
         assert_eq!(format_php(&once, &defaults).unwrap(), once, "{source:?}");
     }
 }
+
+#[test]
+fn fingerprint_ignores_the_modifier_order_conversion() {
+    // Found by the qa/fuzz `php` target: `static public` is rewritten as
+    // `public static`, which the public structural fingerprint must accept.
+    let source = "<?php\nclass A {\n    static public function values(?int $count): array\n    {\n        return [];\n    }\n}\n";
+    let formatted = format_php(source, &PhpStyle::default()).unwrap();
+    assert!(formatted.contains("public static function"), "{formatted}");
+    let before = rustphp_syntax::php::parse(source);
+    let after = rustphp_syntax::php::parse(&formatted);
+    assert_eq!(
+        crate::php::fingerprint(&before.syntax_node()),
+        crate::php::fingerprint(&after.syntax_node())
+    );
+}

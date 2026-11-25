@@ -517,6 +517,21 @@ fn fingerprint_with_style(
                     skipped = Some(node);
                     continue;
                 }
+                // `static public` and `public static` (modifier order conversion).
+                if statement_conversion::plain_modifiers(&node) {
+                    let mut modifiers: Vec<String> = node
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .filter(|t| t.kind() != T::Whitespace)
+                        .map(|t| t.text().to_ascii_lowercase())
+                        .collect();
+                    modifiers.sort();
+                    out.push("(ModifierList".into());
+                    out.extend(modifiers);
+                    out.push(")".into());
+                    skipped = Some(node);
+                    continue;
+                }
                 if node.kind().node() == Some(N::Heredoc) {
                     heredoc_indent.push((node.text_range(), layout::heredoc_closing_indent(&node)));
                 }
