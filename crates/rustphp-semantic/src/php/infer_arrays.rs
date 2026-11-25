@@ -7,7 +7,9 @@ impl Analyzer<'_> {
         if selected.as_ref().is_some_and(|f| {
             !f.location.path.components().any(|part| {
                 part.as_os_str().to_str().is_some_and(|name| {
-                    name == "stubs" || name == "reference-ide-stubs" || name.starts_with("reference-ide-stubs-")
+                    name == "stubs"
+                        || name == "reference-ide-stubs"
+                        || name.starts_with("reference-ide-stubs-")
                 })
             })
         }) {

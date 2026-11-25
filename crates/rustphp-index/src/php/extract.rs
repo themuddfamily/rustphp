@@ -551,7 +551,8 @@ impl<'a> Scanner<'a> {
                     if name.rsplit('\\').next() == Some("Deprecated") && self.parens == 0 {
                         self.deprecated = true;
                     }
-                    in_available = name.rsplit('\\').next() == Some("reference-ideStubsElementAvailable");
+                    in_available =
+                        name.rsplit('\\').next() == Some("reference-ideStubsElementAvailable");
                     if in_available {
                         available = Some((None, None));
                         argument = 0;
