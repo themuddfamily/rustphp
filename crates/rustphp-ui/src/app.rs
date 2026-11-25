@@ -7458,7 +7458,13 @@ impl IdeApp {
                 self.find_usages();
             }
             FindUsagesSettings => self.open_usage_settings(),
-            HighlightUsagesInFile => self.highlight_usages_sticky(),
+            HighlightUsagesInFile => {
+                // PHP editors resolve usages natively (no Python analysis).
+                let php = self.active.is_some_and(|i| self.php_highlight_usages_sticky(i));
+                if !php {
+                    self.highlight_usages_sticky();
+                }
+            }
             Rename => {
                 // Native PHP rename owns PHP editors (stopgap hand-over); the
                 // server renames only when it owns code insight.

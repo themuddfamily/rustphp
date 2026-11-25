@@ -279,10 +279,25 @@ impl IdeApp {
             if let (Some(db), Some(path)) = (db.as_deref(), path.as_ref()) {
                 db.set_overlay(path.clone(), &text);
             }
-            match editing::exit_point_highlights_in(&text, caret, db.as_deref(), path.as_deref()) {
+            // Exit points win; otherwise the usages of the symbol under the
+            // caret in this file (read / write), like the Python editor.
+            let found =
+                editing::exit_point_highlights_in(&text, caret, db.as_deref(), path.as_deref())
+                    .map(|ranges| ranges.into_iter().map(|r| (r, false)).collect::<Vec<_>>())
+                    .or_else(|| {
+                        let (db, path) = (db.as_deref()?, path.as_deref()?);
+                        if self.tabs[i].state.has_selection()
+                            || self.tabs[i].state.is_large_file()
+                            || text.len() >= analysis_jobs::BACKGROUND_SYNC_BYTES
+                        {
+                            return None;
+                        }
+                        let found = php_usages_in_file(db, path, &text, caret);
+                        (!found.is_empty()).then_some(found)
+                    });
+            match found {
                 Some(ranges) => {
-                    self.tabs[i].state.usage_highlights =
-                        ranges.into_iter().map(|r| (r, false)).collect();
+                    self.tabs[i].state.usage_highlights = ranges;
                     self.php_editor.exit_shown = true;
                 }
                 None if self.php_editor.exit_shown => {
@@ -292,6 +307,33 @@ impl IdeApp {
                 None => {}
             }
         }
+    }
+
+    /// Ctrl+Shift+F7 in a PHP editor: sticky highlights of the usages of the
+    /// symbol at the caret in this file. False when `i` is not a PHP editor.
+    pub(super) fn php_highlight_usages_sticky(&mut self, i: usize) -> bool {
+        if !self.php_tab(i) {
+            return false;
+        }
+        let Some(path) = self.tabs[i].state.path.clone() else {
+            return false;
+        };
+        let text = self.tabs[i].state.doc.text();
+        let caret = self.tabs[i].state.primary().head();
+        let db = self.php_db();
+        db.set_overlay(path.clone(), &text);
+        let usages = php_usages_in_file(&db, &path, &text, caret);
+        if usages.is_empty() {
+            self.set_status("No usages found at the caret");
+            self.clear_sticky_highlights();
+        } else {
+            self.set_status(format!(
+                "{} usages highlighted (Esc to clear)",
+                usages.len()
+            ));
+            self.set_sticky_highlights(i, usages.into_iter().map(|(r, _)| r).collect());
+        }
+        true
     }
 
     /// Ctrl+Shift+Enter in a PHP editor.
@@ -1085,9 +1127,126 @@ impl IdeApp {
     }
 }
 
+/// The usages of the PHP symbol at `caret` in `path` only (declaration
+/// included when it is in this file), each with whether it writes: the
+/// declaration, an assignment target or an increment / decrement. Resolved
+/// through the native model, so only references to the same declaration.
+fn php_usages_in_file(
+    db: &rustphp_semantic::php::db::PhpDb,
+    path: &Path,
+    text: &str,
+    caret: TextSize,
+) -> Vec<(TextRange, bool)> {
+    use rustphp_refactor::php::occurrences::{self as occ, OccurrenceKind};
+    let files = [path.to_path_buf()];
+    let ws = rustphp_refactor::php::PhpWorkspace {
+        db,
+        files: &files,
+        roots: &[],
+    };
+    let Some(symbol) = occ::symbol_at(&ws, path, caret, false) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(TextRange, bool)> = occ::occurrences(&ws, &symbol, Default::default())
+        .into_iter()
+        .filter(|o| o.path == path)
+        .filter(|o| {
+            matches!(
+                o.kind,
+                OccurrenceKind::Declaration | OccurrenceKind::Reference | OccurrenceKind::Import
+            )
+        })
+        .filter(|o| usize::from(o.range.end()) <= text.len())
+        .map(|o| {
+            let write = o.kind == OccurrenceKind::Declaration || php_writes_at(text, o.range);
+            (o.range, write)
+        })
+        .collect();
+    found.sort_by_key(|(r, _)| r.start());
+    found.dedup_by_key(|(r, _)| *r);
+    found
+}
+
+/// Whether the name at `range` is written: followed by an assignment
+/// operator, or next to `++` / `--`, or a `foreach … as` target.
+fn php_writes_at(text: &str, range: TextRange) -> bool {
+    let after = text[usize::from(range.end())..].trim_start();
+    let before = text[..usize::from(range.start())].trim_end();
+    const COMPOUND: [&str; 13] = [
+        "+=", "-=", "*=", "/=", ".=", "%=", "**=", "??=", "|=", "&=", "^=", "<<=", ">>=",
+    ];
+    let assigns = after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>");
+    // `foreach (… as $key => $value)`: the value after `=>` is written too.
+    let foreach_value = before.ends_with("=>")
+        && before
+            .rfind("foreach")
+            .is_some_and(|at| before[at..].contains(" as "));
+    assigns
+        || COMPOUND.iter().any(|op| after.starts_with(op))
+        || after.starts_with("++")
+        || after.starts_with("--")
+        || before.ends_with("++")
+        || before.ends_with("--")
+        || before.ends_with(" as")
+        || foreach_value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn php_caret_highlights_in_file_usages_with_write_access() {
+        let code = "<?php\nfunction run(int $count): int\n{\n    $total = 0;\n    foreach ([1, 2] as $n) {\n        $total += $n * $count;\n    }\n    $total++;\n    return $total;\n}\n";
+        let (mut app, _dir, _) = php_app(code);
+        let i = app.active.unwrap();
+        app.last_edit_time = -10.0;
+        caret(&mut app, code.find("$total = 0").unwrap() + 2);
+        app.php_editor_tick(i, 100.0);
+        let marks: Vec<(usize, bool)> = app.tabs[i]
+            .state
+            .usage_highlights
+            .iter()
+            .map(|(r, w)| (usize::from(r.start()), *w))
+            .collect();
+        let at = |needle: &str| code.find(needle).unwrap();
+        assert_eq!(
+            marks,
+            vec![
+                (at("$total = 0"), true),
+                (at("$total +="), true),
+                (at("$total++"), true),
+                (at("$total;"), false),
+            ]
+        );
+        // Moving onto another symbol re-targets; a keyword clears.
+        caret(&mut app, code.find("$count;").unwrap() + 1);
+        app.php_editor_tick(i, 100.5);
+        let reads: Vec<bool> = app.tabs[i]
+            .state
+            .usage_highlights
+            .iter()
+            .map(|(_, w)| *w)
+            .collect();
+        assert_eq!(reads, vec![true, false], "parameter declaration + one read");
+        caret(&mut app, code.find("return").unwrap() + 1);
+        app.php_editor_tick(i, 101.0);
+        assert!(
+            app.tabs[i].state.usage_highlights.is_empty() || {
+                // `return` is an exit point of `run`: those highlights replace usages.
+                app.tabs[i].state.usage_highlights.iter().all(|(_, w)| !*w)
+            }
+        );
+        // Ctrl+Shift+F7 makes them sticky without Python support.
+        caret(&mut app, code.find("$n *").unwrap() + 1);
+        assert!(app.php_highlight_usages_sticky(i));
+        let status = app
+            .status
+            .as_ref()
+            .map(|(t, _)| t.clone())
+            .unwrap_or_default();
+        assert!(status.contains("2 usages highlighted"), "{status}");
+    }
 
     fn php_app(text: &str) -> (IdeApp, tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
