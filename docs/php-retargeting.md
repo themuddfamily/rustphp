@@ -2,7 +2,7 @@
 
 RustPHP was forked from RustPy (a PyCharm clone) at 52d68af3, and the fork commit
 22c6ce1d only renamed identifiers. This note maps every workspace crate (`crates/*`)
-to its role in a rustphp-equivalent IDE. For each crate it records:
+to its role in a reference-ide-equivalent IDE. For each crate it records:
 
 - **Today**: the RustPy-era responsibility, taken from the crate's `lib.rs` and module list.
 - **Neutral**: the parts that stay language-neutral.

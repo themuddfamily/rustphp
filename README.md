@@ -2,7 +2,7 @@
 
 RustPHP is a PHP IDE modelled on reference-vendor reference-ide, written in Rust with an
 [egui](https://github.com/emilk/egui) user interface. It was forked from the RustPy
-Python IDE at commit 52d68af3. [roadmap.md](roadmap.md) lists every rustphp-parity
+Python IDE at commit 52d68af3. [roadmap.md](roadmap.md) lists every reference-ide-parity
 feature and marks it done (`[x]`), partial (`[~]`) or open (`[ ]`).
 
 > Status: early fork. The language-neutral platform inherited from RustPy (editor, navigation,

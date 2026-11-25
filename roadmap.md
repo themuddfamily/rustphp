@@ -1,6 +1,6 @@
 # RustPHP — a reference-ide clone written in Rust: Feature Roadmap
 
-**RustPHP — rustphp-equivalent IDE in Rust, forked from RustPy at 52d68af3 (2026-10-22).**
+**RustPHP — reference-ide-equivalent IDE in Rust, forked from RustPy at 52d68af3 (2026-10-22).**
 The fork (commit 22c6ce1d) mechanically renamed every `rustpy`/`RustPy` identifier to
 `rustphp`/`RustPHP`. Everything that is not tied to Python carries over as is. This document
 lists every reference-vendor reference-ide feature RustPHP aims to reproduce. reference-ide bundles WebStorm's
