@@ -1480,6 +1480,17 @@ pub fn show(
                     painter.line_segment([Pos2::new(x, ll.origin.y), Pos2::new(x, ll.origin.y + line_h)], guide);
                 }
             }
+            // The block around the caret: its guide in the active color.
+            if cfg.settings.highlight_current_scope && !state.is_large_file() {
+                let caret_line = state.doc.line_of(state.primary().head());
+                if let Some((first, last, column)) = current_scope(state, caret_line, tab_size) {
+                    let active = Stroke::new(1.0, rgb(cfg.scheme.editor.indent_guide_active));
+                    for ll in layouts.iter().filter(|ll| (first..=last).contains(&ll.line)) {
+                        let x = ll.origin.x + column as f32 * char_w + 0.5;
+                        painter.line_segment([Pos2::new(x, ll.origin.y), Pos2::new(x, ll.origin.y + line_h)], active);
+                    }
+                }
+            }
         }
 
         // ---- rendered documentation comments -----------------------------------
@@ -3858,6 +3869,37 @@ fn indent_levels(state: &EditorState, line: usize, indent_size: usize, tab_size:
         rustphp_text::util::indent_width(&text, tab_size)
     };
     width.checked_div(indent_size).unwrap_or(0)
+}
+
+/// The block around `line` by indentation: its first and last body lines and
+/// the column of its guide (the indent of the header line above it). A block
+/// ends at the first non-blank line indented no deeper than the header, so a
+/// closing `}` / `end` stays outside. Scans at most 5,000 lines each way.
+pub(super) fn current_scope(state: &EditorState, line: usize, tab_size: usize) -> Option<(usize, usize, usize)> {
+    let count = state.doc.line_count();
+    let width = |l: usize| -> Option<usize> {
+        let text = state.doc.line_text(l);
+        (!text.trim().is_empty()).then(|| rustphp_text::util::indent_width(&text, tab_size))
+    };
+    // A blank caret line belongs to the block of the next non-blank line.
+    let mut probe = line.min(count.saturating_sub(1));
+    while width(probe).is_none() && probe + 1 < count && probe < line + 50 {
+        probe += 1;
+    }
+    let inner = width(probe)?;
+    let floor = probe.saturating_sub(5_000);
+    let header = (floor..probe).rev().find(|&l| width(l).is_some_and(|w| w < inner))?;
+    let column = width(header)?;
+    let mut last = probe;
+    let ceiling = (probe + 5_000).min(count);
+    for l in probe + 1..ceiling {
+        match width(l) {
+            Some(w) if w <= column => break,
+            Some(_) => last = l,
+            None => {}
+        }
+    }
+    Some((header + 1, last, column))
 }
 
 /// Finds the bracket pair at/before the caret: returns (open, close) offsets.

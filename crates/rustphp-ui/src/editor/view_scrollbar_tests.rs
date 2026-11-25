@@ -581,3 +581,20 @@ fn php_sticky_lines_pin_the_enclosing_class_and_method_headers() {
         assert_eq!(state.doc.text(), source);
     }
 }
+#[test]
+fn current_scope_follows_indentation_of_php_and_python_blocks() {
+    let php = "<?php\nclass A\n{\n    public function f(): void\n    {\n        if (true) {\n            echo 1;\n\n            echo 2;\n        }\n        echo 3;\n    }\n}\n";
+    let state = EditorState::from_text(php, Language::Php);
+    // Inside the `if`: its body (lines 6-8), guide under `if` (column 8).
+    assert_eq!(current_scope(&state, 6, 4), Some((6, 8, 8)));
+    // The blank line belongs to the same block.
+    assert_eq!(current_scope(&state, 7, 4), Some((6, 8, 8)));
+    // `echo 3;` is in the method body: from `{` after the header to `echo 3`.
+    assert_eq!(current_scope(&state, 10, 4), Some((5, 10, 4)));
+    // Top level has no enclosing block.
+    assert_eq!(current_scope(&state, 1, 4), None);
+    let python = "def f():\n    x = 1\n    if x:\n        y = 2\n    return x\n";
+    let state = EditorState::from_text(python, Language::Python);
+    assert_eq!(current_scope(&state, 3, 4), Some((3, 3, 4)));
+    assert_eq!(current_scope(&state, 4, 4), Some((1, 4, 0)));
+}

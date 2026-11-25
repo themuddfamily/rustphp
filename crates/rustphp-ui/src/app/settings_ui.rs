@@ -2699,6 +2699,7 @@ impl IdeApp {
         );
         ui.heading("Highlighting");
         ui.checkbox(&mut e.highlight_matching_brace, "Highlight matching brace");
+        ui.checkbox(&mut e.highlight_current_scope, "Highlight current scope");
         ui.checkbox(
             &mut e.highlight_usages_on_caret_move,
             "Highlight usages of element at caret",
