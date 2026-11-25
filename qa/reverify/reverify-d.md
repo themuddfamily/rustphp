@@ -2,7 +2,7 @@
 
 Base: main 5ce26378. Tests: `--no-default-features`, capped wrapper. GUI: `scripts/smoke.sh` (Xvfb), screenshots inspected.
 Crate suites (all green): rustphp-run 262/0, rustphp-debug 171/0, rustphp-test 69/0, rustphp-vcs 168/0, rustphp-gherkin 44/0,
-rustphp-console 12/0, rustphp-terminal @TERM@, rustphp-cli @CLI@, rustphp-lsp @LSP@, rustphp-i18n @I18N@, rustphp-secrets @SEC@,
+rustphp-console 12/0, rustphp-terminal 21/0, rustphp-cli 199/0, rustphp-lsp 34/0 (non-Python set; Python tests are feature-gated), rustphp-i18n 71/0, rustphp-secrets 26/0,
 rustphp-db 74/0 (after rusqlite 0.41), rustphp-format 155/0 lib (+ new regression test), rustphp-emmet 73/0,
 `rustphp --test pty_redirected_input` 2/0, rustphp-ui lib 2202/1 (the 1 failure is `scheme_php_pages::newest_confirmed_reference_resources_match_one_pinned_artifact`,
 php-marker-map.json size 3507 vs pinned 3467 — color-scheme row, outside batch D).
@@ -29,12 +29,12 @@ php-marker-map.json size 3507 vs pinned 3467 — color-scheme row, outside batch
 | 642 | Local History | VERIFIED | rustphp-vcs local_history 6; ui local_history 4 |
 | 643 | Changelists & tasks | VERIFIED | ui task_trackers+tasks_ui 12 |
 | 797 | Web development stack | VERIFIED | rustphp-emmet 73/0; ui web_languages/web_preview 25 (JS/TS via language servers by fixtures); npm/Node rows tracked separately (line 798 partial) |
-| 810 | Command-line launcher | VERIFIED | rustphp-cli @CLI@ (args: diff/merge/format/inspect/--wait/--line); real runs: `rustphp format -allowDefaults` reformatted PSR-12, `rustphp inspect proj Default out -format plain -v2` reported undefined var/unused local, `diagnostics`, `completions bash` |
+| 810 | Command-line launcher | VERIFIED | rustphp-cli 199/0 (args: diff/merge/format/inspect/--wait/--line); real runs: `rustphp format -allowDefaults` reformatted PSR-12, `rustphp inspect proj Default out -format plain -v2` reported undefined var/unused local, `diagnostics`, `completions bash` |
 | 814 | Config dirs, logs, diagnostics | VERIFIED | `rustphp diagnostics --output diag.tar.gz` → logs/rustphp.log + report.json under isolated RUSTPHP_CONFIG_DIR; ui dialog/project tests |
-| 816 | Internationalization | VERIFIED | rustphp-i18n @I18N@; ui i18n/ime/fonts 38 |
-| 828 | Security & trust | VERIFIED | rustphp-secrets @SEC@; ui trust tests 22 (trust dialog / safe mode) |
+| 816 | Internationalization | VERIFIED | rustphp-i18n 71/0; ui i18n/ime/fonts 38 |
+| 828 | Security & trust | VERIFIED | rustphp-secrets 26/0; ui trust tests 22 (trust dialog / safe mode) |
 | 833 | Quality infrastructure | FIXED+VERIFIED | unit tests per crate (above); ui_snapshot 6/0; qa benches compile (`cargo bench --no-run`, not run); CI matrix ubuntu/windows/macos in .github/workflows/ci.yml; fuzz: 60 s `cargo fuzz run php` found a formatter idempotence crash ("<?php" → "<?php\n" → "<?php\n\n"), fixed 8f1a3b08 + regression test, re-fuzz @FUZZ2@; `cargo deny` was red (vulns: rustls-webpki, webpki-roots, cookie, libz-sys, pulldown-cmark, url, SQLite CVE via rusqlite 0.37; yanked clipboard-win/async-executor; bzip2-1.0.6 licence) → fixed 30592d77/d404f32e: all four checks ok. Windows/macOS CI legs not run locally (UNVERIFIED part) |
-| 838 | LSP server | VERIFIED | rustphp-lsp @LSP@; real `rustphp lsp` over stdio: initialize caps (completion/hover/definition/references/rename/formatting/semantic tokens/inlay hints), diagnostics, hover with PHPDoc, cross-file definition, member completion, clean shutdown/exit 0 |
+| 838 | LSP server | VERIFIED | rustphp-lsp 34/0 (non-Python set; Python tests are feature-gated); real `rustphp lsp` over stdio: initialize caps (completion/hover/definition/references/rename/formatting/semantic tokens/inlay hints), diagnostics, hover with PHPDoc, cross-file definition, member completion, clean shutdown/exit 0 |
 
 Fix commits on verify/reverify-d: 30592d77 (deny: dependency updates, notices, bzip2 licence), d404f32e (rusqlite 0.41 + reviewed
 unmaintained-advisory ignores; Services tree width), 8f1a3b08 (formatter open-tag idempotence).
