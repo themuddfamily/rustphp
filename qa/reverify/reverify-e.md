@@ -50,3 +50,18 @@ Totals: 22 VERIFIED, 6 FIXED+VERIFIED, 0 FAILED, 0 UNVERIFIED.
 - UML/Structure omit constructor-promoted properties (`private string $name`) — PHP model gap, not an inherited-row regression.
 - Fixes were checked by unit tests only: rebuilding the GUI binary from the worktree would overwrite the shared
   `target/debug/rustphp` used by other agents. Re-smoke the terminal button, Settings tree and Services after merge.
+
+## Follow-up fixes (branch fix/php-gaps-e, 2026-11-25)
+- Structure view (row 671): constructor-promoted parameters are listed as class properties after the constructor,
+  with type, visibility and `readonly`; declared properties show `readonly` too (0d2780ef).
+  Test `editor::php_structure::tests::constructor_promoted_parameters_are_class_properties`.
+- UML diagram (row 710): "UML from active file" reads class sources, so properties (declared and promoted) show as
+  `- $name: string`, `+ readonly $tags: array`; index-only callers keep bare names (1d67d135).
+  Test `app::php_hierarchy_ui::tests::diagram_lists_promoted_properties_with_visibility_readonly_and_type`.
+- Deployment (row 691): PHP builds exclude `.git .svn .hg .idea .rustphp node_modules .phpunit.cache
+  .phpunit.result.cache .php-cs-fixer.cache` and the anchored `var/cache var/log storage/framework/{cache,sessions,views}
+  storage/logs`; `vendor/` stays deployed. The Python list is kept behind `rustphp-deploy/python`, now enabled by
+  `rustphp-ui/python` (6a45f269, c4b6e909). Deploy tests use feature-aware fixtures.
+- Checks: rustphp-deploy 92 + integration pass in both the default (PHP) and `--features python` builds;
+  72 focused rustphp-ui tests (`php_structure php_hierarchy deploy services settings_ui`) pass with no warnings.
+  Not GUI re-smoked (no `rustphp` binary built from the worktree).
