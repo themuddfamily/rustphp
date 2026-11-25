@@ -715,7 +715,7 @@ impl FindInFiles {
                         .on_hover_text("Regex")
                         .clicked();
                     ui.label(egui::RichText::new("File mask:").color(theme.text_dim));
-                    let mask = ui.add(popup_field(&mut self.options.file_mask, 120.0, "*.py"));
+                    let mask = ui.add(popup_field(&mut self.options.file_mask, 120.0, "*.php"));
                     if mask.has_focus() {
                         self.keyboard_field = Some(mask.id);
                     }
