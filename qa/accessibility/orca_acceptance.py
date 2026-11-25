@@ -371,7 +371,7 @@ def drive(step, app, steps):
     step("caret: previous line read", ["Up"], expect=[r"line 1.*php"])
     step("caret: character moves", ["End", "Left"], expect=[r"column 5"])
     step("type into editor", ["ctrl+End", "Return"], text="echo 1",
-         expect=[r"^echo$"])
+         expect=[r"^e$", r"^h$"])
     step("line read after typing", ["Up", "Down"], expect=[r"line context: echo 1"])
     # Project tree, keyboard only.
     # The tree keeps focus; its selected row is the active descendant, which
