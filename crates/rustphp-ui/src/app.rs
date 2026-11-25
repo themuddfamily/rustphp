@@ -13283,7 +13283,7 @@ impl IdeApp {
                 let theme = self.theme.clone();
                 egui::Window::new(crate::i18n::tr_static("Trust and Open Project?")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
                     ui.label(format!("{}", root.display()));
-                    ui.label(egui::RichText::new(crate::i18n::tr_static("Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers or external tools, and not the Python of its own virtual environment. Trust the project if you know its source.")).color(theme.text_dim));
+                    ui.label(egui::RichText::new(crate::i18n::tr_static(if crate::PYTHON { "Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers or external tools, and not the Python of its own virtual environment. Trust the project if you know its source." } else { "Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers, Composer scripts or external tools. Trust the project if you know its source." })).color(theme.text_dim));
                     ui.horizontal(|ui| {
                         if ui.button(crate::i18n::tr_static("Trust Project")).clicked() {
                             trust = true;

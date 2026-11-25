@@ -1086,7 +1086,7 @@ impl GitPanel {
             for path in repo.ignore_sources() { ui.label(path.display().to_string()); }
             if ui
                 .button("Generate .gitignore…")
-                .on_hover_text("Add patterns from bundled templates (Python, Jupyter, Django, IDE and OS files…)")
+                .on_hover_text("Add patterns from bundled templates (Composer, PHP tools, Python, IDE and OS files…)")
                 .clicked()
             {
                 events.push(GitEvent::GitignoreTemplates(root.clone()));

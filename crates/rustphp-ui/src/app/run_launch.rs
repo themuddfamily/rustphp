@@ -1127,9 +1127,17 @@ impl IdeApp {
         }
         let Some(cfg) = self.context_cfg(context) else {
             self.set_status(if mode == RunMode::Debug {
-                "Nothing to debug: open a PHP or Python file or create a run configuration"
+                if crate::PYTHON {
+                    "Nothing to debug: open a PHP or Python file or create a run configuration"
+                } else {
+                    "Nothing to debug: open a PHP file or create a run configuration"
+                }
             } else {
-                "Nothing to run: open a PHP or Python file or create a run configuration"
+                if crate::PYTHON {
+                    "Nothing to run: open a PHP or Python file or create a run configuration"
+                } else {
+                    "Nothing to run: open a PHP file or create a run configuration"
+                }
             });
             return;
         };
@@ -1808,7 +1816,7 @@ impl IdeApp {
             CommandPlan::Process { program, args } => {
                 if debug {
                     self.set_status(
-                        "Only Python scripts and pytest commands can be debugged; running instead",
+                        "This command cannot be debugged; running instead",
                     );
                 }
                 if !self.save_all() {

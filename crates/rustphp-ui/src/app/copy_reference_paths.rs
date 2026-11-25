@@ -236,7 +236,7 @@ impl IdeApp {
             self.pending_copy = Some(reference);
         } else {
             // Never replace the clipboard with an invented module or empty string.
-            self.set_status("No Python reference is available for this file");
+            self.set_status("No reference is available for this file");
         }
     }
 }

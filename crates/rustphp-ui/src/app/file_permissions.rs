@@ -131,7 +131,7 @@ impl FilePermissionState {
             ));
         }
         if self.protection == Protection::Library && editor.language != Language::Python {
-            return Err(denied("Only a real Python library source can be unlocked"));
+            return Err(denied("Only a real library source file can be unlocked"));
         }
         let (_, _, observed) = self.checked_file(editor, false)?;
         Ok(WritableRequest {
@@ -161,7 +161,7 @@ impl FilePermissionState {
             ));
         }
         if self.protection == Protection::Library && editor.language != Language::Python {
-            return Err(denied("Only a real Python library source can be unlocked"));
+            return Err(denied("Only a real library source file can be unlocked"));
         }
         if observed.readonly {
             file.set_permissions(permissions_for(&metadata, false, self.restore_write_bits))?;
