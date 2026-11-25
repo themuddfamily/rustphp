@@ -2478,7 +2478,7 @@ impl IdeApp {
     /// Runs tests through the Test Runner tool window (pytest when available, unittest otherwise).
     #[cfg(not(feature = "python"))]
     fn run_tests(&mut self, _targets: Vec<String>, _keywords: &str) {
-        self.set_status("Python test execution requires the python feature");
+        self.set_status("Run tests through a PHPUnit, Pest or Codeception configuration");
     }
 
     #[cfg(feature = "python")]
@@ -4865,7 +4865,7 @@ impl IdeApp {
     #[cfg(not(feature = "python"))]
     fn start_extract(&mut self, kind: ExtractKind) {
         let _ = kind;
-        self.set_status("This action requires Python support");
+        self.set_status("This action is not available for this file type");
     }
 
     #[cfg(feature = "python")]
@@ -5279,7 +5279,7 @@ impl IdeApp {
     /// Code → Generate Docstring: inserts a stub for the function at the caret (or completes a missing parameter list).
     #[cfg(not(feature = "python"))]
     fn generate_docstring(&mut self) {
-        self.set_status("This action requires Python support");
+        self.set_status("This action is not available for this file type");
     }
 
     #[cfg(feature = "python")]
@@ -6021,7 +6021,7 @@ impl IdeApp {
     /// Ctrl+Shift+I: source peek of the symbol's definition.
     #[cfg(not(feature = "python"))]
     fn quick_definition(&mut self) {
-        self.set_status("This action requires Python support");
+        self.set_status("This action is not available for this file type");
     }
 
     #[cfg(feature = "python")]
@@ -6086,7 +6086,7 @@ impl IdeApp {
 
     #[cfg(not(feature = "python"))]
     fn highlight_usages_sticky(&mut self) {
-        self.set_status("This action requires Python support");
+        self.set_status("This action is not available for this file type");
     }
 
     #[cfg(feature = "python")]
@@ -6218,6 +6218,10 @@ impl IdeApp {
             ));
             return;
         }
+        if !crate::PYTHON {
+            self.set_status("Nothing to generate in this file");
+            return;
+        }
         let items = vec![
             ("__init__", "Constructor"),
             ("__repr__", "__repr__"),
@@ -6255,7 +6259,7 @@ impl IdeApp {
             "docstring" => self.generate_docstring(),
             "copyright" => self.update_copyright(),
             #[cfg(not(feature = "python"))]
-            "main" => self.set_status("Generate main block requires Python support"),
+            "main" => self.set_status("Nothing to generate here"),
             #[cfg(feature = "python")]
             "main" => {
                 let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
@@ -8071,13 +8075,13 @@ impl IdeApp {
                 #[cfg(feature = "python")]
                 self.open_conversion(rustphp_refactor::conversions::ConversionKind::Package);
                 #[cfg(not(feature = "python"))]
-                self.set_status("This conversion requires Python support");
+                self.set_status("This conversion is not available for this file type");
             }
             ConvertToModule => {
                 #[cfg(feature = "python")]
                 self.open_conversion(rustphp_refactor::conversions::ConversionKind::Module);
                 #[cfg(not(feature = "python"))]
-                self.set_status("This conversion requires Python support");
+                self.set_status("This conversion is not available for this file type");
             }
             MoveSymbol => self.open_move_dialog(),
             RenameModule => {
@@ -8123,7 +8127,7 @@ impl IdeApp {
                 #[cfg(feature = "python")]
                 self.open_conversion(rustphp_refactor::conversions::ConversionKind::LocalToField);
                 #[cfg(not(feature = "python"))]
-                self.set_status("This conversion requires Python support");
+                self.set_status("This conversion is not available for this file type");
             }
             SafeDelete => {
                 if crate::project_tree::ProjectTree::has_focus(ctx) {
@@ -8139,7 +8143,7 @@ impl IdeApp {
                 #[cfg(feature = "python")]
                 self.move_refactoring();
                 #[cfg(not(feature = "python"))]
-                self.set_status("Move refactoring requires Python support");
+                self.set_status("Move is not available for this file type");
             }
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(self.default_test_targets(), ""),
@@ -8175,10 +8179,30 @@ impl IdeApp {
                     .and_then(|i| self.tabs.get(i))
                     .and_then(|t| t.state.path.clone());
                 match path {
-                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => {
+                    Some(p)
+                        if crate::PYTHON
+                            && p.extension().and_then(|e| e.to_str()) == Some("py") =>
+                    {
                         self.run_tests(vec![p.display().to_string()], "")
                     }
-                    _ => self.set_status("Open a Python test file first"),
+                    // PHPUnit / Pest / Codeception: the file's test configuration.
+                    Some(p) if rustphp_run::php::is_php_script(&p) => {
+                        let cfg = crate::run_context::config_for_path(&self.project_root(), &p);
+                        if cfg
+                            .type_options
+                            .as_ref()
+                            .is_some_and(|spec| spec.kind.is_php_test())
+                        {
+                            self.run_config(cfg);
+                        } else {
+                            self.set_status("No PHP tests in the current file");
+                        }
+                    }
+                    _ => self.set_status(if crate::PYTHON {
+                        "Open a PHP or Python test file first"
+                    } else {
+                        "Open a PHP test file first"
+                    }),
                 }
             }
             RerunFailedTests => {

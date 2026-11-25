@@ -366,7 +366,12 @@ impl EditorState {
     fn check_find_filter(&self, opts: &FindOptions) -> Result<(), String> {
         if opts.filter != SearchFilter::Anywhere && !supports_filter(self.language) {
             return Err(
-                "Comment/string search filters are available for Python, Cython and PHP".into(),
+                if crate::PYTHON {
+                    "Comment/string search filters are available for PHP, Python and Cython"
+                } else {
+                    "Comment/string search filters are available for PHP"
+                }
+                .into(),
             );
         }
         Ok(())

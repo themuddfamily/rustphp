@@ -587,7 +587,7 @@ pub fn properties_ui(
     );
     egui::Grid::new("bp_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
         ui.label("Condition:");
-        let r = ui.add(egui::TextEdit::singleline(&mut bp.condition).hint_text("Python expression, e.g. i == 3").desired_width(280.0));
+        let r = ui.add(egui::TextEdit::singleline(&mut bp.condition).hint_text(if crate::PYTHON { "Expression, e.g. $i == 3 (PHP) or i == 3 (Python)" } else { "PHP expression, e.g. $i == 3" }).desired_width(280.0));
         if focus_condition {
             r.request_focus();
         }

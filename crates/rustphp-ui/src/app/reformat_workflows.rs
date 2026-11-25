@@ -442,7 +442,7 @@ impl IdeApp {
             return;
         };
         if self.tabs[index].state.language != Language::Python {
-            self.set_status("Code Cleanup is available for Python files");
+            self.set_status("Code Cleanup is not available for this file type");
             return;
         }
         if !self.refresh_file_permissions(index) || self.coordinated_quit_active() {
@@ -1303,7 +1303,7 @@ impl IdeApp {
     }
 
     pub(super) fn request_cleanup(&mut self) {
-        self.set_status("Code Cleanup is available for Python files");
+        self.set_status("Code Cleanup is not available for this file type");
     }
 
     pub(super) fn silent_cleanup(&mut self) {

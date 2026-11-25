@@ -635,7 +635,11 @@ impl IdeApp {
                 .on_hover_text(if self.bg.problems.inspection.is_some() {
                     "Results of the explicitly selected inspection and scope"
                 } else {
-                    "Errors in every Python file of the project"
+                    if crate::PYTHON {
+                        "Errors in every PHP and Python file of the project"
+                    } else {
+                        "Errors in every PHP file of the project"
+                    }
                 })
                 .clicked()
             {
