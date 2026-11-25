@@ -588,8 +588,8 @@ impl IdeApp {
                 ui.checkbox(&mut store.muted, "Mute breakpoints").on_hover_text("No breakpoint suspends or logs while muted");
                 ui.separator();
                 ui.label("Exception class:");
-                let r = ui.add(egui::TextEdit::singleline(&mut state.new_exception).hint_text("e.g. ValueError").desired_width(160.0));
-                let add = ui.button("+ Add").on_hover_text("Add a Python exception breakpoint").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                let r = ui.add(egui::TextEdit::singleline(&mut state.new_exception).hint_text(if crate::PYTHON { "e.g. ValueError" } else { "e.g. InvalidArgumentException" }).desired_width(160.0));
+                let add = ui.button("+ Add").on_hover_text(if crate::PYTHON { "Add a Python exception breakpoint" } else { "Add an exception breakpoint" }).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 let name = state.new_exception.trim().to_string();
                 if add && !name.is_empty() {
                     let index = match store.exceptions.classes.iter().position(|c| c.name == name) {
@@ -622,7 +622,7 @@ impl IdeApp {
             ui.separator();
             egui::Panel::left("breakpoints_list").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("breakpoints_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Python Line Breakpoints").strong());
+                    ui.label(egui::RichText::new(if crate::PYTHON { "Python Line Breakpoints" } else { "Line Breakpoints" }).strong());
                     let all = store.all();
                     if all.is_empty() {
                         ui.label(egui::RichText::new("None. Click the gutter or press Ctrl+F8.").color(theme.text_dim));
@@ -648,7 +648,7 @@ impl IdeApp {
                         });
                     }
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Python Exception Breakpoints").strong());
+                    ui.label(egui::RichText::new(if crate::PYTHON { "Python Exception Breakpoints" } else { "Exception Breakpoints" }).strong());
                     if ui.selectable_label(state.selected == Some(Selection::AnyException), "Any exception").clicked() {
                         state.selected = Some(Selection::AnyException);
                     }
@@ -688,7 +688,7 @@ impl IdeApp {
                     ui.checkbox(&mut e.on_raise, "On raise").on_hover_text("Suspend whenever an exception is raised, even if it is handled");
                     ui.checkbox(&mut e.on_terminate, "On termination").on_hover_text("Suspend on exceptions that are not handled");
                     ui.checkbox(&mut e.user_unhandled, "On exceptions not handled by user code");
-                    ui.label(egui::RichText::new("SystemExit, KeyboardInterrupt and GeneratorExit never suspend.").color(theme.text_dim).small());
+                    if crate::PYTHON { ui.label(egui::RichText::new("SystemExit, KeyboardInterrupt and GeneratorExit never suspend.").color(theme.text_dim).small()); }
                 }
                 Some(Selection::Exception(i)) if i < store.exceptions.classes.len() => {
                     let c = &mut store.exceptions.classes[i];

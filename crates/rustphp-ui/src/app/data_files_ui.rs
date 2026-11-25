@@ -395,7 +395,8 @@ impl IdeApp {
         egui::Window::new(format!("Data tools — {}",self.data_files.path.display()))
             .id(egui::Id::new("data_file_tools")).open(&mut open).resizable(true).default_width(900.0)
             .show_modal(ctx,|ui| {
-                if let Some((name,_))=&self.data_files.requirement {
+                // Package installs need the Python package manager.
+                if let Some((name,_))=self.data_files.requirement.as_ref().filter(|_| crate::PYTHON) {
                     ui.label(format!("Requirement: {name}"));
                     if ui.button("Install requirement").clicked(){command=Some(Command::InstallRequirement);}
                     if ui.button("Upgrade package").clicked(){command=Some(Command::UpgradeRequirement);}
