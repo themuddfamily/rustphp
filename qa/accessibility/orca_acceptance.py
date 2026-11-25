@@ -340,6 +340,7 @@ def main():
 
     try:
         drive(step, app, steps)
+        menus_and_text(step, app, steps)
     except IdeExited as e:
         tail = (run / "rustphp.log").read_text(errors="replace")[-2000:]
         steps.append({"step": f"IDE exited before '{e}'", "pass": False, "log_tail": tail})
@@ -467,6 +468,111 @@ def drive(step, app, steps):
     log("FAIL" if left else "PASS", "Tab / Shift+Tab stay inside Go to Line")
     step("close Go to Line (Escape)", ["Escape"], expect=[r"source editor"],
          expect_focus={"name": r"source editor"})
+
+
+def find_role(root, role_re, name_re=None):
+    for _, a in walk(root):
+        if re.search(role_re, role_name(a), re.I) and (
+                name_re is None or re.search(name_re, name_of(a), re.I)):
+            return a
+    return None
+
+
+def check(steps, label, ok, **info):
+    steps.append({"step": label, "pass": bool(ok), **info})
+    log("PASS" if ok else "FAIL", label, "" if ok else info)
+
+
+def key_bindings(acc):
+    try:
+        act = acc.get_action_iface()
+        return [act.get_key_binding(i) for i in range(act.get_n_actions())]
+    except Exception:
+        return []
+
+
+def menus_and_text(step, app, steps):
+    """AccessKit MenuBar/Menu/MenuItem roles and the editor's text Document."""
+    step("focus editor before menus", ["Escape"], expect=[],
+         expect_focus={"name": r"source editor"})
+    bar = find_role(app, r"^menu bar$")
+    items = [(role_name(a), name_of(a)) for _, a in walk(bar)][1:16] if bar else []
+    names = [n for r, n in items if r == "menu item"]
+    check(steps, "main menu is an AT-SPI menu bar of menu items",
+          bar is not None and "File" in names and "Help" in names,
+          bar=bar and name_of(bar), items=items)
+    file = find_role(bar, r"^menu item$", r"^File$") if bar else None
+    before = states_of(file) if file else []
+    opened = False
+    if file is not None:
+        try:
+            opened = file.get_action_iface().do_action(0)
+        except Exception as e:
+            log("do_action failed", e)
+    rec = step("File menu opened through its AT-SPI action", [], settle=2.5, expect=[])
+    after = states_of(file) if file else []
+    menu = find_role(app, r"^menu$", r"^File$")
+    entries = [(role_name(a), name_of(a), key_bindings(a)) for _, a in walk(menu)][1:40] \
+        if menu else []
+    check(steps, "open File menu: AT-SPI menu named File with menu items",
+          menu is not None and any(r == "menu item" and n == "Save" for r, n, _ in entries)
+          and any(r == "check menu item" for r, _, _ in entries),
+          opened=opened, file_states_before=before, file_states_after=after,
+          entries=entries[:25], speech=rec["speech"])
+    check(steps, "File menu item reports expanded state over AT-SPI",
+          "expanded" in after and "expanded" not in before,
+          before=before, after=after)
+    check(steps, "menu items expose keyboard shortcuts over AT-SPI",
+          any(any(k for k in kb) for _, n, kb in entries if n == "Save"),
+          save=[e for e in entries if e[1] == "Save"])
+    tab = step("Tab inside the open File menu", ["Tab"], settle=1.5, expect=[],
+               timeout=4)
+    tab2 = step("Tab again inside the open File menu", ["Tab"], settle=1.5, expect=[],
+                timeout=4)
+    steps.append({"step": "Orca speech while tabbing the open menu (informational)",
+                  "pass": True, "speech": tab["speech"] + tab2["speech"],
+                  "focus": [tab["focus"], tab2["focus"]]})
+    log("INFO menu tab speech:", tab["speech"][:6], tab2["speech"][:6])
+    step("close File menu (Escape) and return to the editor", ["Escape", "sleep:0.5", "Escape"],
+         expect=[], expect_focus={"name": r"source editor"})
+    # Editor document text, as Orca's flat review / say-all read it (AT-SPI Text).
+    doc = find_role(app, r"document", r"^Text of ")
+    info = {"doc": doc and name_of(doc), "role": doc and role_name(doc)}
+    lines, words, full, caret = [], [], "", None
+    if doc is not None:
+        try:
+            t = doc.get_text_iface()
+            n = t.get_character_count()
+            full = t.get_text(0, n)
+            caret = t.get_caret_offset()
+            off = 0
+            while off < n and len(lines) < 12:
+                r = t.get_string_at_offset(off, Atspi.TextGranularity.LINE)
+                lines.append(r.content)
+                off = max(r.end_offset, off + 1)
+            off = 0
+            while off < n and len(words) < 12:
+                r = t.get_string_at_offset(off, Atspi.TextGranularity.WORD)
+                if r.content.strip():
+                    words.append(r.content.strip())
+                off = max(r.end_offset, off + 1)
+        except Exception as e:
+            info["error"] = repr(e)
+    info.update(text=full[:300], caret=caret, lines=lines, words=words)
+    check(steps, "editor Document exposes PHP text by line and word over AT-SPI Text",
+          "function greet(string $name): string" in full
+          and any("function greet" in l for l in lines)
+          and "greet" in words and "function" in words, **info)
+    # Orca flat review (desktop layout, NumLock off): KP_Up reads the current
+    # line, KP_Prior the next one, KP_Home the previous one; KP_Add is say all.
+    fr = [step(f"Orca flat review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
+          for k in ("KP_Up", "KP_Prior", "KP_Prior", "KP_Home")]
+    spoken = [s for r in fr for s in r["speech"]]
+    steps.append({"step": "Orca flat review speech (informational)", "pass": True,
+                  "speech": spoken})
+    log("INFO flat review speech:", spoken[:12])
+    step("leave flat review (Escape to editor)", ["KP_Subtract", "Escape"], expect=[],
+         expect_focus={"name": r"source editor"}, timeout=5)
 
 
 def finish(run, app, steps):
