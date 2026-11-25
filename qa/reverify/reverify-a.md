@@ -40,3 +40,12 @@ scripted edit + Ctrl+Shift+A, Light, and `WINIT_X11_SCALE_FACTOR=1.5`.
 
 Counts: 25 VERIFIED, 1 PARTIAL (111: Wayland unverified), 0 FAILED in batch.
 Out-of-batch failure found: rustphp-ui `scheme_php_pages` pinned-manifest test (colour-scheme rows, batch C).
+
+## Follow-up 2026-11-25: row 111 Wayland half
+
+UNVERIFIED. No Wayland compositor (weston/cage/sway) is installed. Installing `weston` with apt-get was denied by the
+session's permission policy, so the IDE was not started on a headless Wayland socket. To finish this row, the user
+installs weston (`apt-get install -y weston`), and then the run is:
+`weston --backend=headless --socket=wl-rustphp &` followed by `WAYLAND_DISPLAY=wl-rustphp WINIT_UNIX_BACKEND=wayland
+LIBGL_ALWAYS_SOFTWARE=1 RUSTPHP_CONFIG_DIR=<isolated> target/debug/rustphp <proj> --open-file src/Hello.php --screenshot out.png`.
+X11 and fractional scaling stay VERIFIED (see the row above).
