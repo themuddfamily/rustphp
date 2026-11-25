@@ -1,6 +1,6 @@
 # PHP development
 
-This topic mirrors rustphp's PHP help: the interpreter, Composer, running,
+This topic mirrors reference-ide's PHP help: the interpreter, Composer, running,
 debugging and testing PHP code, quality tools, frameworks and the front end of
 PHP projects.
 
@@ -49,7 +49,7 @@ Settings › PHP › Frameworks enables Laravel, Symfony, WordPress, Drupal,
 Joomla! and Magento support: route, config, view, service, hook and template
 completion and navigation, framework consoles and code style presets. Blade,
 Twig, Smarty and Latte templates get their own highlighting, completion and
-navigation. `.rustphp.meta.php` files teach the editor the return types of
+navigation. `.reference-ide.meta.php` files teach the editor the return types of
 container and factory calls of any framework.
 
 ## Front end

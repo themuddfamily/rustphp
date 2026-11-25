@@ -1,5 +1,5 @@
 //! Shared scope language and captured-file policy. No enumeration or filesystem IO.
-//! Syntax: https://www.rustphp.com/help/pycharm/scope-language-syntax-reference.html
+//! Syntax: https://www.reference-vendor.com/help/pycharm/scope-language-syntax-reference.html
 use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},

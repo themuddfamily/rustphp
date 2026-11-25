@@ -443,7 +443,7 @@ impl IdeApp {
         let in_stubs = location
             .path
             .components()
-            .any(|c| matches!(c.as_os_str().to_str(), Some("rustphp-stubs" | "stubs")));
+            .any(|c| matches!(c.as_os_str().to_str(), Some("reference-ide-stubs" | "stubs")));
         if in_stubs {
             return stub_doc_url(&resolved);
         }

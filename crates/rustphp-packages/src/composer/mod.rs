@@ -1,4 +1,4 @@
-//! Composer integration (rustphp's Composer support): the `composer.json`
+//! Composer integration (reference-ide's Composer support): the `composer.json`
 //! / `composer.lock` model ([`manifest`], [`lock`]), version constraints
 //! ([`constraint`]), running Composer locally, as `composer.phar` or through
 //! a PHP interpreter's environment ([`executable`]), Packagist lookups with

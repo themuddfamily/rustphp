@@ -27,7 +27,7 @@ fn language<'a>(facts: &'a ParameterLanguages, source: &str, literal: &str) -> O
 #[test]
 fn actual_cross_file_function_alias_and_named_parameters_resolve_declaration_attributes() {
     let source = "<?php use function Library\\execute as invoke; invoke(unused:1, body:'payload');";
-    let declaration = r#"<?php namespace Library; use rustphp\rustphp\Language as Embedded; function execute(#[Embedded(languageName:'SQL')] string $body, int $unused=0) {}"#;
+    let declaration = r#"<?php namespace Library; use reference-vendor\reference-ide\Language as Embedded; function execute(#[Embedded(languageName:'SQL')] string $body, int $unused=0) {}"#;
     let facts = context(source, &[("/project/api.php", declaration)]);
     assert_eq!(language(&facts, source, "'payload'"), Some("sql"));
     let parse = rustphp_syntax::php::parse(source);
@@ -44,7 +44,7 @@ fn actual_cross_file_function_alias_and_named_parameters_resolve_declaration_att
 }
 #[test]
 fn inherited_trait_alias_and_constructor_contracts_keep_physical_parameter_origins() {
-    let declaration = r#"<?php namespace Library; use rustphp\rustphp\Language; trait Commands { public function send(#[Language('SQL')] string $body) {} } class ParentClient { use Commands { send as aliasSend; } } class Client extends ParentClient {} class Box { public function __construct(#[Language('XML')] string $data) {} } class Other {public function send(string $body){}}"#;
+    let declaration = r#"<?php namespace Library; use reference-vendor\reference-ide\Language; trait Commands { public function send(#[Language('SQL')] string $body) {} } class ParentClient { use Commands { send as aliasSend; } } class Client extends ParentClient {} class Box { public function __construct(#[Language('XML')] string $data) {} } class Other {public function send(string $body){}}"#;
     let source="<?php $client=new \\Library\\Client(); $client->aliasSend('sql payload'); new \\Library\\Box(data:'xml payload'); $other=new \\Library\\Other(); $other->send('plain payload');";
     let facts = context(source, &[("/project/client.php", declaration)]);
     assert_eq!(language(&facts, source, "'sql payload'"), Some("sql"));
@@ -54,10 +54,10 @@ fn inherited_trait_alias_and_constructor_contracts_keep_physical_parameter_origi
 #[test]
 fn direct_and_single_binding_closures_use_their_own_attributes_only() {
     let source = r#"<?php
-(function(#[\rustphp\rustphp\Language('JSON')] $body) {})('json payload');
-$callback=fn(#[\rustphp\rustphp\Language('CSS')] $body)=>$body;
+(function(#[\reference-vendor\reference-ide\Language('JSON')] $body) {})('json payload');
+$callback=fn(#[\reference-vendor\reference-ide\Language('CSS')] $body)=>$body;
 $callback('css payload');
-$unknown=fn(#[\rustphp\rustphp\Language('SQL')] $body)=>$body;
+$unknown=fn(#[\reference-vendor\reference-ide\Language('SQL')] $body)=>$body;
 if ($condition) {$unknown=fn($body)=>$body;}
 $unknown('unknown payload');
 "#;
@@ -68,14 +68,14 @@ $unknown('unknown payload');
 }
 #[test]
 fn conflicting_virtual_receivers_and_impostor_attributes_do_not_fabricate_languages() {
-    let declaration = r#"<?php namespace Library; class Language {public function __construct($languageName){}} class A {function send(#[\rustphp\rustphp\Language('SQL')] $body){}} class B {function send(#[\rustphp\rustphp\Language('JSON')] $body){}} function fake(#[Language('CSS')] $body){}"#;
+    let declaration = r#"<?php namespace Library; class Language {public function __construct($languageName){}} class A {function send(#[\reference-vendor\reference-ide\Language('SQL')] $body){}} class B {function send(#[\reference-vendor\reference-ide\Language('JSON')] $body){}} function fake(#[Language('CSS')] $body){}"#;
     let source = r#"<?php function f(\Library\A|\Library\B $value) {$value->send('union payload');} \Library\fake('fake payload');"#;
     let facts = context(source, &[("/project/classes.php", declaration)]);
     assert!(facts.languages.is_empty());
 }
 #[test]
 fn parameter_binding_honors_variadic_named_tail_and_refuses_unpacking_or_invalid_attributes() {
-    let declaration = r#"<?php namespace Library; function many(#[\rustphp\rustphp\Language('SQL')] ...$queries) {} function bad(#[\rustphp\rustphp\Language(language:'JSON')] $body) {} function conflicting(#[\rustphp\rustphp\Language('CSS')] #[\rustphp\rustphp\Language('HTML')] $body) {}"#;
+    let declaration = r#"<?php namespace Library; function many(#[\reference-vendor\reference-ide\Language('SQL')] ...$queries) {} function bad(#[\reference-vendor\reference-ide\Language(language:'JSON')] $body) {} function conflicting(#[\reference-vendor\reference-ide\Language('CSS')] #[\reference-vendor\reference-ide\Language('HTML')] $body) {}"#;
     let source = r#"<?php \Library\many('one payload', another:'two payload'); \Library\many(...$unknown); \Library\bad('bad payload'); \Library\conflicting('conflict payload');"#;
     let facts = context(source, &[("/project/variadic.php", declaration)]);
     assert_eq!(language(&facts, source, "'one payload'"), Some("sql"));
@@ -90,7 +90,7 @@ fn callee_overlay_changes_and_removal_produce_new_immutable_contracts() {
     files.insert("/project/caller.php", source);
     files.insert(
         "/project/api.php",
-        r#"<?php namespace Library; function run(#[\rustphp\rustphp\Language('SQL')] $body) {}"#,
+        r#"<?php namespace Library; function run(#[\reference-vendor\reference-ide\Language('SQL')] $body) {}"#,
     );
     let db = PhpDb::new(files);
     let old = resolve_parameter_languages(
@@ -101,7 +101,7 @@ fn callee_overlay_changes_and_removal_produce_new_immutable_contracts() {
     );
     db.set_overlay(
         "/project/api.php",
-        r#"<?php namespace Library; function run(#[\rustphp\rustphp\Language('JSON')] $body) {}"#,
+        r#"<?php namespace Library; function run(#[\reference-vendor\reference-ide\Language('JSON')] $body) {}"#,
     );
     let changed = resolve_parameter_languages(
         &db,
@@ -128,7 +128,7 @@ fn callee_overlay_changes_and_removal_produce_new_immutable_contracts() {
 fn duplicate_physical_declarations_and_cancellation_withhold_attribute_facts() {
     let source = r#"<?php \Library\run('payload');"#;
     let declaration =
-        r#"<?php namespace Library; function run(#[\rustphp\rustphp\Language('SQL')] $body) {}"#;
+        r#"<?php namespace Library; function run(#[\reference-vendor\reference-ide\Language('SQL')] $body) {}"#;
     assert!(context(
         source,
         &[

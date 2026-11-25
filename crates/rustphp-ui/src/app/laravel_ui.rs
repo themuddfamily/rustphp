@@ -1008,7 +1008,7 @@ impl IdeApp {
         );
         ui.checkbox(
             &mut settings.use_ide_helpers,
-            tr_static("Use _ide_helper.php / .rustphp.meta.php when present"),
+            tr_static("Use _ide_helper.php / .reference-ide.meta.php when present"),
         );
         ui.label(tr_static(
             "Generated Eloquent model helper files (one project-relative path per line)",

@@ -70,7 +70,7 @@ fn parse(
     let child_fonts = fonts.clone();
     let options = usvg::Options {
         fontdb: fonts,
-        font_family: "rustphp Mono".into(),
+        font_family: "reference-vendor Mono".into(),
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(move |mime, bytes, _| {
                 if mime == "image/svg+xml" {
@@ -234,7 +234,7 @@ mod tests {
     fn fonts() -> Arc<usvg::fontdb::Database> {
         let mut database = usvg::fontdb::Database::new();
         database
-            .load_font_data(include_bytes!("../../assets/fonts/rustphpMono-Regular.ttf").to_vec());
+            .load_font_data(include_bytes!("../../assets/fonts/reference-vendorMono-Regular.ttf").to_vec());
         Arc::new(database)
     }
     fn svg(body: &str) -> String {
@@ -575,10 +575,10 @@ impl SvgJobs {
     pub fn bundled() -> Self {
         let mut fonts = usvg::fontdb::Database::new();
         for bytes in [
-            include_bytes!("../../assets/fonts/rustphpMono-Regular.ttf").as_slice(),
-            include_bytes!("../../assets/fonts/rustphpMono-Bold.ttf").as_slice(),
-            include_bytes!("../../assets/fonts/rustphpMono-Italic.ttf").as_slice(),
-            include_bytes!("../../assets/fonts/rustphpMono-BoldItalic.ttf").as_slice(),
+            include_bytes!("../../assets/fonts/reference-vendorMono-Regular.ttf").as_slice(),
+            include_bytes!("../../assets/fonts/reference-vendorMono-Bold.ttf").as_slice(),
+            include_bytes!("../../assets/fonts/reference-vendorMono-Italic.ttf").as_slice(),
+            include_bytes!("../../assets/fonts/reference-vendorMono-BoldItalic.ttf").as_slice(),
         ] {
             fonts.load_font_data(bytes.to_vec());
         }

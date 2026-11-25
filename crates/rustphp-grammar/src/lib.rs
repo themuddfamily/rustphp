@@ -1,4 +1,4 @@
-//! Grammar checking in the spirit of rustphp Grazie, limited to
+//! Grammar checking in the spirit of reference-vendor Grazie, limited to
 //! high-precision rules so code-heavy comments don't drown in noise:
 //!
 //! * `repeated-word` — "the the"

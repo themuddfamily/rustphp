@@ -1,5 +1,5 @@
 //! `rustphp inspect` for PHP files: the project index (Composer autoload,
-//! vendor packages, rustphp-stubs; persisted in the IDE's index cache), the
+//! vendor packages, reference-ide-stubs; persisted in the IDE's index cache), the
 //! native PHP inspections (`rustphp_analysis::php`) with the inspection
 //! profile, PHP syntax errors, and a per-file result cache keyed by the
 //! file's content hash, the declarations of the whole index and the profile

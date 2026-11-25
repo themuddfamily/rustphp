@@ -1,4 +1,4 @@
-//! Canonical rustphp 2026.3 RC (263.7307.117) PHP, Twig and Blade keys.
+//! Canonical reference-ide 2026.3 RC (263.7307.117) PHP, Twig and Blade keys.
 //! Legacy RustPHP controls and import aliases remain independent of the reference list.
 use crate::HighlightTag as T;
 
@@ -335,7 +335,7 @@ pub fn php_attribute_page(tag: T) -> Option<PhpSchemePage> {
 }
 
 /// Generic tag a PHP attribute inherits when the scheme has no explicit
-/// style (rustphp's `baseAttributes`), plus whether the inherited style is
+/// style (reference-ide's `baseAttributes`), plus whether the inherited style is
 /// made italic (static members, constants).
 pub(crate) fn php_fallback(tag: T) -> Option<(T, bool)> {
     Some(match tag {

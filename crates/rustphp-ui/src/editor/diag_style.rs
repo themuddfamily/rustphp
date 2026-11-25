@@ -1,4 +1,4 @@
-//! How problems look in the editor, after PyCharm's and rustphp's text
+//! How problems look in the editor, after PyCharm's and reference-ide's text
 //! attributes: unused imports and local variables are grayed out with no
 //! underline (`NOT_USED_ELEMENT_ATTRIBUTES`), uses of deprecated APIs are
 //! struck through (`DEPRECATED_ATTRIBUTES`), unresolved PHP symbols are
@@ -416,7 +416,7 @@ mod rustphp_deprecation_tests {
         let source = MemorySource::new();
         source.insert(
             "/project/api.php",
-            "<?php #[\\rustphp\\rustphp\\Deprecated(reason:'Use modern')]function legacy(){}",
+            "<?php #[\\reference-vendor\\reference-ide\\Deprecated(reason:'Use modern')]function legacy(){}",
         );
         let text = "<?php legacy();";
         source.insert("/project/use.php", text);

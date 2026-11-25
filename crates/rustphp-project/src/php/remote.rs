@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 /// Where the project directory appears inside a Docker container when no
-/// explicit mapping is configured (rustphp's default).
+/// explicit mapping is configured (reference-ide's default).
 pub const DOCKER_PROJECT_ROOT: &str = "/opt/project";
 /// Vagrant's default synced folder for the Vagrantfile directory.
 pub const VAGRANT_SYNCED_ROOT: &str = "/vagrant";

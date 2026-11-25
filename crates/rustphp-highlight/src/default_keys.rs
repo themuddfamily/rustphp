@@ -1,7 +1,7 @@
 //! IntelliJ platform language-default attribute keys
 //! (`DefaultLanguageHighlighterColors`, stored as `DEFAULT_*` in `.icls`
 //! schemes). Language keys such as `PHP_KEYWORD` inherit them unless a scheme
-//! sets the language key itself, so an imported rustphp scheme that changes
+//! sets the language key itself, so an imported reference-ide scheme that changes
 //! only `DEFAULT_KEYWORD` recolors PHP, Twig and Python keywords.
 use crate::HighlightTag as T;
 
@@ -9,7 +9,7 @@ use crate::HighlightTag as T;
 ///
 /// The generic tag is the language-neutral attribute RustPHP paints for the
 /// key (`None` when RustPHP has none); the dependents are the PHP, PHPDoc and
-/// Twig attributes rustphp registers with this key as `baseAttributes`.
+/// Twig attributes reference-ide registers with this key as `baseAttributes`.
 pub const DEFAULT_ATTRIBUTE_KEYS: &[(&str, Option<T>, &[T])] = &[
     (
         "DEFAULT_IDENTIFIER",

@@ -1,5 +1,5 @@
 //! `rustphp install-launcher` and Tools › Create Command-line Launcher…: a small
-//! script on the `PATH` that starts this RustPHP binary, like rustphp's
+//! script on the `PATH` that starts this RustPHP binary, like reference-ide's
 //! "Create Command-line Launcher" (`pstorm`). A standard install writes both
 //! `rustphp` and a `pstorm` shim next to it, so rustphp habits and scripts work.
 
@@ -16,7 +16,7 @@ fn script_name() -> &'static str {
     }
 }
 
-/// The `pstorm` shim (rustphp's launcher name) written next to `rustphp`.
+/// The `pstorm` shim (reference-ide's launcher name) written next to `rustphp`.
 fn shim_name() -> &'static str {
     if cfg!(windows) {
         "pstorm.cmd"
@@ -126,7 +126,7 @@ impl Installed {
         };
         if let Some(shim) = &self.pstorm {
             msg.push_str(&format!(
-                "\n{} runs it under rustphp's launcher name.",
+                "\n{} runs it under reference-ide's launcher name.",
                 shim.display()
             ));
         }
@@ -207,7 +207,7 @@ pub fn install_for(given: Option<&Path>, target: &Path, force: bool) -> Result<I
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     write_script(&dir, &path, target)?;
     // The pstorm shim accompanies a launcher under the standard name only, and never
-    // replaces a file that is not a RustPHP launcher (e.g. a real rustphp's pstorm).
+    // replaces a file that is not a RustPHP launcher (e.g. a real reference-ide's pstorm).
     let pstorm = (path.file_name() == Some(std::ffi::OsStr::new(script_name())))
         .then(|| dir.join(shim_name()))
         .filter(|shim| !shim.exists() || (is_launcher_script(shim) && !same_file(shim, target)))
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(done.pstorm.as_deref(), Some(shim.as_path()));
         let text = std::fs::read_to_string(&shim).unwrap();
         assert!(text.contains(MARKER) && text.contains(&target.display().to_string()));
-        assert!(done.describe().contains("rustphp's launcher name"));
+        assert!(done.describe().contains("reference-ide's launcher name"));
         // Updating keeps it in step.
         assert!(install_for(Some(&bin), &target, false)
             .unwrap()

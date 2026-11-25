@@ -30,7 +30,7 @@
     </ul>
     <p>
       RustPHP uses the PHP interpreters, Composer and tools installed on your computer.
-      Start it from a terminal as rustphp, or as pstorm like rustphp's launcher.
+      Start it from a terminal as rustphp, or as pstorm like reference-ide's launcher.
     </p>
   </description>
 

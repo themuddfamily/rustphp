@@ -1,12 +1,12 @@
 <?php
 namespace Fixture;
-use rustphp\rustphp\Pure as SideEffectFree;
+use reference-vendor\reference-ide\Pure as SideEffectFree;
 
 #[SideEffectFree]
 function calculate(): int { return 42; }
 
 class Calculator {
-    #[\rustphp\rustphp\Pure]
+    #[\reference-vendor\reference-ide\Pure]
     public static function compute(): int { return 1; }
 }
 

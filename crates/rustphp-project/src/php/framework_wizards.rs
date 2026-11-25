@@ -1,4 +1,4 @@
-//! Framework wizards of New Project (rustphp's Laravel / Symfony / Drupal
+//! Framework wizards of New Project (reference-ide's Laravel / Symfony / Drupal
 //! generators): the options beyond `composer create-project` and the setup
 //! steps they turn into. Laravel picks a starter kit (React, Vue, Livewire),
 //! a database and Pest or PHPUnit; Symfony a release (latest, LTS), the

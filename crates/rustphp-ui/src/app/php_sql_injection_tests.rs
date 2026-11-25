@@ -186,7 +186,7 @@ fn php_function_rule_from_settings_persists_and_injects_the_parameter() {
 #[test]
 fn xpath_json_and_language_attribute_call_sites_are_injected_in_the_editor() {
     let source = r#"<?php
-use rustphp\rustphp\Language;
+use reference-vendor\reference-ide\Language;
 function render(#[Language('JSON')] string $payload, string $plain) {}
 class Finder { public function find(#[Language('XPath')] string $path) {} }
 render('{"x": 1}', 'plain');

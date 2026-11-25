@@ -4,7 +4,7 @@
 //! `static`/`self` and generic template arguments resolved for the receiver.
 //!
 //! Declarations are found through a [`PhpSource`]: the project index
-//! (`rustphp_index::php`, with the bundled rustphp-stubs) in the IDE, or an
+//! (`rustphp_index::php`, with the bundled reference-ide-stubs) in the IDE, or an
 //! in-memory set of files ([`MemorySource`]) in tests and tools. Open editor
 //! buffers override files on disk ([`PhpDb::set_overlay`]).
 
@@ -46,7 +46,7 @@ pub trait PhpSource: Send + Sync {
     }
 
     /// The project's PHP language level `(major, minor)`, which selects the
-    /// version-dependent rustphp-stubs signatures; `None`: the newest.
+    /// version-dependent reference-ide-stubs signatures; `None`: the newest.
     fn language_level(&self) -> Option<(u8, u8)> {
         None
     }
@@ -78,7 +78,7 @@ pub trait PhpSource: Send + Sync {
     fn direct_subtypes(&self, _fqn: &str) -> Vec<String> {
         Vec::new()
     }
-    /// The `.rustphp.meta.php` files (see [`super::meta`]).
+    /// The `.reference-ide.meta.php` files (see [`super::meta`]).
     fn meta_files(&self) -> Vec<PathBuf> {
         Vec::new()
     }
@@ -91,7 +91,7 @@ pub trait PhpSource: Send + Sync {
 }
 
 /// A source for an untrusted project: everything of `0` except its
-/// `.rustphp.meta.php` files, whose directives must not steer code insight
+/// `.reference-ide.meta.php` files, whose directives must not steer code insight
 /// before the project is trusted (roadmap "PHP trust rules").
 pub struct WithoutMeta(pub Arc<dyn PhpSource>);
 
@@ -505,7 +505,7 @@ pub enum Callee<'a> {
 }
 
 /// Framework knowledge plugged into the model (Eloquent attributes and
-/// relations, Doctrine repositories, `.rustphp.meta.php` overrides, …).
+/// relations, Doctrine repositories, `.reference-ide.meta.php` overrides, …).
 #[derive(Clone, Debug, Default)]
 pub struct FunctionContext {
     pub this_type: Option<PhpType>,
@@ -1149,7 +1149,7 @@ impl PhpDb {
         &self.source
     }
 
-    /// The project's `.rustphp.meta.php` metadata (read once).
+    /// The project's `.reference-ide.meta.php` metadata (read once).
     pub fn meta(&self) -> Arc<super::meta::PhpMeta> {
         self.meta
             .get_or_init(|| {
@@ -2506,7 +2506,7 @@ mod tests {
     #[test]
     fn untrusted_sources_hide_rustphp_meta_files() {
         let source = MemorySource::new();
-        source.insert("/p/.rustphp.meta.php", "<?php\nnamespace rustphp_META;\n");
+        source.insert("/p/.reference-ide.meta.php", "<?php\nnamespace reference-ide_META;\n");
         source.insert("/p/A.php", "<?php\nclass A {}\n");
         let source: Arc<dyn PhpSource> = Arc::new(source);
         assert_eq!(source.meta_files().len(), 1);

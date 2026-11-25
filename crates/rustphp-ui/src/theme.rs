@@ -7,40 +7,40 @@ pub mod custom;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use rustphp_highlight::Rgb;
 
-pub const MONO_REGULAR: &str = "rustphpMono";
-pub const MONO_BOLD: &str = "rustphpMono-Bold";
-pub const MONO_ITALIC: &str = "rustphpMono-Italic";
-pub const MONO_BOLD_ITALIC: &str = "rustphpMono-BoldItalic";
+pub const MONO_REGULAR: &str = "reference-vendorMono";
+pub const MONO_BOLD: &str = "reference-vendorMono-Bold";
+pub const MONO_ITALIC: &str = "reference-vendorMono-Italic";
+pub const MONO_BOLD_ITALIC: &str = "reference-vendorMono-BoldItalic";
 
-/// The bundled rustphp Mono faces: `(font and family name, bold, italic, bytes)`.
+/// The bundled reference-vendor Mono faces: `(font and family name, bold, italic, bytes)`.
 pub const BUNDLED_MONO_FACES: [(&str, bool, bool, &[u8]); 4] = [
     (
         MONO_REGULAR,
         false,
         false,
-        include_bytes!("../assets/fonts/rustphpMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/reference-vendorMono-Regular.ttf"),
     ),
     (
         MONO_BOLD,
         true,
         false,
-        include_bytes!("../assets/fonts/rustphpMono-Bold.ttf"),
+        include_bytes!("../assets/fonts/reference-vendorMono-Bold.ttf"),
     ),
     (
         MONO_ITALIC,
         false,
         true,
-        include_bytes!("../assets/fonts/rustphpMono-Italic.ttf"),
+        include_bytes!("../assets/fonts/reference-vendorMono-Italic.ttf"),
     ),
     (
         MONO_BOLD_ITALIC,
         true,
         true,
-        include_bytes!("../assets/fonts/rustphpMono-BoldItalic.ttf"),
+        include_bytes!("../assets/fonts/reference-vendorMono-BoldItalic.ttf"),
     ),
 ];
 
-/// egui's default fonts plus the bundled rustphp Mono faces, which the
+/// egui's default fonts plus the bundled reference-vendor Mono faces, which the
 /// monospace family and the editor families (see [`mono_family`]) use.
 pub fn bundled_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();

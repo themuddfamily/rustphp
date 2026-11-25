@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use rustphp\rustphp\ExpectedValues as Allowed;
+use reference-vendor\reference-ide\ExpectedValues as Allowed;
 const RED = 'red';
 const GREEN = 'green';
 function choose(#[Allowed(values: [RED, 'blue'])] string $color): void {}

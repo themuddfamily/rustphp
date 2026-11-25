@@ -37,7 +37,7 @@ extended-description = """\
 RustPHP is a rustphp-like PHP IDE written in Rust: an editor with PHP \
 language intelligence (completion, navigation, inspections, refactorings), \
 Composer, Blade and Twig support, run/debug/test tool windows, Git integration \
-and a terminal. `pstorm` runs it under rustphp's launcher name."""
+and a terminal. `pstorm` runs it under reference-ide's launcher name."""
 section = "devel"
 priority = "optional"
 # $auto: linked libraries via dpkg-shlibdeps. unixODBC is also explicit so a missing

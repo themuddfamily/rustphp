@@ -10,7 +10,7 @@ use rustphp_highlight::{
 };
 use std::{collections::BTreeMap, sync::OnceLock};
 
-/// Inspection-driven attributes shown on the PHP page below rustphp's
+/// Inspection-driven attributes shown on the PHP page below reference-ide's
 /// pinned lexical catalogue: a native sample re-tagged the way the editor
 /// paints unused, deprecated, unresolved and `@internal` symbols.
 const SEMANTIC_DEMO: &str = "<?php\nuse App\\Unused;\nuse Acme\\Lib\\Thing;\n\n$x = 1;\nlegacy();\nnew Thing();\nmissing_fn();\n";
@@ -79,7 +79,7 @@ fn semantic_demo() -> &'static RenderedDemo {
 
 const PHP_MARKUP: &str = include_str!("scheme_php_pages/reference/php-combined.markup.php");
 pub(super) const PHP_DEMO: &str = include_str!("scheme_php_pages/reference/php-combined.plain.php");
-// rustphp registers one combined PHP/PHPDoc page. RustPHP's additional
+// reference-ide registers one combined PHP/PHPDoc page. RustPHP's additional
 // PHPDoc page reuses that exact reference text, never a fabricated sample.
 pub(super) const PHPDOC_DEMO: &str = PHP_DEMO;
 const BLADE_DEMO: &str = include_str!("scheme_php_pages/reference/blade.demo.blade.php");
@@ -388,7 +388,7 @@ mod tests {
         assert!(manifest["download_url"]
             .as_str()
             .unwrap()
-            .ends_with("rustphp-263.7307.117.win.zip"));
+            .ends_with("reference-ide-263.7307.117.win.zip"));
         for plugin in ["PHP", "Blade", "Twig"] {
             assert_eq!(manifest["bundled_plugins"][plugin], "263.7307.117");
         }

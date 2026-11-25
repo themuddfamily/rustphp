@@ -38,122 +38,122 @@ line (58,348)-(58,368) stroke=1#373737
 line (89,348)-(89,368) stroke=1#373737
 line (58,430)-(58,451) stroke=1#373737
 text (58,80) 140x21 "import dataclasses"
-  [0..6] Name("rustphpMono") 13 #cc7832
-  [6..18] Name("rustphpMono") 13 #a9b7c6
+  [0..6] Name("reference-vendorMono") 13 #cc7832
+  [6..18] Name("reference-vendorMono") 13 #a9b7c6
 text (58,101) 211x21 "from typing import Iterable"
-  [0..4] Name("rustphpMono") 13 #cc7832
-  [4..12] Name("rustphpMono") 13 #a9b7c6
-  [12..18] Name("rustphpMono") 13 #cc7832
-  [18..27] Name("rustphpMono") 13 #a9b7c6
+  [0..4] Name("reference-vendorMono") 13 #cc7832
+  [4..12] Name("reference-vendorMono") 13 #a9b7c6
+  [12..18] Name("reference-vendorMono") 13 #cc7832
+  [18..27] Name("reference-vendorMono") 13 #a9b7c6
 text (58,142) 234x21 "# Totals are rounded to cents."
-  [0..30] Name("rustphpMono") 13 #808080
+  [0..30] Name("reference-vendorMono") 13 #808080
 text (58,162) 172x21 "@dataclasses.dataclass"
-  [0..22] Name("rustphpMono") 13 #bbb529
+  [0..22] Name("reference-vendorMono") 13 #bbb529
 text (58,183) 109x21 "class Invoice:"
-  [0..5] Name("rustphpMono") 13 #cc7832
-  [5..14] Name("rustphpMono") 13 #a9b7c6
+  [0..5] Name("reference-vendorMono") 13 #cc7832
+  [5..14] Name("reference-vendorMono") 13 #a9b7c6
 text (58,204) 226x21 "    \"\"\"A customer invoice.\"\"\""
-  [0..4] Name("rustphpMono") 13 #a9b7c6
-  [4..29] Name("rustphpMono") 13 #629755 italic
+  [0..4] Name("reference-vendorMono") 13 #a9b7c6
+  [4..29] Name("reference-vendorMono") 13 #629755 italic
 text (58,245) 117x21 "    number: int"
-  [0..15] Name("rustphpMono") 13 #a9b7c6
+  [0..15] Name("reference-vendorMono") 13 #a9b7c6
 text (58,265) 172x21 "    lines: list[float]"
-  [0..22] Name("rustphpMono") 13 #a9b7c6
+  [0..22] Name("reference-vendorMono") 13 #a9b7c6
 text (58,306) 406x21 "    def total(self, discount: float = 0.0) -> float:"
-  [0..4] Name("rustphpMono") 13 #a9b7c6
-  [4..7] Name("rustphpMono") 13 #cc7832
-  [7..8] Name("rustphpMono") 13 #a9b7c6
-  [8..13] Name("rustphpMono") 13 #ffc66d
-  [13..18] Name("rustphpMono") 13 #a9b7c6
-  [18..19] Name("rustphpMono") 13 #cc7832
-  [19..38] Name("rustphpMono") 13 #a9b7c6
-  [38..41] Name("rustphpMono") 13 #6897bb
-  [41..52] Name("rustphpMono") 13 #a9b7c6
+  [0..4] Name("reference-vendorMono") 13 #a9b7c6
+  [4..7] Name("reference-vendorMono") 13 #cc7832
+  [7..8] Name("reference-vendorMono") 13 #a9b7c6
+  [8..13] Name("reference-vendorMono") 13 #ffc66d
+  [13..18] Name("reference-vendorMono") 13 #a9b7c6
+  [18..19] Name("reference-vendorMono") 13 #cc7832
+  [19..38] Name("reference-vendorMono") 13 #a9b7c6
+  [38..41] Name("reference-vendorMono") 13 #6897bb
+  [41..52] Name("reference-vendorMono") 13 #a9b7c6
 text (58,327) 382x21 "        amount = sum(self.lines) * (1 - discount)"
-  [0..17] Name("rustphpMono") 13 #a9b7c6
-  [17..20] Name("rustphpMono") 13 #a9b7c6 italic
-  [20..36] Name("rustphpMono") 13 #a9b7c6
-  [36..37] Name("rustphpMono") 13 #6897bb
-  [37..49] Name("rustphpMono") 13 #a9b7c6
+  [0..17] Name("reference-vendorMono") 13 #a9b7c6
+  [17..20] Name("reference-vendorMono") 13 #a9b7c6 italic
+  [20..36] Name("reference-vendorMono") 13 #a9b7c6
+  [36..37] Name("reference-vendorMono") 13 #6897bb
+  [37..49] Name("reference-vendorMono") 13 #a9b7c6
 text (58,348) 242x21 "        return round(amount, 2)"
-  [0..8] Name("rustphpMono") 13 #a9b7c6
-  [8..14] Name("rustphpMono") 13 #cc7832
-  [14..15] Name("rustphpMono") 13 #a9b7c6
-  [15..20] Name("rustphpMono") 13 #a9b7c6 italic
-  [20..27] Name("rustphpMono") 13 #a9b7c6
-  [27..28] Name("rustphpMono") 13 #cc7832
-  [28..29] Name("rustphpMono") 13 #a9b7c6
-  [29..30] Name("rustphpMono") 13 #6897bb
-  [30..31] Name("rustphpMono") 13 #a9b7c6
+  [0..8] Name("reference-vendorMono") 13 #a9b7c6
+  [8..14] Name("reference-vendorMono") 13 #cc7832
+  [14..15] Name("reference-vendorMono") 13 #a9b7c6
+  [15..20] Name("reference-vendorMono") 13 #a9b7c6 italic
+  [20..27] Name("reference-vendorMono") 13 #a9b7c6
+  [27..28] Name("reference-vendorMono") 13 #cc7832
+  [28..29] Name("reference-vendorMono") 13 #a9b7c6
+  [29..30] Name("reference-vendorMono") 13 #6897bb
+  [30..31] Name("reference-vendorMono") 13 #a9b7c6
 text (58,409) 382x21 "def describe(invoices: Iterable[Invoice]) -> str:"
-  [0..3] Name("rustphpMono") 13 #cc7832
-  [3..4] Name("rustphpMono") 13 #a9b7c6
-  [4..12] Name("rustphpMono") 13 #ffc66d
-  [12..49] Name("rustphpMono") 13 #a9b7c6
+  [0..3] Name("reference-vendorMono") 13 #cc7832
+  [3..4] Name("reference-vendorMono") 13 #a9b7c6
+  [4..12] Name("reference-vendorMono") 13 #ffc66d
+  [12..49] Name("reference-vendorMono") 13 #a9b7c6
 text (58,430) 554x21 "    return \", \".join(f\"#{i.number}: {i.total():.2f}\" for i in invoices)"
-  [0..4] Name("rustphpMono") 13 #a9b7c6
-  [4..10] Name("rustphpMono") 13 #cc7832
-  [10..11] Name("rustphpMono") 13 #a9b7c6
-  [11..15] Name("rustphpMono") 13 #6a8759
-  [15..21] Name("rustphpMono") 13 #a9b7c6
-  [21..24] Name("rustphpMono") 13 #6a8759
-  [24..25] Name("rustphpMono") 13 #cc7832
-  [25..33] Name("rustphpMono") 13 #a9b7c6
-  [33..34] Name("rustphpMono") 13 #cc7832
-  [34..36] Name("rustphpMono") 13 #6a8759
-  [36..37] Name("rustphpMono") 13 #cc7832
-  [37..46] Name("rustphpMono") 13 #a9b7c6
-  [46..48] Name("rustphpMono") 13 #cc7832
-  [48..49] Name("rustphpMono") 13 #6897bb
-  [49..50] Name("rustphpMono") 13 #6a8759
-  [50..51] Name("rustphpMono") 13 #cc7832
-  [51..52] Name("rustphpMono") 13 #6a8759
-  [52..53] Name("rustphpMono") 13 #a9b7c6
-  [53..56] Name("rustphpMono") 13 #cc7832
-  [56..59] Name("rustphpMono") 13 #a9b7c6
-  [59..61] Name("rustphpMono") 13 #cc7832
-  [61..71] Name("rustphpMono") 13 #a9b7c6
+  [0..4] Name("reference-vendorMono") 13 #a9b7c6
+  [4..10] Name("reference-vendorMono") 13 #cc7832
+  [10..11] Name("reference-vendorMono") 13 #a9b7c6
+  [11..15] Name("reference-vendorMono") 13 #6a8759
+  [15..21] Name("reference-vendorMono") 13 #a9b7c6
+  [21..24] Name("reference-vendorMono") 13 #6a8759
+  [24..25] Name("reference-vendorMono") 13 #cc7832
+  [25..33] Name("reference-vendorMono") 13 #a9b7c6
+  [33..34] Name("reference-vendorMono") 13 #cc7832
+  [34..36] Name("reference-vendorMono") 13 #6a8759
+  [36..37] Name("reference-vendorMono") 13 #cc7832
+  [37..46] Name("reference-vendorMono") 13 #a9b7c6
+  [46..48] Name("reference-vendorMono") 13 #cc7832
+  [48..49] Name("reference-vendorMono") 13 #6897bb
+  [49..50] Name("reference-vendorMono") 13 #6a8759
+  [50..51] Name("reference-vendorMono") 13 #cc7832
+  [51..52] Name("reference-vendorMono") 13 #6a8759
+  [52..53] Name("reference-vendorMono") 13 #a9b7c6
+  [53..56] Name("reference-vendorMono") 13 #cc7832
+  [56..59] Name("reference-vendorMono") 13 #a9b7c6
+  [59..61] Name("reference-vendorMono") 13 #cc7832
+  [61..71] Name("reference-vendorMono") 13 #a9b7c6
 rect [57,80 59,101] fill=#bbbbbb
 rect [8,78 52,487] fill=#313335
 line (52,78)-(52,487) stroke=1#3c3f41
 text (26,82) 7x16 "1"
-  [0..1] Name("rustphpMono") 12 #a4a3a3
+  [0..1] Name("reference-vendorMono") 12 #a4a3a3
 path [13,85 22,95] points=3 closed fill=#59a869 stroke=0none
 text (26,103) 7x16 "2"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,123) 7x16 "3"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,144) 7x16 "4"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,165) 7x16 "5"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,185) 7x16 "6"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,206) 7x16 "7"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,226) 7x16 "8"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (26,247) 7x16 "9"
-  [0..1] Name("rustphpMono") 12 #606366
+  [0..1] Name("reference-vendorMono") 12 #606366
 text (19,268) 15x16 "10"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,288) 15x16 "11"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,309) 15x16 "12"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,329) 15x16 "13"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,350) 15x16 "14"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,371) 15x16 "15"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,391) 15x16 "16"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,412) 15x16 "17"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,432) 15x16 "18"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 text (19,453) 15x16 "19"
-  [0..2] Name("rustphpMono") 12 #606366
+  [0..2] Name("reference-vendorMono") 12 #606366
 clip [0,0 900,520]
 mesh [8,467 892,487] vertices=4 texture=font

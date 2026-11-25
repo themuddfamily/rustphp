@@ -1,7 +1,7 @@
 //! Declared (native) signatures and availability metadata of functions,
 //! methods and classes, read from their declaration's syntax: the native
 //! parameter and return types (PHPDoc types are hints, not contracts), the
-//! rustphp stubs' `@since` / `@removed` / `#[rustphpStubsElementAvailable]`
+//! reference-ide stubs' `@since` / `@removed` / `#[reference-ideStubsElementAvailable]`
 //! / `#[Deprecated]` / `#[LanguageLevelTypeAware]` metadata, `@deprecated`
 //! and `@internal`.
 //!
@@ -40,9 +40,9 @@ pub(super) struct DeclParam {
 /// Availability and deprecation of a declaration.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Meta {
-    /// `@since 8.0` / `#[rustphpStubsElementAvailable(from: '8.0')]`.
+    /// `@since 8.0` / `#[reference-ideStubsElementAvailable(from: '8.0')]`.
     pub since: Option<(u8, u8)>,
-    /// `@removed 8.0` / `#[rustphpStubsElementAvailable(to: '7.4')]` (the
+    /// `@removed 8.0` / `#[reference-ideStubsElementAvailable(to: '7.4')]` (the
     /// first version without it).
     pub removed: Option<(u8, u8)>,
     /// `@deprecated` / `#[Deprecated]` (with `since`, when given).
@@ -62,7 +62,7 @@ pub(super) struct Signature {
 }
 
 pub(super) fn is_stub_path(path: &Path) -> bool {
-    path.to_string_lossy().contains("rustphp-stubs")
+    path.to_string_lossy().contains("reference-ide-stubs")
 }
 
 /// `'8.1'` / `"8"` → `(8, 1)`.
@@ -110,7 +110,7 @@ fn available_range(node: &PhpSyntaxNode) -> Availability {
     let mut to = None;
     for group in ast::children::<ast::AttributeGroup>(node) {
         for attribute in group.attributes() {
-            if attribute_name(&attribute) == "rustphpStubsElementAvailable" {
+            if attribute_name(&attribute) == "reference-ideStubsElementAvailable" {
                 from = attribute_arg(&attribute, "from")
                     .or_else(|| attribute_arg(&attribute, "#0"))
                     .and_then(|v| parse_version(&v));

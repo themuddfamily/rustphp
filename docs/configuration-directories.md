@@ -1,6 +1,6 @@
 # Configuration directories
 
-RustPHP keeps its state in a few places, much like rustphp's configuration directory, `.idea`
+RustPHP keeps its state in a few places, much like reference-ide's configuration directory, `.idea`
 folder and log directory (roadmap §8, "Configuration directories"):
 
 | What | Where | Scope |
@@ -108,7 +108,7 @@ Top-level keys:
   and is not `C`. Only these environment variables are read, not the Windows or macOS
   language settings, so there the default is usually English), the memory indicator in the status bar, and the not yet supported
   navigation bar and compact mode switches;
-- `editor`: font (`font_family`: `rustphp Mono` is the bundled font, any other installed
+- `editor`: font (`font_family`: `reference-vendor Mono` is the bundled font, any other installed
   family can be named; `enable_ligatures`), color scheme name, tab and indent sizes, line numbers, whitespace, indent
   guides, right margin and visual guides, soft wrap, inlay hints, caret, folding and
   save-time cleanup;

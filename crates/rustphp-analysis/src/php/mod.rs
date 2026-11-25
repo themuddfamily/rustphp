@@ -608,7 +608,7 @@ impl<'a> Cx<'a> {
                     .location
                     .path
                     .to_string_lossy()
-                    .contains("rustphp-stubs");
+                    .contains("reference-ide-stubs");
                 if !in_stubs {
                     let params = function.params.clone();
                     self.argument_count(node, call.args(), &params, &function.name);
@@ -801,7 +801,7 @@ impl<'a> Cx<'a> {
                             .location
                             .path
                             .to_string_lossy()
-                            .contains("rustphp-stubs")
+                            .contains("reference-ide-stubs")
                     {
                         let params = info.params.clone();
                         self.argument_count(node, call.args(), &params, &method);
@@ -868,7 +868,7 @@ impl<'a> Cx<'a> {
                             .location
                             .path
                             .to_string_lossy()
-                            .contains("rustphp-stubs")
+                            .contains("reference-ide-stubs")
                     {
                         let params = m.params.clone();
                         self.argument_count(node, call.args(), &params, &method);
@@ -1010,7 +1010,7 @@ impl<'a> Cx<'a> {
                     .location
                     .path
                     .to_string_lossy()
-                    .contains("rustphp-stubs")
+                    .contains("reference-ide-stubs")
                 {
                     let params = m.params.clone();
                     self.argument_count(
@@ -1194,7 +1194,7 @@ impl<'a> Cx<'a> {
         let in_vendor = |p: &Path| {
             let text = p.to_string_lossy();
             text.contains("/vendor/")
-                || text.contains("rustphp-stubs")
+                || text.contains("reference-ide-stubs")
                 || text.starts_with("phar://")
         };
         if in_vendor(self.path) {
@@ -1674,7 +1674,7 @@ impl<'a> Cx<'a> {
         if judged {
             // A closure is usually a callback whose parameter list is fixed
             // by the caller: an unused parameter followed by a used one is
-            // positional, not dead (rustphp reports trailing ones only).
+            // positional, not dead (reference-ide reports trailing ones only).
             let last_read = params
                 .iter()
                 .rposition(|(name, _, _)| read_names.contains(name))

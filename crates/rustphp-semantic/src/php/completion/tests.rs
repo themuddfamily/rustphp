@@ -427,8 +427,8 @@ fn documented_string_literals_complete_only_for_the_resolved_parameter() {
         include_str!("../../../tests/fixtures/php-expected-values/completion.php"),
     );
     source.insert(
-        "/p/.rustphp.meta.php",
-        include_str!("../../../tests/fixtures/php-expected-values/.rustphp.meta.php"),
+        "/p/.reference-ide.meta.php",
+        include_str!("../../../tests/fixtures/php-expected-values/.reference-ide.meta.php"),
     );
     let db = PhpDb::new(Arc::new(source));
     let code = "<?php namespace App;\nfunction f() { \\Fixture\\choose('sm|', 'plain'); }\n";

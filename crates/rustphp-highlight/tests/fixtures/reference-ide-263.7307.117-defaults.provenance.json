@@ -30,19 +30,19 @@
   "note": "Resolved static key defaults, not a GUI/pixel acceptance run. Background-only canonical keys preserve bg only. Foreground language-layer bg matches ColorScheme::style.",
   "fallback_class_sources": [
     {
-      "class": "com/rustphp/php/lang/highlighter/PhpHighlightingData",
+      "class": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
       "sha256": "e8324be85b6e64ae331a17fe1145c1eacd4234959e5c9f7dcc8e2d249ba479a8"
     },
     {
-      "class": "com/rustphp/twig/TwigHighlighterData",
+      "class": "com/reference-vendor/twig/TwigHighlighterData",
       "sha256": "3a779e1e0d91399efed21035c4e57c74caa15d34c7b73e7c5c2a44ae2ec36aa5"
     },
     {
-      "class": "com/rustphp/php/blade/highlighter/BladeHighlighter",
+      "class": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
       "sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009"
     }
   ],
-  "zip_url": "https://download.rustphp.com/webide/rustphp-263.7307.117.win.zip",
+  "zip_url": "https://download.reference-vendor.com/webide/reference-ide-263.7307.117.win.zip",
   "selection": {
     "Darcula": "DefaultColorSchemesManager.xml#Darcula",
     "IntelliJ Light": "themes/Light.xml",

@@ -16,13 +16,13 @@ pub enum Kind {
 /// get configuration-specific suggestions. Other PHP files stay ordinary PHP.
 pub fn kind(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_str()?;
-    if name.eq_ignore_ascii_case(".rustphp.meta.php")
+    if name.eq_ignore_ascii_case(".reference-ide.meta.php")
         || (name.to_ascii_lowercase().ends_with(".php")
             && path
                 .parent()
                 .and_then(|parent| parent.file_name())
                 .and_then(|parent| parent.to_str())
-                .is_some_and(|parent| parent.eq_ignore_ascii_case(".rustphp.meta.php")))
+                .is_some_and(|parent| parent.eq_ignore_ascii_case(".reference-ide.meta.php")))
     {
         Some(Kind::RustphpMeta)
     } else if name.eq_ignore_ascii_case(".php-cs-fixer.php")
@@ -220,16 +220,16 @@ mod tests {
     #[test]
     fn recognizes_exact_config_names_and_meta_directory() {
         for (name, expected) in [
-            ("/p/.rustphp.meta.php", Some(Kind::RustphpMeta)),
-            ("/p/.rustphp.meta.php/services.php", Some(Kind::RustphpMeta)),
+            ("/p/.reference-ide.meta.php", Some(Kind::RustphpMeta)),
+            ("/p/.reference-ide.meta.php/services.php", Some(Kind::RustphpMeta)),
             ("/p/.php-cs-fixer.php", Some(Kind::CsFixer)),
             ("/p/.php-cs-fixer.dist.php", Some(Kind::CsFixer)),
             (".php-cs-fixer.php", Some(Kind::CsFixer)),
             (".php-cs-fixer.dist.php", Some(Kind::CsFixer)),
-            (".rustphp.meta.php/services.php", Some(Kind::RustphpMeta)),
+            (".reference-ide.meta.php/services.php", Some(Kind::RustphpMeta)),
             ("/p/php-cs-fixer.php", None),
             ("/p/index.php", None),
-            ("/p/.rustphp.meta.php/readme.txt", None),
+            ("/p/.reference-ide.meta.php/readme.txt", None),
         ] {
             assert_eq!(kind(Path::new(name)), expected, "{name}");
         }
@@ -237,8 +237,8 @@ mod tests {
 
     #[test]
     fn validates_php_without_running_configuration() {
-        let valid = "<?php\nnamespace rustphp_META;\noverride(\\App\\Container::get(0), map(['service' => \\App\\Service::class]));\n";
-        assert!(syntax_diagnostics(valid, Path::new(".rustphp.meta.php"))
+        let valid = "<?php\nnamespace reference-ide_META;\noverride(\\App\\Container::get(0), map(['service' => \\App\\Service::class]));\n";
+        assert!(syntax_diagnostics(valid, Path::new(".reference-ide.meta.php"))
             .unwrap()
             .is_empty());
         let fixer = "<?php\n$finder = PhpCsFixer\\Finder::create()->in(__DIR__ . '/src');\nreturn (new PhpCsFixer\\Config())->setRules(['@PSR12' => true])->setFinder($finder);\n";
@@ -294,8 +294,8 @@ mod tests {
 
     #[test]
     fn offers_only_contextual_config_proposals() {
-        let meta = "<?php namespace rustphp_META;\nexpectedArg";
-        assert!(complete(meta, Path::new(".rustphp.meta.php"), meta.len())
+        let meta = "<?php namespace reference-ide_META;\nexpectedArg";
+        assert!(complete(meta, Path::new(".reference-ide.meta.php"), meta.len())
             .iter()
             .any(|s| s.label == "expectedArguments"));
         let fixer = "<?php $config->setRisk";

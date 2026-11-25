@@ -107,7 +107,7 @@ impl Analyzer<'_> {
                 attribute.name().is_some_and(|name| {
                     names
                         .resolve_class_name(&super::super::names::compact_text(name.syntax()))
-                        .eq_ignore_ascii_case("rustphp\\rustphp\\NoReturn")
+                        .eq_ignore_ascii_case("reference-vendor\\reference-ide\\NoReturn")
                 })
             })
     }

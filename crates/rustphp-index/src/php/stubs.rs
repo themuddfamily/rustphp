@@ -1,5 +1,5 @@
-//! The bundled rustphp rustphp-stubs (Apache-2.0; provenance in
-//! `rustphp-stubs/THIRD_PARTY_REVISION`): declarations of PHP's core and
+//! The bundled reference-vendor reference-ide-stubs (Apache-2.0; provenance in
+//! `reference-ide-stubs/THIRD_PARTY_REVISION`): declarations of PHP's core and
 //! extension functions, classes and constants, one directory per extension.
 //!
 //! The stubs ship as one gzip-compressed tar (about 1.5 MB for 10 MB of
@@ -12,10 +12,10 @@ use super::index::{PhpOrigin, PhpRoot};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// rustphp-stubs commit the bundle was made from.
+/// reference-ide-stubs commit the bundle was made from.
 pub const STUBS_COMMIT: &str = "d6bffbcc3afad4eb789240915e3690eefcc3e279";
 
-static BUNDLE: &[u8] = include_bytes!("../../rustphp-stubs/rustphp-stubs.tar.gz");
+static BUNDLE: &[u8] = include_bytes!("../../reference-ide-stubs/reference-ide-stubs.tar.gz");
 
 /// Stub directories that are part of every PHP (always enabled).
 pub const ALWAYS_ENABLED: &[&str] = &["Core", "standard", "superglobals", "meta"];
@@ -80,10 +80,10 @@ pub fn extensions() -> Vec<String> {
     out
 }
 
-/// Unpacks the stubs into `<cache>/rustphp-stubs-<commit>` (once; a marker
+/// Unpacks the stubs into `<cache>/reference-ide-stubs-<commit>` (once; a marker
 /// file records completion) and returns that directory.
 pub fn materialize(cache: &Path) -> std::io::Result<PathBuf> {
-    let dir = cache.join(format!("rustphp-stubs-{}", &STUBS_COMMIT[..12]));
+    let dir = cache.join(format!("reference-ide-stubs-{}", &STUBS_COMMIT[..12]));
     let marker = dir.join(".complete");
     if marker.is_file() {
         return Ok(dir);
@@ -93,7 +93,7 @@ pub fn materialize(cache: &Path) -> std::io::Result<PathBuf> {
     // delete, rename or interleave each other's partial trees.
     static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let staging = cache.join(format!(
-        ".rustphp-stubs-{}-{}-{}",
+        ".reference-ide-stubs-{}-{}-{}",
         &STUBS_COMMIT[..12],
         std::process::id(),
         CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

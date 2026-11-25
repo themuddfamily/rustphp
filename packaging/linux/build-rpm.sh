@@ -2,7 +2,7 @@
 # Builds an RPM package (Fedora, RHEL, openSUSE) with cargo-generate-rpm
 # (https://github.com/cat-in-136/cargo-generate-rpm) from the [package.metadata.generate-rpm]
 # section of crates/rustphp/Cargo.toml:
-#   /usr/bin/rustphp and /usr/bin/pstorm (rustphp's launcher name)
+#   /usr/bin/rustphp and /usr/bin/pstorm (reference-ide's launcher name)
 #   /usr/share/applications/rustphp.desktop
 #   /usr/share/icons/hicolor/scalable/apps/rustphp.svg and <N>x<N>/apps/rustphp.png
 #   /usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml

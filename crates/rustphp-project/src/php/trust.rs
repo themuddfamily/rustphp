@@ -6,7 +6,7 @@
 //!   composer.json gutter, Composer script run configurations).
 //! * `php` probes of project-local binaries ([`may_run_interpreter`]).
 //! * Quality tools from `vendor/bin` ([`quality_tool`]).
-//! * `.rustphp.meta.php`-driven code insight ([`meta_files`]).
+//! * `.reference-ide.meta.php`-driven code insight ([`meta_files`]).
 //!
 //! Every function takes `trusted` explicitly so the rule is decided by the
 //! caller's trust state, never by a default.
@@ -94,15 +94,15 @@ pub fn quality_tool(root: &Path, name: &str, trusted: bool) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// The `.rustphp.meta.php` files whose `override()`/`expectedArguments()`
+/// The `.reference-ide.meta.php` files whose `override()`/`expectedArguments()`
 /// directives drive completion and type inference: the file itself, or every
-/// `*.php` in a `.rustphp.meta.php/` directory, sorted. None for an
+/// `*.php` in a `.reference-ide.meta.php/` directory, sorted. None for an
 /// untrusted project, so its metadata cannot steer code insight before trust.
 pub fn meta_files(root: &Path, trusted: bool) -> Vec<PathBuf> {
     if !trusted {
         return Vec::new();
     }
-    let meta = root.join(".rustphp.meta.php");
+    let meta = root.join(".reference-ide.meta.php");
     if meta.is_file() {
         return vec![meta];
     }
@@ -182,8 +182,8 @@ mod tests {
     fn rustphp_meta_needs_trust() {
         let dir = tempfile::tempdir().unwrap();
         assert!(meta_files(dir.path(), true).is_empty());
-        let file = dir.path().join(".rustphp.meta.php");
-        std::fs::write(&file, "<?php namespace rustphp_META;\n").unwrap();
+        let file = dir.path().join(".reference-ide.meta.php");
+        std::fs::write(&file, "<?php namespace reference-ide_META;\n").unwrap();
         assert_eq!(meta_files(dir.path(), true), vec![file.clone()]);
         assert!(meta_files(dir.path(), false).is_empty());
         std::fs::remove_file(&file).unwrap();

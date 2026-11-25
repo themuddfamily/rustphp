@@ -2150,7 +2150,7 @@ impl ProjectTree {
                     ));
                     ui.close();
                 }
-                // rustphp's top entries: the PHP file and class templates
+                // reference-ide's top entries: the PHP file and class templates
                 // (when enabled), before the template groups.
                 for template in PINNED_NEW_TEMPLATES {
                     let enabled = self

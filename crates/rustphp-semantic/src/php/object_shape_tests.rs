@@ -1,5 +1,5 @@
 //! Source fixtures derived from the official rustphp ObjectShape contract:
-//! https://github.com/rustphp/rustphp-attributes/blob/master/src/ObjectShape.php
+//! https://github.com/reference-vendor/reference-ide-attributes/blob/master/src/ObjectShape.php
 use super::*;
 use crate::php::{completion, members_of, resolve_at, type_at, MemberKind, MemorySource, PhpDb};
 use rustphp_core::TextSize;

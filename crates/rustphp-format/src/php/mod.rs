@@ -85,7 +85,7 @@ pub fn format_php_range(
 /// the file does not parse.
 pub fn php_on_type_edits(text: &str, style: &PhpStyle, offset: TextSize) -> Option<Vec<PhpEdit>> {
     let offset = usize::from(offset).min(text.len());
-    // A just-typed `}` formats the whole construct it closes (rustphp's
+    // A just-typed `}` formats the whole construct it closes (reference-ide's
     // on-type behaviour): from the line of the statement or declaration
     // owning the brace, not just the closing line.
     let owner_start = (offset > 0 && text.as_bytes()[offset - 1] == b'}')

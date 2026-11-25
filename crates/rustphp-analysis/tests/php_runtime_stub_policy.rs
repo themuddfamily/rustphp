@@ -1,5 +1,5 @@
 //! PHP Runtime stub policy on a Laravel-like project: every bundled
-//! rustphp-stubs extension is enabled by default (PDO resolves without a
+//! reference-ide-stubs extension is enabled by default (PDO resolves without a
 //! composer `ext-pdo` requirement), and version-dependent stub signatures
 //! follow the project's language level (`explode()` is `array` on PHP 8).
 use rustphp_analysis::php::project::ProjectIndex;

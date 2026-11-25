@@ -550,7 +550,7 @@ pub(super) fn looks_like_project(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The Welcome screen's caption above the PHP project types (rustphp's New Project list).
+/// The Welcome screen's caption above the PHP project types (reference-ide's New Project list).
 pub(super) const WELCOME_PROJECT_TYPES_CAPTION: &str = "New Project: PHP project types";
 
 impl IdeApp {
