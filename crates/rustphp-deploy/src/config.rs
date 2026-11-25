@@ -936,8 +936,12 @@ mod tests {
             "relative paths are project-relative"
         );
         assert!(
-            cfg.auto_upload_target(root, &root.join("src/__pycache__/app.pyc"), true)
-                .is_none(),
+            cfg.auto_upload_target(
+                root,
+                &root.join("src").join(excluded_fixtures::NESTED),
+                true
+            )
+            .is_none(),
             "excluded"
         );
         assert!(
