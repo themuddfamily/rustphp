@@ -67,7 +67,21 @@ inspected by extraction (no system install), hashed, then deleted.
 
 ## Windows
 
-@WINDOWS@
+Disk: 245G free before; the two cross-build caches (~10G) were deleted afterwards. Artifacts inspected, never run.
+
+- GNU portable (`scripts/build-windows.sh`, mingw, x86_64-pc-windows-gnu, default static PCRE2 — links): rustphp-windows-x86_64.zip
+  61,690,332 B, sha256 2dd0398068c6d31ee9c79a0bae6e50ef021a30d7d11523f60f9dff5cabc647ab, contains rustphp.exe (177,168,914 B, PE32+
+  GUI x86-64) + THIRD-PARTY-NOTICES.txt; imports only OS DLLs (kernel32, user32-family, odbc32, winhttp, uiautomationcore, …);
+  ICON + GROUP_ICON resources (9 images).
+- MSVC (the target release.yml ships; `cargo xwin build --release --target x86_64-pc-windows-msvc --features native-web-preview`,
+  default static PCRE2 — links with lld-link, so the duplicate-symbol failure is specific to the Linux link): GUI AMD64 exe with the
+  icon resources. FIXED: it imported VCRUNTIME140.dll / VCRUNTIME140_1.dll and the api-ms-win-crt-* UCRT set, and nothing in the
+  MSI/MSIX/portable packaging ships or requires the VC++ Redistributable, so it would not start on a clean Windows. `.cargo/config.toml`
+  now sets `+crt-static` for x86_64/aarch64-pc-windows-msvc; rebuilt exe (156,137,984 B, sha256 eda6c224…0744) imports only OS DLLs
+  (0 vcruntime/api-ms-win-crt entries).
+- Not built: MSI (WiX/.NET, Windows-only in release.yml), Inno Setup, MSIX (`makemsix` not installed; building it needs a network
+  clone). GUIDs/associations remain covered by `scripts/distribution-fixtures.py` (7/7). No VERSIONINFO or application-manifest
+  resource in either exe (Explorer shows no product/version details) — observation, not changed.
 
 ## Observations (not changed)
 
