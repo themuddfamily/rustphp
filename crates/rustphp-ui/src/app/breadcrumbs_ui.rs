@@ -68,6 +68,30 @@ impl IdeApp {
         };
         #[cfg(not(feature = "python"))]
         let groups: Vec<Vec<(String, TextRange)>> = Vec::new();
+        // PHP: the native declarations around the caret, each with the
+        // declarations next to it as its menu.
+        let (crumbs, groups) = if tab.state.language == Language::Php {
+            let scopes = tab.state.php_scopes();
+            let head = tab.state.primary().head().min(tab.state.doc.len());
+            let len = tab.state.doc.len();
+            let clamp = |list: Vec<(String, TextRange)>| -> Vec<(String, TextRange)> {
+                list.into_iter()
+                    .map(|(name, r)| {
+                        let start = r.start().min(len);
+                        (name, TextRange::new(start, r.end().min(len).max(start)))
+                    })
+                    .collect()
+            };
+            let around = crate::editor::php_scopes::enclosing(&scopes, head);
+            let crumbs = clamp(crate::editor::php_scopes::breadcrumbs(&scopes, head));
+            let groups = around
+                .into_iter()
+                .map(|i| clamp(crate::editor::php_scopes::siblings(&scopes, i)))
+                .collect();
+            (crumbs, groups)
+        } else {
+            (crumbs, groups)
+        };
         let view = tab.view.id;
         let theme = self.theme.clone();
         let panel = if self.settings.editor.breadcrumbs_at_top {
@@ -182,6 +206,48 @@ mod tests {
             matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "fixture.php")
         }));
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn php_editor_breadcrumbs_show_enclosing_declarations() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("order.php");
+        let code = "<?php\nclass Order\n{\n    public function add(): void\n    {\n        $x = 1;\n    }\n}\n";
+        std::fs::write(&path, code).unwrap();
+        let mut settings = Settings::default();
+        settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        app.open_file(&path);
+        let offset = TextSize::from(code.find("$x").unwrap() as u32);
+        app.tabs[0]
+            .state
+            .set_carets(vec![crate::editor::Caret::at(offset)]);
+        let context = egui::Context::default();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.editor_breadcrumbs(ui, 0),
+        );
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        for expected in ["order.php", "Order", "add()"] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "{expected} in {texts:?}"
+            );
+        }
     }
 
     #[cfg(feature = "python")]

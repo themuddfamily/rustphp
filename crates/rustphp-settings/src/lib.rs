@@ -257,6 +257,8 @@ pub struct EditorSettings {
     pub smooth_scrolling: bool,
     pub scroll_beyond_end: bool,
     pub highlight_matching_brace: bool,
+    /// Highlight the indent guide of the block around the caret.
+    pub highlight_current_scope: bool,
     pub highlight_usages_on_caret_move: bool,
     pub strip_trailing_spaces_on_save: StripTrailing,
     /// Preserve trailing spaces on every caret head line when stripping on save.
@@ -504,6 +506,7 @@ impl Default for EditorSettings {
             smooth_scrolling: true,
             scroll_beyond_end: true,
             highlight_matching_brace: true,
+            highlight_current_scope: true,
             highlight_usages_on_caret_move: true,
             strip_trailing_spaces_on_save: StripTrailing::ModifiedLines,
             keep_trailing_spaces_on_caret_line: true,

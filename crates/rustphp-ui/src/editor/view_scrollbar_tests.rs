@@ -537,3 +537,73 @@ fn overview_pointer_target_never_steals_tab_after_initial_or_reopened_editor_foc
         assert!(!state.doc.can_undo());
     }
 }
+#[test]
+fn php_sticky_lines_pin_the_enclosing_class_and_method_headers() {
+    let body: String = (0..60).map(|i| format!("        $v{i} = {i};\n")).collect();
+    let source = format!(
+        "<?php\n#[Attribute]\nfinal class Order\n{{\n    /** Doc. */\n    public function add(): void\n    {{\n{body}    }}\n}}\n"
+    );
+    let texts = |frame: &Frame| -> Vec<(String, f32)> {
+        frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.pos.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    for sticky in [true, false] {
+        let ctx = context();
+        let mut state = EditorState::from_text(&source, Language::Php);
+        let mut view = EditorView::new(egui::Id::new(("php-sticky", sticky)));
+        let settings = EditorSettings {
+            smooth_scrolling: false,
+            show_sticky_lines: sticky,
+            ..Default::default()
+        };
+        frame(&ctx, &mut state, &mut view, &settings, 0.0, vec![], &[]);
+        let scrolled = frame(
+            &ctx,
+            &mut state,
+            &mut view,
+            &settings,
+            0.1,
+            wheel(Vec2::new(0.0, -600.0)),
+            &[],
+        );
+        assert!(scrolled.offset.y > 300.0, "{:?}", scrolled.offset);
+        // The next frame paints the scrolled viewport.
+        let scrolled = frame(&ctx, &mut state, &mut view, &settings, 0.2, vec![], &[]);
+        let shown = texts(&scrolled);
+        assert!(
+            !shown.iter().any(|(t, _)| t == "<?php"),
+            "scrolled: {shown:?}"
+        );
+        let header = |needle: &str| shown.iter().any(|(t, _)| t.contains(needle));
+        assert_eq!(header("final class Order"), sticky, "{shown:?}");
+        assert_eq!(header("public function add"), sticky, "{shown:?}");
+        assert!(
+            !header("#[Attribute]") && !header("/** Doc. */"),
+            "{shown:?}"
+        );
+        assert_eq!(state.doc.text(), source);
+    }
+}
+#[test]
+fn current_scope_follows_indentation_of_php_and_python_blocks() {
+    let php = "<?php\nclass A\n{\n    public function f(): void\n    {\n        if (true) {\n            echo 1;\n\n            echo 2;\n        }\n        echo 3;\n    }\n}\n";
+    let state = EditorState::from_text(php, Language::Php);
+    // Inside the `if`: its body (lines 6-8), guide under `if` (column 8).
+    assert_eq!(current_scope(&state, 6, 4), Some((6, 8, 8)));
+    // The blank line belongs to the same block.
+    assert_eq!(current_scope(&state, 7, 4), Some((6, 8, 8)));
+    // `echo 3;` is in the method body: from `{` after the header to `echo 3`.
+    assert_eq!(current_scope(&state, 10, 4), Some((5, 10, 4)));
+    // Top level has no enclosing block.
+    assert_eq!(current_scope(&state, 1, 4), None);
+    let python = "def f():\n    x = 1\n    if x:\n        y = 2\n    return x\n";
+    let state = EditorState::from_text(python, Language::Python);
+    assert_eq!(current_scope(&state, 3, 4), Some((3, 3, 4)));
+    assert_eq!(current_scope(&state, 4, 4), Some((1, 4, 0)));
+}

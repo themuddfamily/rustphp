@@ -578,6 +578,13 @@ pub struct EditorState {
         Vec<super::language_injections::Injection>,
     )>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
+    /// PHP declarations for breadcrumbs and sticky lines: (document, version, computed at, list).
+    php_scopes_cache: Option<(
+        DocumentId,
+        u64,
+        Instant,
+        Arc<Vec<super::php_scopes::PhpScope>>,
+    )>,
     /// PHP string literal ranges of one document version (a lexical pass:
     /// string-context features skip their parse of the file elsewhere).
     php_strings: Option<(DocumentId, u64, Arc<Vec<TextRange>>)>,
@@ -719,6 +726,7 @@ impl EditorState {
             php_strings: None,
             php_run_lines: None,
             injection_cache: None,
+            php_scopes_cache: None,
             syntax: None,
             syntax_text: String::new(),
             #[cfg(feature = "python")]
@@ -1585,10 +1593,18 @@ impl EditorState {
                 Language::Php if usize::from(self.doc.len()) >= BACKGROUND_SEMANTICS_BYTES => {
                     self.background_php_spans()
                 }
-                Language::Php => rustphp_highlight::highlight_php_with_outer(
-                    &self.doc.text(),
-                    &template_data_language(self.path.as_deref()),
-                ),
+                Language::Php => {
+                    let text = self.doc.text();
+                    let spans = rustphp_highlight::highlight_php_with_outer(
+                        &text,
+                        &template_data_language(self.path.as_deref()),
+                    );
+                    if self.semantic_highlighting {
+                        apply_overlay(spans, super::php_scopes::rainbow_spans(&text))
+                    } else {
+                        spans
+                    }
+                }
                 Language::Rst => rustphp_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => {
                     rustphp_highlight::highlight_for("dockerfile", &self.doc.text())
@@ -1872,6 +1888,28 @@ impl EditorState {
 
     /// Files above this size get plain-text treatment (no parsing / highlighting).
     pub const LARGE_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+    /// The PHP declarations of the document (none for other languages and
+    /// large files). Cached per version; while typing, the previous list
+    /// stands in for up to 300 ms so sticky lines never parse per keystroke.
+    /// Ranges may lag an edit behind: callers clamp them to the text.
+    pub fn php_scopes(&mut self) -> Arc<Vec<super::php_scopes::PhpScope>> {
+        if self.language != Language::Php
+            || self.is_large_file()
+            || usize::from(self.doc.len()) > 2 * 1024 * 1024
+        {
+            return Arc::default();
+        }
+        let (identity, version) = (self.doc.identity(), self.doc.version());
+        if let Some((document, at_version, at, scopes)) = &self.php_scopes_cache {
+            if *document == identity && (*at_version == version || at.elapsed().as_millis() < 300) {
+                return scopes.clone();
+            }
+        }
+        let scopes = Arc::new(super::php_scopes::scopes(&self.doc.text()));
+        self.php_scopes_cache = Some((identity, version, Instant::now(), scopes.clone()));
+        scopes
+    }
 
     pub fn is_large_file(&self) -> bool {
         usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES
@@ -2670,6 +2708,16 @@ impl EditorState {
     pub fn breadcrumbs(&mut self) -> Vec<(String, TextRange)> {
         let head = self.primary().head();
         let len = self.doc.len();
+        if self.language == Language::Php {
+            let scopes = self.php_scopes();
+            return super::php_scopes::breadcrumbs(&scopes, head.min(len))
+                .into_iter()
+                .map(|(name, range)| {
+                    let start = range.start().min(len);
+                    (name, TextRange::new(start, range.end().min(len).max(start)))
+                })
+                .collect();
+        }
         syntax_support::breadcrumbs(self.frame_syntax(), head.min(len))
             .into_iter()
             .map(|(name, range)| {
@@ -3912,6 +3960,37 @@ mod background_highlight_tests {
         assert_eq!(state.blocking_reparses, before);
         // An editing command still gets the exact tree of this version.
         assert_eq!(state.syntax().syntax_node().text().len(), state.doc.len());
+    }
+
+    #[test]
+    fn php_semantic_highlighting_colours_locals_only_when_enabled() {
+        let source = "<?php\nfunction work(int $count): int\n{\n    $total = $count;\n    return $total;\n}\n";
+        let rainbow = |state: &mut EditorState| -> Vec<String> {
+            state
+                .highlight_spans()
+                .iter()
+                .filter(|s| {
+                    matches!(
+                        s.tag,
+                        HighlightTag::Rainbow1
+                            | HighlightTag::Rainbow2
+                            | HighlightTag::Rainbow3
+                            | HighlightTag::Rainbow4
+                            | HighlightTag::Rainbow5
+                            | HighlightTag::Rainbow6
+                    )
+                })
+                .map(|s| source[s.range].to_string())
+                .collect()
+        };
+        let mut state = EditorState::from_text(source, Language::Php);
+        assert!(rainbow(&mut state).is_empty());
+        state.semantic_highlighting = true;
+        state.invalidate_highlight();
+        assert_eq!(
+            rainbow(&mut state),
+            vec!["$count", "$total", "$count", "$total"]
+        );
     }
 
     #[cfg(not(feature = "python"))]
