@@ -2,3 +2,11 @@
 # Use the bundled PCRE2 grammar on developer, CI and packaged builds rather
 # than inheriting different PHP inspection behavior from a host system library.
 PCRE2_SYS_STATIC = "1"
+
+# Link the MSVC C runtime statically: the portable .exe, MSI and MSIX must start on
+# Windows machines without the Visual C++ Redistributable (VCRUNTIME140.dll).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
