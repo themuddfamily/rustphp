@@ -57,7 +57,14 @@ impl Default for Target {
             key: String::new(),
             ssh_config: String::new(),
             jump: String::new(),
-            python: "python3".into(),
+            // The interpreter that runs the active remote file: PHP unless the
+            // Python subsystems are compiled in.
+            python: if cfg!(feature = "python") {
+                "python3"
+            } else {
+                "php"
+            }
+            .into(),
             python_version: (3, 12),
         }
     }
@@ -100,7 +107,11 @@ impl Target {
             || self.python.is_empty()
             || self.python.starts_with('-')
         {
-            return Err("Configure installed RustPHP and Python executables".into());
+            return Err(if cfg!(feature = "python") {
+                "Configure installed RustPHP and Python executables".into()
+            } else {
+                "Configure installed RustPHP and PHP executables".into()
+            });
         }
         if self.kind != Kind::Local
             && (!self.root.starts_with('/') || self.root.split('/').any(|part| part == ".."))
@@ -242,6 +253,12 @@ impl Target {
         }
         args.push(format!("{}/{}", self.root.trim_end_matches('/'), path));
         self.command(&self.python, &args, false)
+    }
+    /// Runs a project-relative PHP script with the target's PHP executable.
+    pub fn run_php(&self, path: &str) -> Result<rustphp_deploy::CommandSpec, String> {
+        gateway::relative(path)?;
+        let script = format!("{}/{}", self.root.trim_end_matches('/'), path);
+        self.command(&self.python, &[script], false)
     }
     pub fn mirror(&self) -> PathBuf {
         let identity = serde_json::to_vec(self).unwrap_or_default();
@@ -769,5 +786,25 @@ mod tests {
         let command = target.server().unwrap();
         assert!(command.args.contains(&target.root));
         assert!(target.run_python("../escape.py", None).is_err());
+        assert!(target.run_php("../escape.php").is_err());
+    }
+    #[test]
+    fn php_builds_run_remote_files_with_php() {
+        let target = Target {
+            kind: Kind::Wsl,
+            target: "Ubuntu".into(),
+            root: "/srv/app".into(),
+            local_cwd: PathBuf::from("/local/project"),
+            ..Default::default()
+        };
+        if !cfg!(feature = "python") {
+            assert_eq!(target.python, "php");
+        }
+        let spec = target.run_php("public/index.php").unwrap();
+        assert!(spec
+            .args
+            .iter()
+            .any(|arg| arg == "/srv/app/public/index.php"));
+        assert!(spec.args.iter().any(|arg| arg == &target.python));
     }
 }

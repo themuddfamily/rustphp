@@ -299,9 +299,17 @@ if ui.button("Remove").clicked(){remove=Some(index);}});
                     self.goto_file_line(&path, line.saturating_sub(1))
                 }
                 TerminalEvent::OpenUrl(url) => self.open_url(&url),
-                TerminalEvent::PythonConsole => {
-                    self.bottom = Some(BottomTool::PythonConsole);
-                    self.py_console.request_focus();
+                TerminalEvent::LanguageConsole => {
+                    if cfg!(feature = "python") {
+                        self.bottom = Some(BottomTool::PythonConsole);
+                        self.py_console.request_focus();
+                    } else {
+                        if !self.php_console.is_running() {
+                            self.php_console.request_start();
+                        }
+                        self.php_console.request_focus();
+                        self.bottom = Some(BottomTool::PhpConsole);
+                    }
                 }
                 TerminalEvent::SmartCommand(command, cwd) => {
                     self.terminal_smart_command(&command, &cwd)

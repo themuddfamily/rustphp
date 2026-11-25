@@ -299,10 +299,14 @@ impl IdeApp {
             resources,
         };
         self.poll_docker_services(ui.ctx());
+        // Long Docker rows must not widen the tree over the console: keep at
+        // least 240 px for the selected service's console.
+        let tree_max = (ui.available_width() - 240.0).max(250.0);
         let events = egui::Panel::left("service_tree")
             .resizable(true)
-            .default_size(440.0)
+            .default_size(440.0_f32.min(tree_max))
             .min_size(250.0)
+            .max_size(tree_max)
             .show(ui, |ui| self.services_panel.ui(ui, theme, input))
             .inner;
         for event in events {
