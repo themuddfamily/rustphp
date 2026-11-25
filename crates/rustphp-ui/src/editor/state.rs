@@ -579,7 +579,12 @@ pub struct EditorState {
     )>,
     injection_cache: Option<(DocumentId, u64, Option<PathBuf>, Vec<Span>)>,
     /// PHP declarations for breadcrumbs and sticky lines: (document, version, computed at, list).
-    php_scopes_cache: Option<(DocumentId, u64, Instant, Arc<Vec<super::php_scopes::PhpScope>>)>,
+    php_scopes_cache: Option<(
+        DocumentId,
+        u64,
+        Instant,
+        Arc<Vec<super::php_scopes::PhpScope>>,
+    )>,
     /// PHP string literal ranges of one document version (a lexical pass:
     /// string-context features skip their parse of the file elsewhere).
     php_strings: Option<(DocumentId, u64, Arc<Vec<TextRange>>)>,
@@ -1897,9 +1902,7 @@ impl EditorState {
         }
         let (identity, version) = (self.doc.identity(), self.doc.version());
         if let Some((document, at_version, at, scopes)) = &self.php_scopes_cache {
-            if *document == identity
-                && (*at_version == version || at.elapsed().as_millis() < 300)
-            {
+            if *document == identity && (*at_version == version || at.elapsed().as_millis() < 300) {
                 return scopes.clone();
             }
         }

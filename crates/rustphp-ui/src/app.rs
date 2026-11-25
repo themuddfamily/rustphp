@@ -7460,7 +7460,9 @@ impl IdeApp {
             FindUsagesSettings => self.open_usage_settings(),
             HighlightUsagesInFile => {
                 // PHP editors resolve usages natively (no Python analysis).
-                let php = self.active.is_some_and(|i| self.php_highlight_usages_sticky(i));
+                let php = self
+                    .active
+                    .is_some_and(|i| self.php_highlight_usages_sticky(i));
                 if !php {
                     self.highlight_usages_sticky();
                 }

@@ -3875,7 +3875,11 @@ fn indent_levels(state: &EditorState, line: usize, indent_size: usize, tab_size:
 /// the column of its guide (the indent of the header line above it). A block
 /// ends at the first non-blank line indented no deeper than the header, so a
 /// closing `}` / `end` stays outside. Scans at most 5,000 lines each way.
-pub(super) fn current_scope(state: &EditorState, line: usize, tab_size: usize) -> Option<(usize, usize, usize)> {
+pub(super) fn current_scope(
+    state: &EditorState,
+    line: usize,
+    tab_size: usize,
+) -> Option<(usize, usize, usize)> {
     let count = state.doc.line_count();
     let width = |l: usize| -> Option<usize> {
         let text = state.doc.line_text(l);
@@ -3888,7 +3892,9 @@ pub(super) fn current_scope(state: &EditorState, line: usize, tab_size: usize) -
     }
     let inner = width(probe)?;
     let floor = probe.saturating_sub(5_000);
-    let header = (floor..probe).rev().find(|&l| width(l).is_some_and(|w| w < inner))?;
+    let header = (floor..probe)
+        .rev()
+        .find(|&l| width(l).is_some_and(|w| w < inner))?;
     let column = width(header)?;
     let mut last = probe;
     let ceiling = (probe + 5_000).min(count);
