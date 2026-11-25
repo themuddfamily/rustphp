@@ -225,3 +225,149 @@ fn bounds(rect: egui::Rect, scale: f32) -> wry::Rect {
         .into(),
     }
 }
+
+/// `RUSTPHP_WEBKIT_ACCEPTANCE=1` with an X server (Xvfb; never a visible
+/// desktop): the actual WebKitGTK child view is created inside an eframe X11
+/// window, loads a page from a local HTTP server, runs its JavaScript (the
+/// title it sets reaches [`Event::Title`]), and follows a link
+/// ([`Event::Navigated`]) to a second page whose script reports back, and a
+/// cross-origin navigation is refused ([`Event::External`], never requested).
+#[cfg(all(test, feature = "native-web-preview", target_os = "linux"))]
+mod webkit_acceptance {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    fn serve() -> (u16, crossbeam_channel::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let _ = tx.send(path.clone());
+                let body = if path.starts_with("/next") {
+                    // Another origin (localhost, not 127.0.0.1): refused as External.
+                    format!("<html><head><title>next</title></head><body><script>document.title='next-'+(6*7);setTimeout(()=>location.href='http://localhost:{port}/blocked',300)</script></body></html>")
+                } else {
+                    "<html><head><title>first</title></head><body><a id=l href=\"/next\">n</a><script>document.title='js-'+(6*7);setTimeout(()=>document.getElementById('l').click(),300)</script></body></html>".to_string()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            }
+        });
+        (port, rx)
+    }
+
+    struct Probe {
+        host: Host,
+        url: String,
+        started: bool,
+        events: (Sender<Event>, crossbeam_channel::Receiver<Event>),
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        deadline: Instant,
+    }
+
+    impl eframe::App for Probe {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ctx = ui.ctx().clone();
+            ui.label("WebKitGTK acceptance");
+            if !self.started {
+                if let Some(window) = eframe::native_window::get(&ctx, egui::ViewportId::ROOT) {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(10., 40.), egui::vec2(600., 400.));
+                    self.host
+                        .navigate(
+                            window.as_ref(),
+                            &self.url,
+                            rect,
+                            1.0,
+                            true,
+                            self.events.0.clone(),
+                        )
+                        .expect("WebKitGTK child view");
+                    self.host.show(rect, 1.0, 1.0).expect("show child view");
+                    self.started = true;
+                }
+            }
+            self.host.pump();
+            let mut seen = self.seen.lock().unwrap();
+            while let Ok(event) = self.events.1.try_recv() {
+                seen.push(match event {
+                    Event::Title(title) => format!("title:{title}"),
+                    Event::Navigated(url) => format!("nav:{url}"),
+                    Event::External(url) => format!("external:{url}"),
+                });
+            }
+            if seen.iter().any(|e| e.starts_with("external:")) || Instant::now() > self.deadline {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn webkitgtk_child_view_loads_runs_javascript_and_follows_a_link() {
+        if std::env::var("RUSTPHP_WEBKIT_ACCEPTANCE").as_deref() != Ok("1") {
+            return;
+        }
+        assert!(Host::available());
+        let (port, requests) = serve();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe = Probe {
+            host: Host::default(),
+            url: format!("http://127.0.0.1:{port}/"),
+            started: false,
+            events: crossbeam_channel::unbounded(),
+            seen: seen.clone(),
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size([640., 480.]),
+            event_loop_builder: Some(Box::new(|builder| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                builder.with_any_thread(true);
+            })),
+            ..Default::default()
+        };
+        eframe::run_native(
+            "webkit-acceptance",
+            options,
+            Box::new(|_| Ok(Box::new(probe))),
+        )
+        .expect("eframe X11 window");
+        let seen = seen.lock().unwrap().clone();
+        let paths: Vec<String> = requests.try_iter().collect();
+        eprintln!("events: {seen:?}\nrequests: {paths:?}");
+        assert!(seen.iter().any(|e| e == "title:js-42"), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|e| e.starts_with("nav:") && e.ends_with("/next")),
+            "{seen:?}"
+        );
+        assert!(seen.iter().any(|e| e == "title:next-42"), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|e| e == &format!("external:http://localhost:{port}/blocked")),
+            "{seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let paths: Vec<String> = paths.into_iter().chain(requests.try_iter()).collect();
+        assert!(
+            paths.iter().any(|p| p == "/") && paths.iter().any(|p| p == "/next"),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p == "/blocked"),
+            "cross-origin load was not refused: {paths:?}"
+        );
+    }
+}
