@@ -568,8 +568,13 @@ impl IdeApp {
             .filter(|symbol| symbol.kind.is_class_like())
             .map(|symbol| symbol.fqn)
             .collect();
-        let (classes, implementations, dependencies, truncated) =
-            php_diagram(&build.index, &build.plan.filter, &file_classes, 60);
+        let (classes, implementations, dependencies, truncated) = php_diagram_with_sources(
+            &build.index,
+            &build.plan.filter,
+            &file_classes,
+            60,
+            &|path| self.php_text(path),
+        );
         if classes.is_empty() {
             self.set_status("No classes in this file");
             return true;
@@ -601,6 +606,50 @@ pub(super) fn php_diagram(
     filter: &rustphp_index::php::PhpIndexFilter,
     roots: &[String],
     limit: usize,
+) -> (
+    Vec<DiagramClass>,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+    bool,
+) {
+    php_diagram_with_sources(index, filter, roots, limit, &|_| None)
+}
+
+/// The UML properties of the class whose name starts at `name_start` in
+/// `text`: declared and constructor-promoted properties with visibility
+/// (`+`/`#`/`-`), `readonly` and type, in source order.
+fn source_properties(text: &str, name_start: u32) -> Option<Vec<String>> {
+    use crate::editor::syntax_support::StructureKind as K;
+    let items = crate::editor::php_structure::outline(text);
+    let at = items.iter().position(|item| {
+        item.kind == K::Class && u32::from(item.name_range.start()) == name_start
+    })?;
+    let depth = items[at].depth;
+    let mut fields = Vec::new();
+    for item in items[at + 1..].iter().take_while(|item| item.depth > depth) {
+        if item.depth != depth + 1 || item.kind != K::Variable {
+            continue;
+        }
+        // Structure details read `: type  vis[ readonly]`.
+        let (ty, modifiers) = item
+            .detail
+            .rsplit_once("  ")
+            .unwrap_or(("", item.detail.as_str()));
+        fields.push(format!("{} {}{ty}", modifiers.trim(), item.name));
+    }
+    Some(fields)
+}
+
+/// [`php_diagram`] reading class sources through `source`: properties then
+/// come from the source (including constructor-promoted ones, with
+/// visibility, `readonly` and type) instead of the index's bare names.
+#[allow(clippy::type_complexity)]
+pub(super) fn php_diagram_with_sources(
+    index: &rustphp_index::php::PhpIndex,
+    filter: &rustphp_index::php::PhpIndexFilter,
+    roots: &[String],
+    limit: usize,
+    source: &dyn Fn(&Path) -> Option<String>,
 ) -> (
     Vec<DiagramClass>,
     Vec<(String, String)>,
@@ -650,6 +699,8 @@ pub(super) fn php_diagram(
             queue.push_back(parent.to_owned());
         }
         let (mut fields, mut methods) = (Vec::new(), Vec::new());
+        let properties =
+            source(&hit.file.path).and_then(|text| source_properties(&text, symbol.start));
         let prefix = format!("{}::", symbol.fqn);
         for member in hit.file.symbols.iter().filter(|member| {
             member.kind.is_member()
@@ -664,9 +715,11 @@ pub(super) fn php_diagram(
                 PhpSymbolKind::Method => methods.push(format!("{name}()")),
                 PhpSymbolKind::EnumCase => fields.push(format!("case {name}")),
                 PhpSymbolKind::ClassConstant => fields.push(format!("const {name}")),
+                _ if properties.is_some() => {}
                 _ => fields.push(name),
             }
         }
+        fields.extend(properties.unwrap_or_default());
         let stereotype = match symbol.kind {
             PhpSymbolKind::Interface => " «interface»",
             PhpSymbolKind::Trait => " «trait»",
@@ -945,6 +998,35 @@ mod tests {
                 "PHP sources changed; refresh the call hierarchy"
             ))
         );
+    }
+
+    #[test]
+    fn diagram_lists_promoted_properties_with_visibility_readonly_and_type() {
+        let src = "<?php\nnamespace App;\nfinal class Greeter\n{\n    public const HI = 'hi';\n    protected ?int $count = null;\n    public function __construct(private string $name, public readonly array $tags = [], int $plain = 0) {}\n    public function greet(): string { return $this->name; }\n}\n";
+        let mut index = rustphp_index::php::PhpIndex::default();
+        index.insert(
+            "/p/src/Greeter.php".into(),
+            rustphp_index::php::PhpOrigin::Project,
+            rustphp_index::php::scan(src),
+        );
+        let filter = Default::default();
+        let source =
+            |path: &Path| (path == Path::new("/p/src/Greeter.php")).then(|| src.to_string());
+        let (classes, ..) =
+            php_diagram_with_sources(&index, &filter, &["App\\Greeter".into()], 60, &source);
+        assert_eq!(
+            classes[0].fields,
+            [
+                "const HI",
+                "# $count: ?int",
+                "- $name: string",
+                "+ readonly $tags: array"
+            ]
+        );
+        assert_eq!(classes[0].methods, ["__construct()", "greet()"]);
+        // Without sources the index's bare names remain.
+        let (classes, ..) = php_diagram(&index, &filter, &["App\\Greeter".into()], 60);
+        assert_eq!(classes[0].fields, ["const HI", "$count"]);
     }
 
     #[test]
