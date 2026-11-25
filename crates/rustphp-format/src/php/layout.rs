@@ -417,8 +417,15 @@ impl<'a> Layout<'a> {
             || self.items.last().is_some_and(|i| i.kind == T::InlineHtml)
         {
             original.to_string()
-        } else if original.contains('\n') || self.items.last().is_some_and(|i| i.kind == T::OpenTag)
-        {
+        } else if let Some(tag) = self.items.last().filter(|i| i.kind == T::OpenTag) {
+            // A file that ends at its open tag gets exactly one line break; the
+            // `<?php` token may already carry it (`"<?php\n"` stays unchanged).
+            if tag.token.text().ends_with('\n') {
+                String::new()
+            } else {
+                "\n".into()
+            }
+        } else if original.contains('\n') {
             "\n".into()
         } else {
             original.to_string()

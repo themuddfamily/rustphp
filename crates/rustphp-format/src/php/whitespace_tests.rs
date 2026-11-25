@@ -135,3 +135,14 @@ fn smart_tabs_handle_indent_sizes_smaller_than_tab_stops() {
     assert!(out.contains("\n  public function f"), "{out:?}");
     assert!(out.contains("\n\twork();"), "{out:?}");
 }
+
+#[test]
+fn file_ending_at_open_tag_formats_to_one_stable_line_break() {
+    // Found by the qa/fuzz `php` target: "<?php" became "<?php\n", which then became "<?php\n\n".
+    let defaults = PhpStyle::default();
+    for source in ["<?php", "<?php\n", "<?php\n\n"] {
+        let once = format_php(source, &defaults).unwrap();
+        assert_eq!(once, "<?php\n", "{source:?}");
+        assert_eq!(format_php(&once, &defaults).unwrap(), once, "{source:?}");
+    }
+}
