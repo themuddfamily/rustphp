@@ -56,7 +56,7 @@ fn tokens(node: &PhpSyntaxNode) -> impl Iterator<Item = rustphp_syntax::php::Php
         .filter_map(|e| e.into_token())
         .filter(|t| !t.kind().is_trivia() && t.kind() != T::Whitespace)
 }
-fn plain_modifiers(node: &PhpSyntaxNode) -> bool {
+pub(super) fn plain_modifiers(node: &PhpSyntaxNode) -> bool {
     kind(node) == Some(N::ModifierList)
         && node.children().next().is_none()
         && node

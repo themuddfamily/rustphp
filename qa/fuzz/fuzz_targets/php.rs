@@ -17,9 +17,11 @@ fuzz_target!(|source: &str| {
                 .descendants()
                 .any(|n| n.kind() == rustphp_syntax::php::PhpNodeKind::InlineHtml)
             {
+                // PHPDoc layout whitespace is reformatted on purpose (see the
+                // formatter's own verification), so compare docs normalized.
                 assert_eq!(
-                    rustphp_format::php::fingerprint(&parsed.syntax_node()),
-                    rustphp_format::php::fingerprint(&after.syntax_node())
+                    rustphp_format::php::fingerprint_normalizing_docs(&parsed.syntax_node()),
+                    rustphp_format::php::fingerprint_normalizing_docs(&after.syntax_node())
                 );
             }
             assert_eq!(

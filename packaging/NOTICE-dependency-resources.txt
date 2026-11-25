@@ -19,9 +19,9 @@ unchanged. The fonts are not sold separately.
 Official terms: https://openfontlicense.org/open-font-license-official-text/
 https://canonical.com/legal/font-licence
 
-webpki-roots 1.0.9 (Mozilla root-certificate data)
-Upstream: https://github.com/rustls/webpki-roots/tree/0a553dbc8b3f18ea05c4f881cffa3f2d005d0d30/webpki-roots
-Published source: https://crates.io/crates/webpki-roots/1.0.9
+webpki-roots 1.0.12 (Mozilla root-certificate data)
+Upstream: https://github.com/rustls/webpki-roots/tree/b5d2438fce188490ae60193c187a3b0b02f61d54/webpki-roots
+Published source: https://crates.io/crates/webpki-roots/1.0.12
 Retained file: LICENSE (CDLA-Permissive-2.0).
 The agreement is supplied alongside the embedded data as required by section 2.1.
 Official terms: https://cdla.dev/permissive-2-0/
@@ -29,7 +29,7 @@ Official terms: https://cdla.dev/permissive-2-0/
 webpki-roots 0.26.11 (compatibility re-export of v1 root-certificate data)
 Upstream: https://github.com/rustls/webpki-roots/tree/65a47ac297fb378a602472d447b1260439253bd4/webpki-roots
 Published source: https://crates.io/crates/webpki-roots/0.26.11
-Its LICENSE is byte-identical to the retained webpki-roots 1.0.9 agreement in
+Its LICENSE is byte-identical to the retained webpki-roots 1.0.12 agreement in
 LICENSE-webpki-roots.txt. That full agreement applies to both versions and is
 included in this notice bundle; no duplicate license text is needed.
 

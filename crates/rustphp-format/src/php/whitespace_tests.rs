@@ -135,3 +135,60 @@ fn smart_tabs_handle_indent_sizes_smaller_than_tab_stops() {
     assert!(out.contains("\n  public function f"), "{out:?}");
     assert!(out.contains("\n\twork();"), "{out:?}");
 }
+
+#[test]
+fn file_ending_at_open_tag_formats_to_one_stable_line_break() {
+    // Found by the qa/fuzz `php` target: "<?php" became "<?php\n", which then became "<?php\n\n".
+    let defaults = PhpStyle::default();
+    for source in ["<?php", "<?php\n", "<?php\n\n"] {
+        let once = format_php(source, &defaults).unwrap();
+        assert_eq!(once, "<?php\n", "{source:?}");
+        assert_eq!(format_php(&once, &defaults).unwrap(), once, "{source:?}");
+    }
+}
+
+#[test]
+fn fingerprint_ignores_the_modifier_order_conversion() {
+    // Found by the qa/fuzz `php` target: `static public` is rewritten as
+    // `public static`, which the public structural fingerprint must accept.
+    let source = "<?php\nclass A {\n    static public function values(?int $count): array\n    {\n        return [];\n    }\n}\n";
+    let formatted = format_php(source, &PhpStyle::default()).unwrap();
+    assert!(formatted.contains("public static function"), "{formatted}");
+    let before = rustphp_syntax::php::parse(source);
+    let after = rustphp_syntax::php::parse(&formatted);
+    assert_eq!(
+        crate::php::fingerprint(&before.syntax_node()),
+        crate::php::fingerprint(&after.syntax_node())
+    );
+}
+
+#[test]
+fn doc_layout_whitespace_is_normalized_but_verified() {
+    // Found by the qa/fuzz `php` target: tab runs in a one-line PHPDoc become one space.
+    let source = "<?php\nclass Account {\n    /** @return array\t\t\tthe values */\n}\n";
+    let formatted = format_php(source, &PhpStyle::default()).unwrap();
+    let before = rustphp_syntax::php::parse(source);
+    let after = rustphp_syntax::php::parse(&formatted);
+    assert_eq!(
+        crate::php::fingerprint_normalizing_docs(&before.syntax_node()),
+        crate::php::fingerprint_normalizing_docs(&after.syntax_node())
+    );
+    assert_eq!(
+        format_php(&formatted, &PhpStyle::default()).unwrap(),
+        formatted
+    );
+}
+
+#[test]
+fn crlf_file_with_leading_inline_html_keeps_its_line_breaks() {
+    // Found by the qa/fuzz `php` target: the kept trailing "\r\n" became "\r\r\n".
+    let defaults = PhpStyle::default();
+    for source in [
+        "x<?php\nfunction f() {\r\n}\r\n",
+        "<p>\r\n<?php\necho 1;\r\n",
+    ] {
+        let once = format_php(source, &defaults).unwrap();
+        assert!(!once.contains("\r\r"), "{once:?}");
+        assert_eq!(format_php(&once, &defaults).unwrap(), once, "{source:?}");
+    }
+}

@@ -211,7 +211,14 @@ fn php_format_edits_inner(
         chains = more_chains;
         special_wrap = more_special;
     }
-    let newline = |s: String| if crlf { s.replace('\n', "\r\n") } else { s };
+    // Gaps kept verbatim (conservative layouts) may already hold "\r\n".
+    let newline = |s: String| {
+        if crlf {
+            s.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            s
+        }
+    };
     let mut edits = Vec::new();
     let mut html_changed = false;
     let mut doc_changed = false;
@@ -468,6 +475,13 @@ pub fn fingerprint(root: &PhpSyntaxNode) -> Vec<String> {
     fingerprint_with_style(root, false, false)
 }
 
+/// [`fingerprint`] with PHPDoc layout whitespace normalized, as the formatter's
+/// own verification does when it reformats doc comments (literal quoted types
+/// and inline code keep their bytes).
+pub fn fingerprint_normalizing_docs(root: &PhpSyntaxNode) -> Vec<String> {
+    fingerprint_with_style(root, false, true)
+}
+
 fn doc_identity(text: &str) -> String {
     phpdoc::identity(text)
 }
@@ -514,6 +528,21 @@ fn fingerprint_with_style(
                         out.extend(fingerprint_with_style(&name, normalize_html, normalize_doc));
                         out.extend([")", ";", ")"].map(String::from));
                     }
+                    skipped = Some(node);
+                    continue;
+                }
+                // `static public` and `public static` (modifier order conversion).
+                if statement_conversion::plain_modifiers(&node) {
+                    let mut modifiers: Vec<String> = node
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .filter(|t| t.kind() != T::Whitespace)
+                        .map(|t| t.text().to_ascii_lowercase())
+                        .collect();
+                    modifiers.sort();
+                    out.push("(ModifierList".into());
+                    out.extend(modifiers);
+                    out.push(")".into());
                     skipped = Some(node);
                     continue;
                 }
