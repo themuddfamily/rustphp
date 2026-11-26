@@ -53,19 +53,19 @@ text (165,547) 35x15 "Editor"
   [0..6] Proportional 13 #bbbbbb
 text (187,569) 45x15 "General"
   [0..7] Proportional 13 #bbbbbb
-text (187,594) 74x15 "Code Editing"
+text (201,594) 69x15 "Appearance"
+  [0..10] Proportional 13 #bbbbbb
+text (201,619) 71x15 "Auto Import"
+  [0..11] Proportional 13 #bbbbbb
+text (201,644) 77x15 "Breadcrumbs"
+  [0..11] Proportional 13 #bbbbbb
+rect [193,666 285,687] fill=#2f65ca radius=3,3,3,3
+text (201,669) 76x15 "Code Folding"
   [0..12] Proportional 13 #bbbbbb
-text (187,618) 45x15 "General"
+text (201,694) 46x15 "Console"
   [0..7] Proportional 13 #bbbbbb
-rect [193,638 285,659] fill=#2f65ca radius=3,3,3,3
-text (201,641) 76x15 "Code Folding"
-  [0..12] Proportional 13 #bbbbbb
-text (187,665) 80x15 "Color Scheme"
-  [0..12] Proportional 13 #bbbbbb
-text (201,688) 45x15 "General"
-  [0..7] Proportional 13 #bbbbbb
-text (201,713) 109x15 "Language Defaults"
-  [0..17] Proportional 13 #bbbbbb
+text (201,719) 65x15 "Editor Tabs"
+  [0..11] Proportional 13 #bbbbbb
 clip [157,204 396,723]
 mesh [165,701 387,721] vertices=4 texture=font
 clip [151,131 1049,729]
