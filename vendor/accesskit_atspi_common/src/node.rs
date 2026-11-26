@@ -1869,7 +1869,7 @@ mod rustphp_patch_tests {
     }
 
     fn with_item<R>(tree: &accesskit_consumer::Tree, f: impl FnOnce(&NodeWrapper) -> R) -> R {
-        let node = tree.state().node_by_id(NodeId(1)).expect("item");
+        let node = tree.state().root().children().next().expect("item");
         f(&NodeWrapper(&node))
     }
 
