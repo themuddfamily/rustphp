@@ -966,11 +966,11 @@ namespace RUSTPHP_META {
 
     #[test]
     fn array_shape_attributes_refine_calls_properties_and_parameters() {
-        const DECLARATIONS: &str = &rustphp_index::php::stubs::expand_stub_names(include_str!(
+        let declarations = rustphp_index::php::stubs::expand_stub_names(include_str!(
             "../../tests/fixtures/php-array-shape/attributes.php"
         ));
         let source = MemorySource::new();
-        source.insert("/p/attributes.php", DECLARATIONS);
+        source.insert("/p/attributes.php", declarations.as_str());
         let code = "<?php\n$s = new \\Fixture\\Store();\n$v = \\Fixture\\fetch();\n$row = $s->row;\n$static = \\Fixture\\Store::$staticRow;\n$method = $s->get();\n$documented = \\Fixture\\documented();\n$unknown = \\Fixture\\unknownShape();\n$unrelated = \\Fixture\\unrelatedAttribute();\n$v; $row; $static; $method; $documented; $unknown; $unrelated;\n$v[''];\n$row[''];\n";
         source.insert("/p/use.php", code);
         let db = PhpDb::new(Arc::new(source));
@@ -990,7 +990,7 @@ namespace RUSTPHP_META {
         assert_eq!(ty("$documented;"), Some("array{documented: int}".into()));
         assert_eq!(ty("$unknown;"), Some("array".into()));
         assert_eq!(ty("$unrelated;"), Some("array".into()));
-        let index = DECLARATIONS.find("$arg['input']").unwrap() + 2;
+        let index = declarations.find("$arg['input']").unwrap() + 2;
         assert_eq!(
             crate::php::type_at(
                 &db,
