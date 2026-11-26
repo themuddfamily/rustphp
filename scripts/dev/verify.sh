@@ -3,9 +3,10 @@
 #
 #   scripts/dev/verify.sh [php|python|all] [--full]
 #
-# php     (default product, `--no-default-features`): fmt, strict clippy on all
-#         targets, and every workspace test.
-# python  (`--features python`, the RustPy-compatible library graph):
+# php     (the default: every crate's default features are PHP-only, so plain
+#         `cargo test --workspace` is this configuration): fmt, strict clippy on
+#         all targets, and every workspace test.
+# python  (opt-in `--features <crate>/python`, the RustPy-compatible library graph):
 #         strict clippy on all targets (type-checks every test and example
 #         without linking executables), then the unit tests of the library
 #         crates that contain python-gated code. --full adds their
@@ -45,8 +46,8 @@ heavy='^(rustphp|rustphp-ui|rustphp-cli|rustphp-lsp)$'
 
 verify_php() {
     run cargo fmt --all -- --check
-    run cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
-    run cargo test --locked --workspace --no-default-features
+    run cargo clippy --locked --workspace --all-targets -- -D warnings
+    run cargo test --locked --workspace
 }
 
 verify_python() {

@@ -35,12 +35,16 @@ jobs:
       # provisioned separately; this recipe never installs Python packages.
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # Workspace members enable Python library defaults, so this hybrid graph
-      # does not prove the shipped PHP-only binary has its Python engines off.
+      # Every crate defaults to PHP-only, so this is the product configuration.
       - run: cargo test --locked --workspace --no-fail-fast -- --test-threads=2
       - name: Verify isolated PHP-only binary gating
         run: cargo test --locked -p rustphp --test python_gating --no-default-features -- --test-threads=2
       - run: cargo build --locked -p rustphp --bin rustphp
+      # The python configuration is opt-in (no crate enables it by default):
+      # strict clippy of every target plus the python-gated library unit tests.
+      - name: Python configuration (opt-in)
+        if: runner.os == 'Linux'
+        run: VERIFY_CORES=2 scripts/dev/verify.sh python
   dependencies:
     if: ${{ false }}
     runs-on: ubuntu-24.04

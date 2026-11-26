@@ -17,9 +17,12 @@ binary (91 GB):
 | example executables | 5.7 GB |
 | build scripts, fingerprints, dep-info | 0.4 GB |
 
-By feature configuration, the executables were 19.2 GB PHP-only (`--no-default-features`)
-and 52.6 GB python. Many crates enable `python` by default, so a plain
-`cargo test --workspace` builds the python configuration.
+By feature configuration, the executables were 19.2 GB PHP-only and 52.6 GB python.
+Many crates used to enable `python` by default, so a plain `cargo test --workspace`
+built the python configuration. Since 2026-11-26 no crate enables `python` by
+default: `cargo test --workspace` is the PHP-only product configuration and the
+python configuration is opt-in (`scripts/dev/verify.sh python`, or
+`--features <crate>/python`; for the binary `--features rustphp/python`).
 
 One test executable (the `rustphp-ui` lib tests, 665 MB on disk):
 
@@ -99,7 +102,7 @@ is therefore a second copy of almost every test executable.
 
 | Mode | Commands |
 |---|---|
-| `php` (default; the product) | `cargo fmt --check`; strict clippy `--workspace --all-targets --no-default-features`; `cargo test --workspace --no-default-features` |
+| `php` (default; the product) | `cargo fmt --check`; strict clippy `--workspace --all-targets`; `cargo test --workspace` (default features are PHP-only) |
 | `python` | strict clippy `--workspace --all-targets --features <every crate>/python`, which type-checks all tests and examples without linking executables; then `cargo test --lib` for the library crates with python code |
 | `python --full` | additionally their integration tests and the UI/CLI/LSP/binary crates, i.e. the full second copy, for release verification only |
 | `all` | `php` then `python` |

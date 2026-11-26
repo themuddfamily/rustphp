@@ -11,6 +11,8 @@ from a worktree with `scripts/dev/wt-cargo.sh <cargo args>`: a build run directl
 worktree against the shared target can reuse artifacts compiled from another
 worktree's sources. Verify with `scripts/dev/verify.sh [php|python|all]`. Check disk use
 with `scripts/dev/target-footprint.sh`. Heavy examples need `--features dev-examples`.
+Every crate defaults to PHP-only: plain `cargo test --workspace` is the product
+configuration; the python configuration is opt-in (`scripts/dev/verify.sh python`).
 Details and measurements: [build-footprint.md](build-footprint.md). Keep feature
 ownership disjoint, commit explicit source/test/documentation paths, and preserve
 other workers' changes. Do not copy caches or create new top-level temporary roots.

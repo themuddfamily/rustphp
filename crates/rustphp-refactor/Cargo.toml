@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "RustPHP IDE: extraction, inlining, class, module and signature refactorings"
 
 [features]
-default = ["python"]
+default = []
 # Python source refactorings require the Python parser, semantic model, and
 # usage search; PHP refactorings remain available with default features off.
 python = ["rustphp-syntax/python", "rustphp-semantic/python", "dep:rustphp-search", "rustphp-search/python"]
