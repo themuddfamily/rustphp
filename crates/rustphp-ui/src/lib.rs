@@ -9,12 +9,6 @@
 /// default `rustphp` binary is PHP-only and leaves them out.
 pub const PYTHON: bool = cfg!(feature = "python");
 
-// Development builds with `dynamic-linking` take the heavy third-party crates
-// from the rustphp-dylib shared library.
-#[cfg(feature = "dynamic-linking")]
-#[allow(unused_imports)]
-use rustphp_dylib as _;
-
 pub mod a11y;
 mod accessibility_announcements;
 mod accessibility_palette;

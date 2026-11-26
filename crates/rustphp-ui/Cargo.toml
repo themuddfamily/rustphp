@@ -8,9 +8,6 @@ description = "RustPHP IDE: ui"
 
 [features]
 default = ["python"]
-# Development only: link heavy third-party crates from the rustphp-dylib shared
-# library (smaller test executables). Never for release or packaging.
-dynamic-linking = ["dep:rustphp-dylib"]
 # Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
 # not by `cargo test`. Use `--features dev-examples --example <name>`.
 dev-examples = []
@@ -45,7 +42,6 @@ python = [
 native-web-preview = ["dep:wry", "dep:gtk"]
 
 [dependencies]
-rustphp-dylib = { path = "../rustphp-dylib", optional = true }
 wry = { version = "0.57", optional = true }
 flate2 = "1"
 roxmltree = "=0.20.0"
