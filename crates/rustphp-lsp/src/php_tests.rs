@@ -28,11 +28,14 @@ impl Drop for PhpClient {
         let Some(server) = self.server.take() else {
             return;
         };
-        let _ = self.conn.sender.send(lsp_server::Message::Request(lsp_server::Request {
-            id: lsp_server::RequestId::from(i32::MAX),
-            method: "shutdown".into(),
-            params: serde_json::Value::Null,
-        }));
+        let _ = self
+            .conn
+            .sender
+            .send(lsp_server::Message::Request(lsp_server::Request {
+                id: lsp_server::RequestId::from(i32::MAX),
+                method: "shutdown".into(),
+                params: serde_json::Value::Null,
+            }));
         let _ = self.conn.sender.send(lsp_server::Message::Notification(
             lsp_server::Notification::new("exit".into(), serde_json::Value::Null),
         ));

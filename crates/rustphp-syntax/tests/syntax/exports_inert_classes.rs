@@ -1,4 +1,3 @@
-
 use rustphp_syntax::{exports, parse};
 #[test]
 fn inert_public_reexport_classes_preserve_exact_names() {
