@@ -13450,7 +13450,12 @@ impl IdeApp {
                             "Third-party licences",
                         ))
                         .show(ui, |ui| {
-                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                // A readable viewport even while the modal is still
+                                // sized for the collapsed section.
+                                .min_scrolled_height(220.0)
+                                .max_height(260.0)
+                                .show(ui, |ui| {
                                 for (title, text) in help_workspace::third_party_licences() {
                                     ui.strong(title);
                                     ui.monospace(text.as_ref());
@@ -14862,13 +14867,36 @@ fn file_template(kind: &str, file_name: &str) -> String {
     }
 }
 
-const HELP_TEXT: &str = r#"# RustPHP Help
+/// The help's tool-window list and Settings pages for this build (the PHP
+/// tools, or the Python ones with the `python` feature).
+#[cfg(not(feature = "python"))]
+macro_rules! help_build_lines {
+    (tools) => {
+        "Terminal, PHP Console, Run, Debug, Tests, Composer, Services, Git, Find, Problems, TODO, Hierarchy"
+    };
+    (settings) => {
+        "PHP (CLI Interpreters, Composer, Quality Tools), Terminal, Git, Plugins"
+    };
+}
+#[cfg(feature = "python")]
+macro_rules! help_build_lines {
+    (tools) => {
+        "Terminal, Python Console, Run, Debug, Tests, Python Packages, Services, Git, Find, Problems, TODO, Hierarchy"
+    };
+    (settings) => {
+        "Python Interpreter, Terminal, Git, Plugins"
+    };
+}
+const HELP_TEXT: &str = concat!(
+    r#"# RustPHP Help
 
 RustPHP is a PHP IDE written in Rust. The workspace is organized as follows:
 
 - **Project tool window** (left): files, Structure, Bookmarks. Right-click a file or folder for New / Run / Rename / Delete.
 - **Editor** (center): syntax highlighting, completion (`Ctrl+Space`), parameter info (`Ctrl+P`), quick documentation (`Ctrl+Q`), intentions and quick fixes (`Alt+Enter`), refactorings (`Ctrl+Alt+Shift+T`), live templates (`Tab`), inlay hints, sticky lines, soft wrap, splits.
-- **Tool windows** (bottom): Terminal, Python Console, Run, Debug, Tests, Python Packages, Services, Git, Find, Problems, TODO, Hierarchy.
+- **Tool windows** (bottom): "#,
+    help_build_lines!(tools),
+    r#".
 
 ## Running and debugging
 
@@ -14884,10 +14912,13 @@ RustPHP is a PHP IDE written in Rust. The workspace is organized as follows:
 
 ## Settings
 
-`Ctrl+Alt+S` opens Settings: Appearance, Keymap, Editor (General, Font, Color Scheme, Code Style, Inlay Hints, Inspections, Live Templates), Python Interpreter, Terminal, Git, Plugins.
+`Ctrl+Alt+S` opens Settings: Appearance, Keymap, Editor (General, Font, Color Scheme, Code Style, Inlay Hints, Inspections, Live Templates), "#,
+    help_build_lines!(settings),
+    r#".
 
 See `roadmap.md` in the repository for the complete feature list and status.
-"#;
+"#
+);
 
 /// The Tip of the Day texts of this build (PHP tips in RustPHP).
 fn tips() -> &'static [&'static str] {
