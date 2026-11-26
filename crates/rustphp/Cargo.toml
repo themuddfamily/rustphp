@@ -23,6 +23,8 @@ rustphp-ui.workspace = true
 rustphp-pac.workspace = true
 # Secret Service / KWallet keyrings (Linux, BSD), registered with rustphp-secrets in main.
 rustphp-secrets-dbus.workspace = true
+# MongoDB and Redis drivers of the Database tool window, registered in main.
+rustphp-db.workspace = true
 rustphp-lsp.workspace = true
 rustphp-settings.workspace = true
 rustphp-core.workspace = true

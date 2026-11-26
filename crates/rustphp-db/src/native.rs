@@ -1,6 +1,6 @@
 //! Typed native document/key-value sessions. No SQL or provider CLI emulation.
 use crate::workspace::{Dialect, Source};
-use anyhow::{bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -14,12 +14,69 @@ use std::{
 };
 mod mongo;
 mod mongo_document;
-pub use mongo_document::prepare_mongo_document;
 mod mongo_bridge;
 mod redis;
 #[cfg(test)]
 mod tests;
 mod transport;
+/// The MongoDB and Redis drivers, registered by [`install_drivers`]. The `rustphp` binary
+/// installs them at start-up; libraries and tests that never do (the UI's lib tests, say) do
+/// not reference the driver code, so their executables do not link MongoDB, BSON or Redis.
+struct Drivers {
+    connect: fn(&Source, &str, transport::Policy) -> Result<Box<dyn DriverConnection>>,
+    prepare_mongo_document: fn(Value) -> Result<Value>,
+}
+static DRIVERS: std::sync::OnceLock<Drivers> = std::sync::OnceLock::new();
+
+/// Registers the MongoDB and Redis drivers for [`NativeSession`] and
+/// [`prepare_mongo_document`].
+pub fn install_drivers() {
+    let _ = DRIVERS.set(Drivers {
+        connect: connect_driver,
+        prepare_mongo_document: mongo_document::prepare_mongo_document,
+    });
+}
+
+fn drivers() -> Result<&'static Drivers> {
+    DRIVERS
+        .get()
+        .ok_or_else(|| anyhow!("The MongoDB and Redis drivers are not included in this program"))
+}
+
+/// Prepare an insert draft before dispatch. Retain this returned document until
+/// the operation is reconciled, including after cancellation or reconnection.
+/// Reusing its exact `_id` makes an uncertain insert identifiable without
+/// silently issuing a second insert with another generated identity.
+pub fn prepare_mongo_document(value: Value) -> Result<Value> {
+    (drivers()?.prepare_mongo_document)(value)
+}
+
+/// One connected native driver.
+trait DriverConnection {
+    fn request(&mut self, request: NativeRequest) -> Result<NativeEvent>;
+}
+impl DriverConnection for redis::Connection {
+    fn request(&mut self, request: NativeRequest) -> Result<NativeEvent> {
+        redis::request(self, request)
+    }
+}
+impl DriverConnection for mongo::Connection {
+    fn request(&mut self, request: NativeRequest) -> Result<NativeEvent> {
+        mongo::request(self, request)
+    }
+}
+fn connect_driver(
+    source: &Source,
+    secret: &str,
+    policy: transport::Policy,
+) -> Result<Box<dyn DriverConnection>> {
+    Ok(match source.dialect {
+        Dialect::Redis => Box::new(redis::connect(source, secret, policy)?),
+        Dialect::Mongo => Box::new(mongo::connect(source, secret, policy)?),
+        _ => unreachable!(),
+    })
+}
+
 pub const MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_ROWS: usize = 1000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,12 +322,13 @@ impl NativeSession {
         let thread=std::thread::Builder::new().name(format!("native-db-{id}")).spawn(move||{
    let send=|request_id,event|{let _=replies.try_send(NativeReply{session_id:id,source_id:captured.id,request_id,event});};
    let timeout=timeout.clamp(Duration::from_secs(1),Duration::from_secs(60));
-   let connected=(||->Result<Backend>{
+   let connected=(||->Result<Box<dyn DriverConnection>>{
+    let drivers=drivers()?;
     validate_transport(&captured,&cfg,&proxy_env)?;
     ensure!(!state.stop.load(Ordering::Acquire),"Native connection canceled");
     let policy=transport::Policy::capture(captured.clone(),cfg,proxy_env.to_vec(),state.clone(),timeout)?;
     *state.deadline.lock().unwrap_or_else(|e|e.into_inner())=Some(std::time::Instant::now()+timeout);
-    let backend=match captured.dialect{Dialect::Redis=>Ok(Backend::Redis(redis::connect(&captured,&secret,policy)?)),Dialect::Mongo=>Ok(Backend::Mongo(mongo::connect(&captured,&secret,policy)?)),_=>unreachable!()};
+    let backend=(drivers.connect)(&captured,&secret,policy);
     *state.deadline.lock().unwrap_or_else(|e|e.into_inner())=None;
     backend
    })();
@@ -284,7 +342,7 @@ impl NativeSession {
       let event=if state.canceled.load(Ordering::Acquire)==request_id||state.stop.load(Ordering::Acquire){NativeEvent::Error(if mutation{"Request canceled; mutation outcome may be uncertain. Refresh before editing again."}else{"Request canceled"}.into())}else{match result{Ok(event)=>event,Err(error)=>NativeEvent::Error(redact(&format!("{error:#}"),&secret))}};
       state.active.store(0,Ordering::Release);*state.deadline.lock().unwrap_or_else(|e|e.into_inner())=None;send(request_id,event);
      }
-     backend.close();
+     drop(backend);
     },Err(error)=>send(0,NativeEvent::Error(redact(&format!("{error:#}"),&secret))),
    }send(0,NativeEvent::Retired);
   })?;
@@ -378,21 +436,6 @@ impl Drop for NativeSession {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(Retiring { label, thread });
         }
-    }
-}
-enum Backend {
-    Redis(redis::Connection),
-    Mongo(mongo::Connection),
-}
-impl Backend {
-    fn request(&mut self, request: NativeRequest) -> Result<NativeEvent> {
-        match self {
-            Self::Redis(c) => redis::request(c, request),
-            Self::Mongo(c) => mongo::request(c, request),
-        }
-    }
-    fn close(self) {
-        drop(self);
     }
 }
 fn redact(message: &str, secret: &str) -> String {
