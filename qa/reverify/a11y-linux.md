@@ -134,3 +134,22 @@ before Orca registered (load average 45 from other builds); the retry is reporte
 
 Nit: menu items without a shortcut keep a trailing space in their name ("New Project… "). `a11y::menu_item` strips the
 shortcut but does not trim when there is none.
+
+## Follow-up 2026-11-26: re-run on main 3ed62b11 (fix/a11y-followups)
+Same headless setup: Xvfb, `dbus-run-session`, a private `XDG_RUNTIME_DIR`, Orca 46.1. Load average was 12–19 (other agents' builds).
+Two full runs.
+
+| Item | Result | Evidence |
+|---|---|---|
+| Second Escape returns to the editor | PASS (run 1) | In run 1, Escape from the File opener gave "escape, Line 1, column 1 … <?php, Source editor: util.php panel." with the focus on the editor. Run 2 failed: see the freeze-notice finding. |
+| Flat review reads the source lines | PASS (run 2) | The text runs' extents are now valid (`Range 6-24 … rect (x:345, y:211, width:132, height:18)`). Orca speaks "Run actions for line 1 <?php" (gutter label plus source) and "pkg const VALUE = 42;" (the tree row on the same visual line plus source). Run 1 also spoke these, but the harness missed them: its speech parser did not handle multi-line `SPEECH OUTPUT` entries (fixed on this branch). |
+| Menu sanity | PASS | Names are trimmed ("New Project…", "Settings for New Projects…"). F10, Alt+F, Up/Down, Right/Left, submenu, EXPANDED and spoken shortcuts all pass. In run 2 they passed up to the File-level Escape. |
+| Original 27 steps | PASS | Both runs. |
+| Word split, document text | PASS | As before. |
+
+Finding (product bug, not fixed here): the "UI Freeze" notice in `crates/rustphp-ui/src/app/background.rs:432` uses
+`.show_modal(...)`. Whenever the UI stalls (frequent under build load: 319 and 242 "UI Freeze" mentions in Orca's logs) it
+becomes the modal layer, and every widget behind it loses the ability to hold focus. In run 2 it arrived just as Escape was
+pressed in the File menu: the focus went to the window frame and Alt+1 could not refocus anything until the notice
+expired. The same event ended Orca flat review in run 1. A transient informational notice should be modeless
+(`show_modeless`) and must not take the keyboard. With that change, both items pass in a single run.
