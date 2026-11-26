@@ -6,6 +6,32 @@ use once_cell::sync::Lazy;
 
 include!(concat!(env!("OUT_DIR"), "/typeshed_data.rs"));
 
+/// Every bundled stub, decompressed once on first use (the binary carries a deflate blob
+/// instead of ~30 MB of text; see build.rs). Leaked: the stubs live as long as the process.
+static TEXT: Lazy<&'static str> = Lazy::new(|| {
+    use std::io::Read;
+    let mut text = String::with_capacity(BLOB_LEN);
+    flate2::read::DeflateDecoder::new(BLOB)
+        .read_to_string(&mut text)
+        .expect("bundled typeshed blob is valid deflate UTF-8");
+    Box::leak(text.into_boxed_str())
+});
+
+fn table(index: &'static [(&'static str, usize, usize)]) -> Vec<(&'static str, &'static str)> {
+    index
+        .iter()
+        .map(|&(path, offset, len)| (path, &TEXT[offset..offset + len]))
+        .collect()
+}
+
+/// `(relative path, contents)` of every bundled stdlib stub, sorted by path.
+pub static TYPESHED_STDLIB: Lazy<Vec<(&'static str, &'static str)>> =
+    Lazy::new(|| table(STDLIB_INDEX));
+
+/// `(module path, contents)` of every bundled third-party stub, sorted by distribution path.
+pub static TYPESHED_THIRD_PARTY: Lazy<Vec<(&'static str, &'static str)>> =
+    Lazy::new(|| table(THIRD_PARTY_INDEX));
+
 static BY_PATH: Lazy<HashMap<&'static str, &'static str>> =
     Lazy::new(|| TYPESHED_STDLIB.iter().copied().collect());
 
@@ -99,11 +125,12 @@ pub fn top_level_modules() -> impl Iterator<Item = &'static str> {
 
 /// All bundled stub module names (dotted), e.g. for completion.
 pub fn all_modules() -> Vec<String> {
-    let mut v: Vec<String> = TYPESHED_STDLIB
+    // Paths only: no need to decompress the stubs.
+    let mut v: Vec<String> = STDLIB_INDEX
         .iter()
-        .chain(TYPESHED_THIRD_PARTY.iter())
-        .filter(|(p, _)| p.ends_with(".pyi"))
-        .map(|(p, _)| {
+        .chain(THIRD_PARTY_INDEX.iter())
+        .filter(|(p, _, _)| p.ends_with(".pyi"))
+        .map(|(p, _, _)| {
             p.trim_end_matches(".pyi")
                 .trim_end_matches("/__init__")
                 .replace('/', ".")
@@ -117,6 +144,28 @@ pub fn all_modules() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_compressed_blob_holds_every_stub_and_decompresses_once() {
+        let started = std::time::Instant::now();
+        let text: &'static str = *TEXT;
+        let elapsed = started.elapsed();
+        eprintln!(
+            "typeshed: {} compressed bytes -> {} bytes in {:.1} ms",
+            BLOB.len(),
+            text.len(),
+            elapsed.as_secs_f64() * 1000.0
+        );
+        assert_eq!(text.len(), BLOB_LEN);
+        assert!(BLOB.len() < BLOB_LEN / 3);
+        let last = STDLIB_INDEX
+            .iter()
+            .chain(THIRD_PARTY_INDEX)
+            .map(|&(_, o, l)| o + l)
+            .max();
+        assert_eq!(last, Some(BLOB_LEN));
+        assert!(std::ptr::eq(*TEXT, text), "decompressed only once");
+    }
 
     #[test]
     fn finds_stubs() {

@@ -185,6 +185,7 @@ fn configured(dialect: Dialect, port: u16, database: &str) -> Owned {
         std::env::var("RUSTPHP_NATIVE_DISPOSABLE").as_deref(),
         Ok("yes")
     );
+    install_drivers();
     Owned(
         NativeSession::start(
             7,

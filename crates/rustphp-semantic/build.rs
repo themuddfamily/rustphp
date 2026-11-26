@@ -1,10 +1,16 @@
-//! Embeds the bundled typeshed stdlib stubs into the binary.
+//! Embeds the bundled typeshed stubs into the binary as one deflate-compressed blob.
+//!
+//! The stubs are ~30 MB of text, and every executable that links rustphp-semantic with the
+//! `typeshed` feature carried them uncompressed. `src/typeshed.rs` decompresses the blob once,
+//! on first use, and serves `&'static str` slices of it through the same tables as before.
 
 use std::fmt::Write;
+use std::io::Write as _;
 use std::path::Path;
 
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let out_dir = std::env::var("OUT_DIR").unwrap();
     let stdlib = Path::new(&manifest).join("typeshed").join("stdlib");
     println!("cargo:rerun-if-changed={}", stdlib.display());
     // Without the `typeshed` feature (the PHP-only default `rustphp` build) no
@@ -15,24 +21,6 @@ fn main() {
         collect(&stdlib, &stdlib, &mut files);
     }
     files.sort();
-    let mut out = String::new();
-    writeln!(
-        out,
-        "/// `(relative path, contents)` of every bundled stub, sorted by path."
-    )
-    .unwrap();
-    writeln!(out, "pub static TYPESHED_STDLIB: &[(&str, &str)] = &[").unwrap();
-    for rel in &files {
-        let abs = stdlib.join(rel);
-        writeln!(
-            out,
-            "    ({:?}, include_str!({:?})),",
-            rel.replace('\\', "/"),
-            abs.display().to_string()
-        )
-        .unwrap();
-    }
-    writeln!(out, "];").unwrap();
     let third_party = Path::new(&manifest).join("typeshed").join("stubs");
     println!("cargo:rerun-if-changed={}", third_party.display());
     let mut third_files = Vec::new();
@@ -40,7 +28,13 @@ fn main() {
         collect(&third_party, &third_party, &mut third_files);
     }
     third_files.sort();
-    writeln!(out, "pub static TYPESHED_THIRD_PARTY: &[(&str, &str)] = &[").unwrap();
+
+    // (table entry path, source file) in the order of the former tables.
+    let mut stdlib_entries = Vec::new();
+    for rel in &files {
+        stdlib_entries.push((rel.replace('\\', "/"), stdlib.join(rel)));
+    }
+    let mut third_entries = Vec::new();
     for rel in &third_files {
         if !rel.ends_with(".pyi") {
             continue;
@@ -49,17 +43,45 @@ fn main() {
         let Some((_, module_path)) = normalized.split_once('/') else {
             continue;
         };
+        third_entries.push((module_path.to_string(), third_party.join(rel)));
+    }
+
+    let mut blob = Vec::new();
+    let mut out = String::new();
+    for (name, entries) in [
+        ("STDLIB_INDEX", &stdlib_entries),
+        ("THIRD_PARTY_INDEX", &third_entries),
+    ] {
         writeln!(
             out,
-            "    ({:?}, include_str!({:?})),",
-            module_path,
-            third_party.join(rel).display().to_string()
+            "/// `(relative path, offset, length)` in the decompressed blob, sorted by path."
         )
         .unwrap();
+        writeln!(out, "static {name}: &[(&str, usize, usize)] = &[").unwrap();
+        for (path, file) in entries.iter() {
+            let text = std::fs::read_to_string(file).unwrap();
+            writeln!(out, "    ({:?}, {}, {}),", path, blob.len(), text.len()).unwrap();
+            blob.extend_from_slice(text.as_bytes());
+        }
+        writeln!(out, "];").unwrap();
     }
-    writeln!(out, "];").unwrap();
-    let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("typeshed_data.rs");
-    std::fs::write(dest, out).unwrap();
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&blob).unwrap();
+    let compressed = encoder.finish().unwrap();
+    writeln!(out, "/// Length of the decompressed blob.").unwrap();
+    writeln!(out, "const BLOB_LEN: usize = {};", blob.len()).unwrap();
+    writeln!(
+        out,
+        "/// The deflate-compressed concatenation of every bundled stub."
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "static BLOB: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/typeshed.deflate\"));"
+    )
+    .unwrap();
+    std::fs::write(Path::new(&out_dir).join("typeshed.deflate"), compressed).unwrap();
+    std::fs::write(Path::new(&out_dir).join("typeshed_data.rs"), out).unwrap();
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) {

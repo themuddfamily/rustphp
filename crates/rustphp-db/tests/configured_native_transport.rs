@@ -211,6 +211,7 @@ struct Owner {
 impl Owner {
     fn start(source: Source, prefix: &str) -> Self {
         // Do not print driver errors or credentials even on fixture failure.
+        rustphp_db::native::install_drivers();
         let session = NativeSession::start(7, source, setting(prefix, "PASSWORD"), IO_WAIT)
             .unwrap_or_else(|_| panic!("captured native session construction failed"));
         Self {

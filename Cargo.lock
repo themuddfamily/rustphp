@@ -5614,6 +5614,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rustphp-cli",
+ "rustphp-db",
  "rustphp-lsp",
  "rustphp-pac",
  "rustphp-run",
@@ -6170,6 +6171,7 @@ dependencies = [
 name = "rustphp-semantic"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "indexmap",
  "log",
  "once_cell",

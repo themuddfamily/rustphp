@@ -11,6 +11,9 @@ default = []
 # Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
 # not by `cargo test`. Use `--features dev-examples --example <name>`.
 dev-examples = []
+# The ignored real-Redis widget acceptance test: registers the MongoDB/Redis drivers, which
+# the ordinary UI test executable does not link. Use with the test's environment variables.
+native-db-acceptance = []
 # Python-only subsystems (PyCharm heritage): Jupyter notebooks, the bundled
 # typeshed stubs and every Python tool window, settings page, action, file
 # template and interpreter widget. The `rustphp` binary leaves it off.

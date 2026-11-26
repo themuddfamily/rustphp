@@ -15,6 +15,8 @@ fn main() -> ExitCode {
     rustphp_cli::diagnostics::install_panic_hook();
     // PAC proxy mode evaluates scripts with this engine in every mode (IDE, LSP, CLI).
     rustphp_pac::install();
+    // MongoDB and Redis sessions of the Database tool window.
+    rustphp_db::native::install_drivers();
     // The password safe's D-Bus keyrings (Secret Service, KWallet) on Linux and the BSDs.
     #[cfg(all(unix, not(target_os = "macos")))]
     rustphp_secrets_dbus::install();

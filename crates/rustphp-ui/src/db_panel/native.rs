@@ -1580,9 +1580,13 @@ mod configured_tests {
             f.retire();
         }
     }
+    // Needs the real Redis driver: `--features native-db-acceptance` registers it, so the
+    // UI's ordinary test executable does not link the MongoDB/Redis drivers.
+    #[cfg(feature = "native-db-acceptance")]
     #[test]
-    #[ignore = "requires RUSTPHP_NATIVE_UI_ADMITTED=1 and absolute RUSTPHP_TEST_REDIS_SERVER; owns a fresh authenticated loopback server; run this selector alone"]
+    #[ignore = "requires --features native-db-acceptance, RUSTPHP_NATIVE_UI_ADMITTED=1 and absolute RUSTPHP_TEST_REDIS_SERVER; owns a fresh authenticated loopback server; run this selector alone"]
     fn configured_owned_redis_widgets_preserve_binary_cas_readonly_and_retirement() {
+        rustphp_db::native::install_drivers();
         let binary = admitted("RUSTPHP_TEST_REDIS_SERVER");
         let _net = NetGuard::direct();
         let mut f = Fixture::new();

@@ -1,11 +1,8 @@
 use super::*;
 use mongodb::bson::{oid::ObjectId, Bson};
 
-/// Prepare an insert draft before dispatch. Retain this returned document until
-/// the operation is reconciled, including after cancellation or reconnection.
-/// Reusing its exact `_id` makes an uncertain insert identifiable without
-/// silently issuing a second insert with another generated identity.
-pub fn prepare_mongo_document(value: Value) -> Result<Value> {
+/// The registered implementation of [`super::prepare_mongo_document`].
+pub(super) fn prepare_mongo_document(value: Value) -> Result<Value> {
     let mut document = mongo::document(value)?;
     if !document.contains_key("_id") {
         document.insert("_id", ObjectId::new());

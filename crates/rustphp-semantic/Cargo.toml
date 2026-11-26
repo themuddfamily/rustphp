@@ -19,9 +19,11 @@ dev-examples = []
 python = ["typeshed", "rustphp-syntax/python", "rustphp-index/python"]
 # Embeds the bundled typeshed Python stubs (~30 MB). Python-only; the default
 # `rustphp` binary leaves it off (see the `python` feature of rustphp-ui).
-typeshed = []
+typeshed = ["dep:flate2"]
 
 [dependencies]
+# Decompresses the bundled typeshed blob (typeshed feature; see build.rs).
+flate2 = { version = "1", optional = true }
 rustphp-core.workspace = true
 rustphp-syntax.workspace = true
 rustphp-text.workspace = true
@@ -57,3 +59,7 @@ required-features = ["dev-examples"]
 [[example]]
 name = "php_semantic_corpus"
 required-features = ["dev-examples"]
+
+[build-dependencies]
+# Compresses the bundled typeshed stubs into one blob (build.rs).
+flate2 = "1"
