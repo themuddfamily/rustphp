@@ -13,7 +13,6 @@ serde_json.workspace = true
 dirs.workspace = true
 anyhow.workspace = true
 log.workspace = true
-indexmap.workspace = true
 roxmltree = "0.21.1"
 
 [dev-dependencies]

@@ -6,9 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Jupyter notebook support (.ipynb model, .py conversion, cell execution through the console backend)"
 
+[features]
+# The crate is Python-only (Jupyter kernels, debugpy). Without `python` it is
+# empty, so PHP-only workspace builds do not switch Python on in
+# rustphp-console / rustphp-debug and their dependents.
+default = ["python"]
+python = ["rustphp-console/python", "rustphp-debug/python"]
+
 [dependencies]
 rustphp-core.workspace = true
-rustphp-console = { workspace = true, features = ["python"] }
+rustphp-console.workspace = true
 crossbeam-channel.workspace = true
 libc.workspace = true
 url.workspace = true
@@ -20,6 +27,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
-rustphp-debug = { workspace = true, features = ["python"] }
+rustphp-debug.workspace = true
 which.workspace = true
 tempfile.workspace = true

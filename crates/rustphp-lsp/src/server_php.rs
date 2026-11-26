@@ -83,8 +83,9 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
     let state = php::PhpState::new(settings.code_style.php.clone(), cache.clone());
     state.configure_client(&init.capabilities, &settings);
     let (index_tx, index_rx) = crossbeam_channel::unbounded();
+    let background = crate::background::Background::default();
     if let Some(root) = &root {
-        load_index(&state, root, &settings, &index_tx);
+        load_index(&background, &state, root, &settings, &index_tx);
     }
     let (fs_tx, fs_rx) = crossbeam_channel::unbounded();
     let folders = init
@@ -111,6 +112,7 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
         enc,
         index_tx,
         shutdown: false,
+        background,
     };
     server.rebind_watcher();
     server.main_loop(&connection.receiver, &index_rx, &fs_rx)
@@ -126,7 +128,13 @@ fn initial_root(init: &InitializeParams) -> Option<PathBuf> {
         .or_else(|| init.root_path.as_ref().map(PathBuf::from))
 }
 
-fn load_index(state: &Arc<php::PhpState>, root: &Path, settings: &Settings, done: &Sender<()>) {
+fn load_index(
+    background: &crate::background::Background,
+    state: &Arc<php::PhpState>,
+    root: &Path,
+    settings: &Settings,
+    done: &Sender<()>,
+) {
     state.set_action_root(Some(root));
     let (state, root, settings, done) = (
         state.clone(),
@@ -134,10 +142,13 @@ fn load_index(state: &Arc<php::PhpState>, root: &Path, settings: &Settings, done
         settings.clone(),
         done.clone(),
     );
-    std::thread::spawn(move || {
+    let loaded = background.spawn("rustphp-lsp-php-index", move || {
         state.load_project(&root, &settings);
         let _ = done.send(());
     });
+    if let Err(error) = loaded {
+        log::error!("lsp: cannot start the PHP index thread: {error}");
+    }
 }
 
 type WatchChanges = (u64, Vec<(PathBuf, lsp_types::FileChangeType)>);
@@ -217,6 +228,16 @@ struct PhpServer {
     enc: Encoding,
     index_tx: Sender<()>,
     shutdown: bool,
+    /// Index loads still running; drained when the server drops.
+    background: crate::background::Background,
+}
+
+impl Drop for PhpServer {
+    /// Index loads write the index and stub caches: let them finish before the
+    /// owner of the cache directory moves on (crate::background).
+    fn drop(&mut self) {
+        self.background.wait_idle(crate::background::DRAIN_LIMIT);
+    }
 }
 
 impl PhpServer {
@@ -246,7 +267,13 @@ impl PhpServer {
 
     fn reload(&self) {
         if let Some(root) = &self.root {
-            load_index(&self.state, root, &self.settings, &self.index_tx);
+            load_index(
+                &self.background,
+                &self.state,
+                root,
+                &self.settings,
+                &self.index_tx,
+            );
         }
     }
 

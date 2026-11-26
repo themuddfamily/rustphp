@@ -1,7 +1,8 @@
 //! Unit tests never touch the user's configuration: before any test runs, an
 //! unset `RUSTPHP_CONFIG_DIR` points at a per-process directory under the temp
 //! directory (`$TMPDIR/rustphp-ui-tests/config-<pid>`), so every
-//! `Settings::save` and index write of a test stays private. A test, or the
+//! `Settings::save` and index write of a test stays private; the directory is
+//! removed when the test process exits. A test, or the
 //! caller of `cargo test`, that sets `RUSTPHP_CONFIG_DIR` explicitly keeps it.
 
 use std::path::{Path, PathBuf};
@@ -51,6 +52,19 @@ extern "C" fn isolate_config_dir() {
     // Runs before `main`, while the process is still single-threaded.
     std::env::set_var("RUSTPHP_CONFIG_DIR", config_dir(std::process::id()));
     ISOLATED.store(true, Ordering::SeqCst);
+    // The test harness ends with `exit`: remove this process's directory then
+    // (the stale sweep above still covers killed or crashed runs).
+    #[cfg(unix)]
+    // SAFETY: registers a plain `extern "C"` function with no arguments.
+    unsafe {
+        libc::atexit(remove_own_config_dir);
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn remove_own_config_dir() {
+    let _ = std::fs::remove_dir_all(config_dir(std::process::id()));
+    let _ = std::fs::remove_dir(root());
 }
 
 // A static initializer (what the `ctor` crate does), so no test can save

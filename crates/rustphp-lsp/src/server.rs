@@ -69,10 +69,11 @@ type Job = Box<dyn FnOnce() + Send + 'static>;
 /// Worker threads for requests and diagnostics.
 struct Pool {
     tx: Sender<Job>,
+    background: crate::background::Background,
 }
 
 impl Pool {
-    fn new(threads: usize) -> Self {
+    fn new(threads: usize, background: crate::background::Background) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded::<Job>();
         for i in 0..threads {
             let rx: Receiver<Job> = rx.clone();
@@ -89,11 +90,15 @@ impl Pool {
                 log::error!("lsp: cannot start a worker thread: {e}");
             }
         }
-        Self { tx }
+        Self { tx, background }
     }
 
     fn spawn(&self, job: impl FnOnce() + Send + 'static) {
-        let _ = self.tx.send(Box::new(job));
+        let guard = self.background.track();
+        let _ = self.tx.send(Box::new(move || {
+            let _guard = guard;
+            job();
+        }));
     }
 }
 
@@ -121,6 +126,8 @@ struct Server {
     stubs: Arc<StubDir>,
     problems: Arc<HashMap<PathBuf, (i32, Arc<FileProblems>)>>,
     pool: Pool,
+    /// Pool jobs and threads still running; drained when the server drops.
+    background: crate::background::Background,
     task_tx: Sender<Task>,
     pending: HashMap<RequestId, (CancellationToken, u64)>,
     diag_due: HashMap<PathBuf, Instant>,
@@ -204,6 +211,14 @@ fn initial_folders(init: &InitializeParams) -> Vec<PathBuf> {
         .collect()
 }
 
+impl Drop for Server {
+    /// Background jobs write the index and stub caches: let them finish
+    /// before the owner of the cache directory moves on (crate::background).
+    fn drop(&mut self) {
+        self.background.wait_idle(crate::background::DRAIN_LIMIT);
+    }
+}
+
 impl Server {
     fn new(
         sender: Sender<Message>,
@@ -236,6 +251,7 @@ impl Server {
             options.stub_dir.unwrap_or_else(StubDir::default_location),
         ));
         let (task_tx, task_rx) = crossbeam_channel::unbounded();
+        let background = crate::background::Background::default();
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2)
@@ -269,7 +285,8 @@ impl Server {
             index: Arc::new(SymbolIndex::new(enc)),
             stubs,
             problems: Arc::new(HashMap::new()),
-            pool: Pool::new(threads),
+            pool: Pool::new(threads, background.clone()),
+            background,
             task_tx,
             pending: HashMap::new(),
             diag_due: HashMap::new(),
@@ -1090,15 +1107,13 @@ impl Server {
         let choice = self.config.interpreter.clone();
         let settings = self.config.settings.clone();
         let tx = self.task_tx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("rustphp-lsp-interpreters".into())
-            .spawn(move || {
-                let info = catch_unwind(AssertUnwindSafe(|| {
-                    project::discover_interpreter(&model, &choice, &settings)
-                }))
-                .unwrap_or(None);
-                let _ = tx.send(Task::Interpreter { generation, info });
-            });
+        let spawned = self.background.spawn("rustphp-lsp-interpreters", move || {
+            let info = catch_unwind(AssertUnwindSafe(|| {
+                project::discover_interpreter(&model, &choice, &settings)
+            }))
+            .unwrap_or(None);
+            let _ = tx.send(Task::Interpreter { generation, info });
+        });
         if spawned.is_err() {
             self.interpreter_ready = true;
         }

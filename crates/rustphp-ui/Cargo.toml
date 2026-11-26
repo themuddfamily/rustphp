@@ -19,6 +19,7 @@ native-db-acceptance = []
 # template and interpreter widget. The `rustphp` binary leaves it off.
 python = [
     "dep:rustphp-notebook",
+    "rustphp-notebook/python",
     "rustphp-semantic/python",
     "rustphp-refactor/python",
     "rustphp-search/python",

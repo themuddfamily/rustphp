@@ -42,7 +42,6 @@ rayon = "1"
 unicode-normalization = "=0.1.22"
 
 [dev-dependencies]
-pretty_assertions.workspace = true
 tempfile.workspace = true
 
 [[test]]

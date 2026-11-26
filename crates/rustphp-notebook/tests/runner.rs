@@ -1,4 +1,5 @@
 //! End-to-end cell execution against the system `python3` (each test is skipped when it is missing).
+#![cfg(feature = "python")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

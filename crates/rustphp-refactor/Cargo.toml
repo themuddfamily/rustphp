@@ -21,5 +21,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 rustphp-text.workspace = true
-pretty_assertions.workspace = true
 tempfile.workspace = true

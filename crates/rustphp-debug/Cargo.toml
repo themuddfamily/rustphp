@@ -20,7 +20,6 @@ rustphp-run.workspace = true
 rustphp-text.workspace = true
 rustphp-net.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
-serde.workspace = true
 serde_json.workspace = true
 crossbeam-channel.workspace = true
 log.workspace = true
