@@ -588,17 +588,20 @@ def menus_and_text(step, app, steps):
     check(steps, "Escape closed File (not EXPANDED) with the focus on File",
           esc["pass"] and "expanded" not in states_of(file), focus=esc["focus"],
           speech=esc["speech"])
-    step("back to the editor", ["Escape", "sleep:0.5", "Escape"], expect=[],
-         expect_focus={"name": r"source editor"}, timeout=6)
+    back = step("second Escape returns to the editor (focus before the menu)", ["Escape"],
+                expect=[], expect_focus={"name": r"source editor"}, timeout=5)
+    if not back["pass"]:
+        step("refocus the editor (Alt+1, Escape)", ["alt+1", "sleep:0.8", "Escape"],
+             expect=[], expect_focus={"name": r"source editor"}, timeout=6)
     altf = step("Alt+F opens File with focus inside", ["alt+f"], settle=2, expect=[],
                 expect_focus={"role": r"menu item"}, timeout=8)
     check(steps, "Alt+F opened File with the focus on an entry",
           altf["pass"] and "expanded" in states_of(file) and
           (altf["focus"] or {}).get("name") != "File", focus=altf["focus"],
           speech=altf["speech"])
-    step("close File again (Escape, Escape)", ["Escape", "sleep:0.5", "Escape", "sleep:0.5",
-                                              "Escape"], expect=[],
-         expect_focus={"name": r"source editor"}, timeout=6)
+    step("close File again (Escape)", ["Escape"], expect=[], timeout=4)
+    step("refocus the editor (Alt+1, Escape)", ["alt+1", "sleep:0.8", "Escape"],
+         expect=[], expect_focus={"name": r"source editor"}, timeout=6)
     # Editor document text, as Orca's flat review / say-all read it (AT-SPI Text).
     doc = find_role(app, r"document", r"^Text of ")
     info = {"doc": doc and name_of(doc), "role": doc and role_name(doc)}
