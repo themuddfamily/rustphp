@@ -354,6 +354,16 @@ impl NodeWrapper<'_> {
             atspi_state.insert(State::Enabled | State::Sensitive);
         }
 
+        // RustPHP patch: menus and other popup openers. AT-SPI has no
+        // has-popup state; an opener (or any node with an expanded state) is
+        // EXPANDABLE, and EXPANDED while open.
+        if state.data().is_expanded().is_some() || state.has_popup().is_some() {
+            atspi_state.insert(State::Expandable);
+        }
+        if state.data().is_expanded() == Some(true) {
+            atspi_state.insert(State::Expanded);
+        }
+
         if self.is_focused() {
             atspi_state.insert(State::Focused);
         }
@@ -490,6 +500,19 @@ impl NodeWrapper<'_> {
         } else {
             ""
         })
+    }
+
+    /// RustPHP patch: the AT-SPI key binding of action `index`, from the
+    /// node's AccessKit keyboard shortcut (see [`crate::key_binding`]).
+    fn get_key_binding(&self, index: i32) -> String {
+        if index != 0 || !self.0.is_clickable(&filter) {
+            return String::new();
+        }
+        self.0
+            .data()
+            .keyboard_shortcut()
+            .map(crate::key_binding::from_shortcut)
+            .unwrap_or_default()
     }
 
     fn raw_bounds_and_transform(&self) -> (Option<Rect>, Affine) {
@@ -969,6 +992,15 @@ impl PlatformNode {
         })
     }
 
+    /// RustPHP patch: the key binding of action `index` (AT-SPI
+    /// `Action.GetKeyBinding`).
+    pub fn action_key_binding(&self, index: i32) -> Result<String> {
+        self.resolve(|node| {
+            let wrapper = NodeWrapper(&node);
+            Ok(wrapper.get_key_binding(index))
+        })
+    }
+
     pub fn n_actions(&self) -> Result<i32> {
         self.resolve(|node| {
             let wrapper = NodeWrapper(&node);
@@ -992,7 +1024,7 @@ impl PlatformNode {
                 actions.push(AtspiAction {
                     localized_name: wrapper.get_action_name(i as i32),
                     description: "".into(),
-                    key_binding: "".into(),
+                    key_binding: wrapper.get_key_binding(i as i32),
                 });
             }
             Ok(actions)
@@ -1801,4 +1833,68 @@ impl Hash for PlatformRoot {
 pub enum NodeIdOrRoot {
     Node(NodeId),
     Root,
+}
+
+#[cfg(test)]
+mod rustphp_patch_tests {
+    //! RustPHP patch: popup/expanded states and action key bindings.
+    use super::NodeWrapper;
+    use accesskit::{Action, HasPopup, Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+    use atspi_common::State;
+
+    fn tree(expanded: Option<bool>, popup: bool, shortcut: Option<&str>) -> accesskit_consumer::Tree {
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![NodeId(1)]);
+        let mut item = Node::new(Role::MenuItem);
+        item.set_label("File");
+        item.add_action(Action::Click);
+        if let Some(e) = expanded {
+            item.set_expanded(e);
+        }
+        if popup {
+            item.set_has_popup(HasPopup::Menu);
+        }
+        if let Some(s) = shortcut {
+            item.set_keyboard_shortcut(s);
+        }
+        accesskit_consumer::Tree::new(
+            TreeUpdate {
+                nodes: vec![(NodeId(0), root), (NodeId(1), item)],
+                tree: Some(Tree::new(NodeId(0))),
+                tree_id: TreeId::ROOT,
+                focus: NodeId(0),
+            },
+            true,
+        )
+    }
+
+    fn with_item<R>(tree: &accesskit_consumer::Tree, f: impl FnOnce(&NodeWrapper) -> R) -> R {
+        let node = tree.state().node_by_id(NodeId(1)).expect("item");
+        f(&NodeWrapper(&node))
+    }
+
+    #[test]
+    fn popup_openers_are_expandable_and_expanded_while_open() {
+        let closed = tree(Some(false), true, None);
+        let states = with_item(&closed, |w| w.state(true));
+        assert!(states.contains(State::Expandable));
+        assert!(!states.contains(State::Expanded));
+        let open = tree(Some(true), true, None);
+        let states = with_item(&open, |w| w.state(true));
+        assert!(states.contains(State::Expandable) && states.contains(State::Expanded));
+        let popup_only = tree(None, true, None);
+        assert!(with_item(&popup_only, |w| w.state(true)).contains(State::Expandable));
+        let plain = tree(None, false, None);
+        let states = with_item(&plain, |w| w.state(true));
+        assert!(!states.contains(State::Expandable) && !states.contains(State::Expanded));
+    }
+
+    #[test]
+    fn action_key_binding_comes_from_the_keyboard_shortcut() {
+        let t = tree(None, false, Some("Ctrl+S"));
+        assert_eq!(with_item(&t, |w| w.get_key_binding(0)), ";;<Control>s");
+        assert_eq!(with_item(&t, |w| w.get_key_binding(1)), "");
+        let none = tree(None, false, None);
+        assert_eq!(with_item(&none, |w| w.get_key_binding(0)), "");
+    }
 }

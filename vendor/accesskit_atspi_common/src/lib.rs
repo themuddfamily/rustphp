@@ -10,6 +10,7 @@ mod context;
 mod error;
 mod events;
 mod filters;
+pub mod key_binding;
 mod node;
 mod rect;
 #[cfg(feature = "simplified-api")]
