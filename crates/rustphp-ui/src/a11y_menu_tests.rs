@@ -16,7 +16,7 @@ fn run(
         },
         |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                super::menu_bar(ui, "Main menu");
+                super::menu_bar(ui, "Main menu", true);
                 let ui = &mut crate::i18n::LocalizedUi::new(ui);
                 let file = ui.menu_button("File", |ui| {
                     let save = ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S"));

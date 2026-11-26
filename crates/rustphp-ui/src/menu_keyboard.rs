@@ -1,0 +1,291 @@
+//! Keyboard navigation inside menus, following desktop conventions.
+//!
+//! egui opens menus from the keyboard (Enter/Space on a focused opener, an
+//! AccessKit click, the Alt+letter mnemonics) but leaves the focus where it
+//! was, so arrow keys moved the editor caret behind an open menu. Every menu
+//! opener and entry of the IDE goes through [`crate::a11y`], which records them
+//! here; this module then:
+//!
+//! - moves the focus to the first entry when a menu opens from the keyboard,
+//!   an assistive technology or F10 (pointer-opened menus keep the focus);
+//! - Up/Down (and Tab/Shift+Tab) move between entries, wrapping; Home/End go
+//!   to the first/last entry;
+//! - Right opens a focused submenu (focus on its first entry), otherwise moves
+//!   to the next top-level menu; Left closes a submenu back to its opener,
+//!   otherwise moves to the previous top-level menu;
+//! - Enter/Space activate the entry (egui's click), and on a submenu opener
+//!   also move into the submenu;
+//! - Escape closes only the innermost menu and focuses its opener.
+//!
+//! AccessKit focus follows egui's focus, so screen readers announce each entry.
+//! Entries are recorded per pass; navigation uses the previous pass where the
+//! current one is not complete yet (top-level order, Escape).
+use egui::containers::menu::{find_menu_root, MenuState, SubMenu};
+use egui::{Context, FocusDirection, Id, Key, Modifiers, Popup};
+use std::collections::HashMap;
+
+/// One open menu (a popup), keyed by its menu root id.
+#[derive(Clone, Debug, Default)]
+struct Menu {
+    /// The entry that opened it.
+    opener: Option<Id>,
+    /// The menu holding the opener; `None` for a top-level menu.
+    parent: Option<Id>,
+    /// The popup id of a top-level menu.
+    popup: Option<Id>,
+    /// Focusable entries in order.
+    entries: Vec<Id>,
+    /// Entries that open a submenu, with that submenu's id in egui's menu state.
+    submenus: Vec<(Id, Id)>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Pass {
+    menus: HashMap<Id, Menu>,
+    /// Top-level openers of the menu bar with their popup ids, in order.
+    bar: Vec<(Id, Id)>,
+    /// The focus seen while menus were drawn.
+    focus: Option<Id>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Nav {
+    pass: u64,
+    prev: Pass,
+    cur: Pass,
+    /// Move the focus into the menu of this opener once it is shown.
+    focus_into: Option<Id>,
+}
+
+fn nav_id() -> Id {
+    Id::new("rustphp-menu-keyboard")
+}
+
+fn with_nav<R>(ctx: &Context, f: impl FnOnce(&mut Nav) -> R) -> R {
+    let pass = ctx.cumulative_pass_nr();
+    let mut nav: Nav = ctx.data_mut(|d| d.get_temp(nav_id())).unwrap_or_default();
+    if nav.pass != pass {
+        nav.prev = std::mem::take(&mut nav.cur);
+        nav.pass = pass;
+        escape(ctx, &mut nav);
+    }
+    let r = f(&mut nav);
+    ctx.data_mut(|d| d.insert_temp(nav_id(), nav));
+    r
+}
+
+fn focus(ctx: &Context, id: Id) {
+    ctx.memory_mut(|m| {
+        m.request_focus(id);
+        m.move_focus(FocusDirection::None);
+    });
+}
+
+/// Escape at the start of a pass, before any popup sees it: closes only the
+/// innermost menu that held the focus and focuses its opener.
+fn escape(ctx: &Context, nav: &mut Nav) {
+    let Some(focused) = nav.prev.focus else {
+        return;
+    };
+    let Some((_, menu)) = nav
+        .prev
+        .menus
+        .iter()
+        .find(|(_, m)| m.entries.contains(&focused))
+    else {
+        return;
+    };
+    let menu = menu.clone();
+    if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        return;
+    }
+    match menu.parent {
+        Some(parent) => MenuState::from_id(ctx, parent, |s| s.open_item = None),
+        None => {
+            if let Some(popup) = menu.popup {
+                Popup::close_id(ctx, popup);
+            }
+        }
+    }
+    if let Some(opener) = menu.opener {
+        focus(ctx, opener);
+    }
+    nav.focus_into = None;
+}
+
+/// Starts a pass for the menu bar `ui`; F10 opens its first menu with the
+/// focus on the first entry when `f10` (the key is not bound otherwise).
+pub(crate) fn bar(ui: &egui::Ui, f10: bool) {
+    let ctx = ui.ctx();
+    with_nav(ctx, |nav| {
+        if f10 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F10)) {
+            if let Some((opener, popup)) = nav.prev.bar.first().copied() {
+                Popup::open_id(ctx, popup);
+                focus(ctx, opener);
+                nav.focus_into = Some(opener);
+            }
+        }
+    });
+}
+
+/// The menu root of `ui` when it is inside a menu.
+pub(crate) fn menu_of(ui: &egui::Ui) -> Option<Id> {
+    egui::menu::is_in_menu(ui).then(|| find_menu_root(ui).id)
+}
+
+/// Records a focusable entry (`resp`) of the menu `ui` is in.
+pub(crate) fn entry(ui: &egui::Ui, resp: &egui::Response) {
+    let Some(menu) = menu_of(ui) else {
+        return;
+    };
+    if !resp.enabled() {
+        return;
+    }
+    with_nav(ui.ctx(), |nav| {
+        let entries = &mut nav.cur.menus.entry(menu).or_default().entries;
+        if !entries.contains(&resp.id) {
+            entries.push(resp.id);
+        }
+    });
+}
+
+/// A menu's content `Ui`, at the start of its content: returns its menu root.
+pub(crate) fn content(ui: &egui::Ui) -> Id {
+    let root = find_menu_root(ui).id;
+    with_nav(ui.ctx(), |nav| {
+        nav.cur.menus.entry(root).or_default();
+    });
+    root
+}
+
+/// After a menu opener was shown: `parent` is the menu holding it (`None` on
+/// the bar or outside menus), `bar` whether it sits on a menu bar and `open`
+/// the root of its menu when that is shown this pass.
+pub(crate) fn opener(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    parent: Option<Id>,
+    bar: bool,
+    open: Option<Id>,
+) {
+    let ctx = ui.ctx();
+    with_nav(ctx, |nav| {
+        let submenu = SubMenu::id_from_widget_id(resp.id);
+        let popup = Popup::default_response_id(resp);
+        if let Some(parent) = parent {
+            let p = nav.cur.menus.entry(parent).or_default();
+            if resp.enabled() && !p.entries.contains(&resp.id) {
+                p.entries.push(resp.id);
+            }
+            p.submenus.push((resp.id, submenu));
+        } else if bar {
+            nav.cur.bar.push((resp.id, popup));
+        }
+        if let Some(root) = open {
+            let was_open = nav.prev.menus.values().any(|m| m.opener == Some(resp.id));
+            let menu = nav.cur.menus.entry(root).or_default();
+            menu.opener = Some(resp.id);
+            menu.parent = parent;
+            menu.popup = parent.is_none().then_some(popup);
+            // Opened this pass without the pointer on the opener: by a
+            // mnemonic or F10 (the opener has the focus), Enter/Space or an
+            // assistive-technology click.
+            let by_keyboard =
+                !was_open && !resp.hovered() && (resp.has_focus() || resp.clicked());
+            if let Some(first) = menu.entries.first().copied() {
+                if nav.focus_into == Some(resp.id) || by_keyboard {
+                    focus(ctx, first);
+                    nav.focus_into = None;
+                }
+            }
+            keys(ctx, nav, root);
+        }
+        nav.cur.focus = ctx.memory(|m| m.focused());
+    });
+}
+
+fn top_level(nav: &Nav, mut root: Id) -> Option<&Menu> {
+    for _ in 0..16 {
+        let menu = nav.cur.menus.get(&root)?;
+        match menu.parent {
+            Some(p) => root = p,
+            None => return Some(menu),
+        }
+    }
+    None
+}
+
+/// Switches to the top-level menu `step` places from the one holding `root`.
+fn switch_top(ctx: &Context, nav: &mut Nav, root: Id, step: isize) {
+    let Some(opener) = top_level(nav, root).and_then(|m| m.opener) else {
+        return;
+    };
+    let bar = if nav.prev.bar.is_empty() {
+        nav.cur.bar.clone()
+    } else {
+        nav.prev.bar.clone()
+    };
+    let Some(at) = bar.iter().position(|(o, _)| *o == opener) else {
+        return;
+    };
+    let n = bar.len() as isize;
+    let (next, popup) = bar[(at as isize + step).rem_euclid(n) as usize];
+    Popup::open_id(ctx, popup);
+    focus(ctx, next);
+    nav.focus_into = Some(next);
+}
+
+/// Handles navigation keys while the focus is on an entry of menu `root`.
+fn keys(ctx: &Context, nav: &mut Nav, root: Id) {
+    let Some(menu) = nav.cur.menus.get(&root).cloned() else {
+        return;
+    };
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return;
+    };
+    let Some(at) = menu.entries.iter().position(|e| *e == focused) else {
+        return;
+    };
+    let n = menu.entries.len();
+    let pressed = |mods: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(mods, key));
+    let submenu = menu
+        .submenus
+        .iter()
+        .find(|(e, _)| *e == focused)
+        .map(|(_, s)| *s);
+    if pressed(Modifiers::NONE, Key::ArrowDown) || pressed(Modifiers::NONE, Key::Tab) {
+        focus(ctx, menu.entries[(at + 1) % n]);
+    } else if pressed(Modifiers::NONE, Key::ArrowUp) || pressed(Modifiers::SHIFT, Key::Tab) {
+        focus(ctx, menu.entries[(at + n - 1) % n]);
+    } else if pressed(Modifiers::NONE, Key::Home) {
+        focus(ctx, menu.entries[0]);
+    } else if pressed(Modifiers::NONE, Key::End) {
+        focus(ctx, menu.entries[n - 1]);
+    } else if pressed(Modifiers::NONE, Key::ArrowRight) {
+        match submenu {
+            Some(id) => {
+                MenuState::from_id(ctx, root, |s| s.open_item = Some(id));
+                nav.focus_into = Some(focused);
+                ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+            }
+            None => switch_top(ctx, nav, root, 1),
+        }
+    } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
+        match (menu.parent, menu.opener) {
+            (Some(parent), Some(opener)) => {
+                MenuState::from_id(ctx, parent, |s| s.open_item = None);
+                focus(ctx, opener);
+            }
+            _ => switch_top(ctx, nav, root, -1),
+        }
+    } else if submenu.is_some()
+        && ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))
+    {
+        // egui opens the submenu on this click; move into it once shown.
+        nav.focus_into = Some(focused);
+    }
+}
+
+#[cfg(test)]
+#[path = "menu_keyboard_tests.rs"]
+mod tests;
