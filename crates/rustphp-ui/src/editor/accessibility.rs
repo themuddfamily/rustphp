@@ -290,7 +290,11 @@ fn run_geometry(
     chunk: usize,
     geometry: &LineGeometry,
 ) -> (egui::Rect, Option<(Vec<f32>, Vec<f32>)>) {
-    let Some(columns) = geometry.columns.as_ref().filter(|c| c.len() > runs.start + runs.len) else {
+    let Some(columns) = geometry
+        .columns
+        .as_ref()
+        .filter(|c| c.len() > runs.start + runs.len)
+    else {
         return (geometry.rect, None);
     };
     let first = runs.start + chunk * RUN_CHARS;
@@ -355,7 +359,9 @@ fn text(
     for (index, runs) in cache.lines.iter().enumerate() {
         let painted = geometry.iter().find(|g| g.line == first + index);
         for chunk in 0..runs.runs.len() {
-            let Some((id, node)) = nodes.next() else { break };
+            let Some((id, node)) = nodes.next() else {
+                break;
+            };
             let placed = painted.map(|g| run_geometry(runs, chunk, g));
             ctx.accesskit_node_builder(*id, |n| {
                 *n = node.clone();

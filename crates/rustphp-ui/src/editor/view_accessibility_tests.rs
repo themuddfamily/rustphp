@@ -201,9 +201,9 @@ fn editor_exposes_php_text_runs_with_caret_selection_under_the_editor() {
             value.len()
         );
     }
-    // Words of line 2: function, greet, string, name, string.
+    // Words of line 2: function, greet, (, string, $name, ), :, string.
     let line2 = &runs[1];
-    assert_eq!(line2.word_starts(), &[0, 9, 15, 23, 30]);
+    assert_eq!(line2.word_starts(), &[0, 9, 14, 15, 22, 27, 28, 30]);
     // Caret at the end of line 2 (after ArrowDown, End): collapsed selection.
     let sel = doc.text_selection().expect("text selection");
     assert_eq!(sel.anchor, sel.focus);
@@ -300,7 +300,11 @@ fn text_run<'a>(
     line: usize,
 ) -> Option<&'a egui::accesskit::Node> {
     let id = view.id.with(("a11y-text-run", line, 0usize)).accesskit_id();
-    update.nodes.iter().find(|(n, _)| *n == id).map(|(_, node)| node)
+    update
+        .nodes
+        .iter()
+        .find(|(n, _)| *n == id)
+        .map(|(_, node)| node)
 }
 
 fn words(node: &egui::accesskit::Node) -> Vec<String> {
@@ -311,7 +315,11 @@ fn words(node: &egui::accesskit::Node) -> Vec<String> {
         .enumerate()
         .map(|(i, &start)| {
             let end = starts.get(i + 1).copied().unwrap_or(chars.len());
-            chars[start..end].iter().collect::<String>().trim_end().to_string()
+            chars[start..end]
+                .iter()
+                .collect::<String>()
+                .trim_end()
+                .to_string()
         })
         .collect()
 }
@@ -329,7 +337,10 @@ fn php_text_runs_split_words_at_operators_and_punctuation() {
     assert_eq!(line(1), vec!["const", "VALUE", "=", "42", ";"]);
     assert_eq!(
         line(2),
-        vec!["$total", "+=", "foo", "(", "$value", ",", "'", "a", "'", ")", "->", "bar", "(", ")", ";"]
+        vec![
+            "$total", "+=", "foo", "(", "$value", ",", "'", "a", "'", ")", "->", "bar", "(", ")",
+            ";"
+        ]
     );
 }
 
@@ -352,8 +363,17 @@ fn visible_text_runs_carry_screen_bounds_that_follow_scrolling() {
     };
     frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
     let top = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
-    let first = text_run(&top, &view, 0).and_then(|n| n.bounds()).expect("line 1 painted");
-    frame(&ctx, &mut state, &mut view, 0.2, Default::default(), wheel(-600.0));
+    let first = text_run(&top, &view, 0)
+        .and_then(|n| n.bounds())
+        .expect("line 1 painted");
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.2,
+        Default::default(),
+        wheel(-600.0),
+    );
     let update = frame(&ctx, &mut state, &mut view, 0.3, Default::default(), vec![]);
     let (shown_first, shown_last) = view.visible_lines.expect("visible lines");
     assert!(shown_first > 5, "scrolled: {shown_first}");
@@ -365,17 +385,26 @@ fn visible_text_runs_carry_screen_bounds_that_follow_scrolling() {
         let bounds = run.bounds().expect("visible line has bounds");
         assert!(bounds.y0 > previous_y, "line {line} below the previous one");
         assert!(bounds.y1 > bounds.y0 && bounds.x1 > bounds.x0);
-        assert!(bounds.y0 >= -1.0 && bounds.y1 <= 301.0, "on screen: {bounds:?}");
+        assert!(
+            bounds.y0 >= -1.0 && bounds.y1 <= 301.0,
+            "on screen: {bounds:?}"
+        );
         previous_y = bounds.y0;
         // One position and width per character (the newline has zero width).
         let chars = run.value().unwrap().chars().count();
         assert_eq!(run.character_positions().map(<[f32]>::len), Some(chars));
         let widths = run.character_widths().unwrap();
         assert!(widths[0] > 0.0 && *widths.last().unwrap() == 0.0);
-        assert!(run.character_positions().unwrap().windows(2).all(|w| w[0] <= w[1]));
+        assert!(run
+            .character_positions()
+            .unwrap()
+            .windows(2)
+            .all(|w| w[0] <= w[1]));
     }
     // The first visible line now sits where line 1 was before the scroll.
-    let now = text_run(&update, &view, shown_first).and_then(|n| n.bounds()).unwrap();
+    let now = text_run(&update, &view, shown_first)
+        .and_then(|n| n.bounds())
+        .unwrap();
     assert!((now.x0 - first.x0).abs() < 0.5);
     assert!(now.y0 <= first.y0 + 25.0);
 }
