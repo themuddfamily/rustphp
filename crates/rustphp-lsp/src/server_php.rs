@@ -80,7 +80,7 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
         .stub_dir
         .map(|dir| dir.join("php-index"))
         .or_else(rustphp_analysis::php::project::default_cache_dir);
-    let state = php::PhpState::new(settings.code_style.php.clone(), cache);
+    let state = php::PhpState::new(settings.code_style.php.clone(), cache.clone());
     state.configure_client(&init.capabilities, &settings);
     let (index_tx, index_rx) = crossbeam_channel::unbounded();
     if let Some(root) = &root {
@@ -107,6 +107,7 @@ pub fn run(connection: Connection, options: ServerOptions) -> anyhow::Result<()>
         fs_tx,
         watcher: None,
         root_generation: 0,
+        cache,
         enc,
         index_tx,
         shutdown: false,
@@ -141,6 +142,65 @@ fn load_index(state: &Arc<php::PhpState>, root: &Path, settings: &Settings, done
 
 type WatchChanges = (u64, Vec<(PathBuf, lsp_types::FileChangeType)>);
 
+/// Whether watched `changes` require reloading the project index: a relevant
+/// file of the project changed. Loading the index materializes the bundled
+/// stubs into `cache`, which may lie inside the project; those writes are the
+/// server's own, and reloading for them would rebuild the index again while
+/// requests run (they then miss cross-file declarations).
+fn reload_needed(
+    root: Option<&Path>,
+    cache: Option<&Path>,
+    changes: &[(PathBuf, lsp_types::FileChangeType)],
+) -> bool {
+    let Some(root) = root else { return false };
+    let cache = cache.map(rustphp_core::vfs::normalize_path);
+    changes.iter().any(|(path, _)| {
+        path.starts_with(root)
+            && crate::watcher::relevant(path)
+            && !cache
+                .as_ref()
+                .is_some_and(|cache| rustphp_core::vfs::normalize_path(path).starts_with(cache))
+    })
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    use lsp_types::FileChangeType as T;
+
+    #[test]
+    fn own_index_cache_writes_never_reload_the_project() {
+        let root = Path::new("/project");
+        let cache = root.join(".cache/php-index");
+        let stub = cache.join("php-runtime-stubs-912ae721/standard/standard.php");
+        assert!(!reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(stub.clone(), T::CREATED)]
+        ));
+        // Through a `..` spelling too.
+        let dotted = root.join(".cache/other/../php-index/php-runtime-stubs-1/x.php");
+        assert!(!reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(dotted, T::CHANGED)]
+        ));
+        // Project sources still reload, also in a batch with cache writes.
+        let source = root.join("src/Target.php");
+        assert!(reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(stub, T::CREATED), (source.clone(), T::CHANGED)]
+        ));
+        assert!(reload_needed(
+            Some(root),
+            None,
+            &[(source.clone(), T::CHANGED)]
+        ));
+        assert!(!reload_needed(None, Some(&cache), &[(source, T::CHANGED)]));
+    }
+}
+
 struct PhpServer {
     sender: Sender<Message>,
     docs: HashMap<PathBuf, Doc>,
@@ -150,6 +210,9 @@ struct PhpServer {
     folders: Vec<PathBuf>,
     fs_tx: Sender<WatchChanges>,
     root_generation: u64,
+    /// The index cache (materialized bundled stubs among it). It may lie inside
+    /// the watched project; its writes are the server's own and never reload.
+    cache: Option<PathBuf>,
     watcher: Option<crate::watcher::FsWatcher>,
     enc: Encoding,
     index_tx: Sender<()>,
@@ -188,11 +251,7 @@ impl PhpServer {
     }
 
     fn files_changed(&self, changes: Vec<(PathBuf, lsp_types::FileChangeType)>) {
-        if self.root.as_ref().is_some_and(|root| {
-            changes
-                .iter()
-                .any(|(path, _)| path.starts_with(root) && crate::watcher::relevant(path))
-        }) {
+        if reload_needed(self.root.as_deref(), self.cache.as_deref(), &changes) {
             self.reload();
         }
     }

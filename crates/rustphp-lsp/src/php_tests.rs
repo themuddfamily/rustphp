@@ -740,19 +740,50 @@ fn php_intention_params(uri: &str, text: &str, marker: &str) -> Value {
     json!({"textDocument": {"uri": uri}, "range": {"start": position, "end": position}, "context": {"diagnostics": [], "only": ["refactor"]}})
 }
 
+/// A client for intention tests, returned once the server's project index is
+/// loaded. Intentions that edit other files need the indexed project files
+/// and declarations; the index loads in the background (scanning the project
+/// and the bundled stubs), so under load an early request would see an empty
+/// project. A sentinel declaration shows that the load has finished.
 fn php_intention_client(
     files: &[(&str, &str)],
     document_changes: bool,
     operations: &[&str],
 ) -> PhpClient {
-    PhpClient::start_configured(
-        files,
+    // Outside the folders that decide whether the root is a PHP project.
+    let sentinel = (
+        "index-ready/IndexReadySentinel.php",
+        "<?php\nclass IndexReadySentinel {}\n",
+    );
+    let mut all = files.to_vec();
+    all.push(sentinel);
+    let mut client = PhpClient::start_configured(
+        &all,
         true,
         None,
         Some(
             json!({"workspace": {"workspaceEdit": {"documentChanges": document_changes, "resourceOperations": operations}}}),
         ),
-    )
+    );
+    // The Python-enabled server indexes only a root that looks like a PHP
+    // project (the PHP-only server indexes every root): otherwise nothing to wait for.
+    #[cfg(feature = "python")]
+    if !crate::php::PhpState::is_php_project(&client.dir.path().canonicalize().unwrap()) {
+        return client;
+    }
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let symbols = client.request("workspace/symbol", json!({"query": "IndexReadySentinel"}));
+        if symbols.as_array().is_some_and(|found| !found.is_empty()) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the PHP project index never loaded"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    client
 }
 
 #[test]

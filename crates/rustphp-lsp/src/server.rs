@@ -971,11 +971,13 @@ impl Server {
         if paths.is_empty() {
             return;
         }
-        if paths.iter().any(|p| {
-            p.ends_with(".rustphp/workspace.json")
-                || p.ends_with(".rustphp/project.json")
-                || p.file_name().is_some_and(|n| n == "pyvenv.cfg")
-        }) {
+        let project_file = |p: &PathBuf| {
+            p.ends_with(".rustphp/workspace.json") || p.ends_with(".rustphp/project.json")
+        };
+        if paths
+            .iter()
+            .any(|p| project_file(p) || p.file_name().is_some_and(|n| n == "pyvenv.cfg"))
+        {
             match ProjectModel::try_load(self.model.folders.clone()) {
                 Ok(model) if model != self.model => {
                     self.set_folders(self.model.folders.clone());
@@ -984,6 +986,13 @@ impl Server {
                 Err(error) => report_project_error(&self.sender, error),
                 _ => {}
             }
+        }
+        // Only project files, and the model they describe is unchanged (the
+        // client and our watcher both report one save) or unreadable (the
+        // previous scope stays): nothing the requests see has changed, so
+        // in-flight requests must not be answered "content modified".
+        if paths.iter().all(project_file) {
+            return;
         }
         if paths.iter().any(|p| {
             crate::php::is_php(p) || p.ends_with("composer.json") || p.ends_with("composer.lock")
@@ -1368,6 +1377,50 @@ mod snapshot_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn repeated_or_unreadable_project_file_events_keep_running_requests_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("main.py"), "x = 1\n").unwrap();
+        rustphp_project::ProjectModel {
+            source_roots: vec![root.join("src")],
+            ..Default::default()
+        }
+        .save(&root)
+        .unwrap();
+        let uri = |p: &std::path::Path| paths::uri_from_path(p).unwrap();
+        let init: InitializeParams = serde_json::from_value(json!({"rootUri": uri(&root), "capabilities": {}, "initializationOptions": {"interpreter": "none"}})).unwrap();
+        let (server_conn, _client) = Connection::memory();
+        let (mut server, _) = Server::new(
+            server_conn.sender,
+            &init,
+            Encoding::Utf16,
+            ServerOptions {
+                settings: Some(Settings::default()),
+                stub_dir: Some(root.join(".cache")),
+            },
+        );
+        let project = rustphp_project::ProjectModel::path_for(&root);
+        let changed = vec![(project.clone(), lsp_types::FileChangeType::CHANGED)];
+        // The client's notification and our own watcher report one save: the
+        // second sees the model it already has.
+        let epoch = server.state_epoch;
+        server.files_changed(changed.clone());
+        server.files_changed(changed.clone());
+        assert_eq!(server.state_epoch, epoch, "an unchanged project model");
+        // An unreadable project file keeps the previous scope and state.
+        std::fs::write(&project, "<<<<<<< conflict").unwrap();
+        server.files_changed(changed);
+        assert_eq!(server.state_epoch, epoch, "an unreadable project model");
+        // Source changes still invalidate running requests.
+        server.files_changed(vec![(
+            root.join("main.py"),
+            lsp_types::FileChangeType::CHANGED,
+        )]);
+        assert_eq!(server.state_epoch, epoch + 1);
     }
 
     #[test]
