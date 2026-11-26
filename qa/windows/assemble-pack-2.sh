@@ -32,7 +32,8 @@ cp "$bin/examples/windows_browser_acceptance.exe" \
     "$bin/examples/windows_chromium_diagnostic.exe" "$out/"
 cp qa/windows/run-windows-acceptance-2.ps1 qa/windows/run-chromium-diagnostic.ps1 \
     qa/windows/check-native-icon.ps1 qa/windows/README.md "$out/"
-cp packaging/windows/rustphp.wxs THIRD-PARTY-NOTICES.txt "$out/"
+python3 packaging/update-notices.py --packaged "$out/THIRD-PARTY-NOTICES.txt" >/dev/null
+cp packaging/windows/rustphp.wxs "$out/"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 {
     echo "version: $version"

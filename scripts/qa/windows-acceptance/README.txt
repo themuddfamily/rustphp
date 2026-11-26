@@ -14,7 +14,7 @@ Useful options (everything is optional; missing tools are reported as SKIP):
   -ZendPhp C:\zend\php.exe   PHP with the Zend Debugger extension
   -Distro Ubuntu             WSL distribution (default: WSL's default)
   -VagrantDir C:\vm\box      folder with the Vagrantfile of a running machine with php
-  -Scheme C:\x\My.icls       exported reference-ide color schemes (reference-ide's own are found)
+  -Scheme C:\x\My.icls       exported IDE color schemes (.icls of installed IDEs are found)
   -NoManual                  no questions
   -NoGui                     no RustPHP windows (WebView2 / MSIX GUI checks)
   -SkipInstallers            do not install the MSI / Inno / MSIX packages
@@ -26,7 +26,7 @@ Sections and roadmap items
   MSIX manifest + install ........................ 93, 808, 809 (install needs the Windows SDK)
   "Open with RustPHP" ............................ 809
   Native Windows PHP .............................. CLI Interpreters (488)
-  reference-ide color schemes .......................... 127, 298, 303
+  IDE color schemes (.icls) ........................ 127, 298, 303
   WSL php / node / npm / Xdebug from WSL ......... 487, 489, 577, 798
   Vagrant php ...................................... 487, 489
   Zend Debugger ..................................... 585

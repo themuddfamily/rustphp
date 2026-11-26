@@ -58,11 +58,15 @@ fn owned(path: &Path, root: &Path, vendor: Option<&Path>) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
+    // Stub folders (`stubs`, and `*-stubs` such as bundled or Composer-installed PHP stubs)
+    // describe APIs; intentions never write into them.
     if relative.components().any(|c| {
-        matches!(
-            c.as_os_str().to_str(),
-            Some("vendor" | "node_modules" | ".git" | ".rustphp" | "stubs" | "reference-ide-stubs")
-        )
+        c.as_os_str().to_str().is_some_and(|name| {
+            matches!(
+                name,
+                "vendor" | "node_modules" | ".git" | ".rustphp" | "stubs"
+            ) || name.ends_with("-stubs")
+        })
     }) {
         return false;
     }
@@ -261,4 +265,24 @@ pub fn intentions(context: EditContext<'_>, request: IntentionRequest<'_>) -> Ve
         Some(json!({"title": title, "kind": kind, "edit": edit}))
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owned;
+
+    #[test]
+    fn intentions_never_target_stub_folders() {
+        let root = std::env::temp_dir().join("rustphp-owned-test");
+        for folder in [
+            "stubs",
+            "php-stubs",
+            "wordpress-stubs",
+            "vendor",
+            ".rustphp",
+        ] {
+            let path = root.join(folder).join("src").join("A.php");
+            assert!(!owned(&path, &root, None), "{folder}");
+        }
+    }
 }

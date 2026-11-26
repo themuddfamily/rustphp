@@ -12,7 +12,7 @@
 # Output: DIR/RustPHP.app and DIR/RustPHP-<version>-<arch>.dmg (arch: arm64, x86_64, universal).
 #
 # The bundle holds Contents/MacOS/rustphp, Contents/bin/rustphp and Contents/bin/pstorm
-# (command-line launcher scripts to link onto PATH; pstorm is reference-ide's launcher name),
+# (command-line launcher scripts to link onto PATH; pstorm is the common PHP-IDE launcher name),
 # Contents/PkgInfo, Contents/Info.plist (bundle id, version from Cargo.toml,
 # CFBundleIconFile=rustphp, document types for .php, .phtml, .blade.php, .twig and
 # composer.json so that Finder's "Open With" lists RustPHP) and
@@ -111,7 +111,7 @@ fi
 rm -rf -- "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/rustphp"
-cp THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+python3 packaging/update-notices.py --packaged "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt" >/dev/null
 chmod 755 "$APP/Contents/MacOS/rustphp"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Command-line launcher, like the scripts in rustphp.app/Contents/bin: link it onto PATH

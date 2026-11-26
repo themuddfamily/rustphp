@@ -31,7 +31,7 @@ const RULES: &[(&str, &str)] = &[
     ("storage.type.annotation", "Decorator"),
     ("punctuation.definition.annotation", "Decorator"),
     // Template delimiters (`<?php`, `?>`, Twig's `{{ }}` / `{% %}`, Blade's
-    // `{{ }}` / `{!! !!}`) read as keywords, like reference-ide's PHP tags.
+    // `{{ }}` / `{!! !!}`) read as keywords, like PHP IDEs show PHP tags.
     ("punctuation.section.embedded", "Keyword"),
     ("punctuation.section.tag.twig", "Keyword"),
     ("support.function.construct.begin.blade", "Keyword"),

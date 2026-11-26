@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a Debian/Ubuntu package with cargo-deb (https://github.com/kornelski/cargo-deb)
 # from the [package.metadata.deb] section of crates/rustphp/Cargo.toml:
-#   /usr/bin/rustphp and /usr/bin/pstorm (reference-ide's launcher name)
+#   /usr/bin/rustphp and /usr/bin/pstorm (the common `pstorm` launcher name)
 #   /usr/share/applications/rustphp.desktop
 #   /usr/share/icons/hicolor/scalable/apps/rustphp.svg and <N>x<N>/apps/rustphp.png
 # Depends: libgtk-3-0 | libxkbcommon0 and libodbc2, plus dpkg-shlibdeps ($auto).
@@ -36,6 +36,9 @@ if ((add_strip)); then ARGS+=(--strip); fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+# crates/rustphp/Cargo.toml installs packaging/generated/THIRD-PARTY-NOTICES.txt: the tracked
+# notices plus the licence files shipped inside the PHP stubs archive.
+python3 packaging/update-notices.py --packaged >/dev/null
 
 if ! cargo deb --version >/dev/null 2>&1; then
   echo "build-deb: cargo-deb not found; installing it with 'cargo install cargo-deb --locked'" >&2

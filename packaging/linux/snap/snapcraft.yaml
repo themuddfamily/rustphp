@@ -13,11 +13,11 @@ name: rustphp
 title: RustPHP
 summary: PHP IDE written in Rust
 description: |
-  RustPHP is a PHP IDE modelled on reference-ide, written from scratch in Rust: an editor with
+  RustPHP is a full-featured PHP IDE written from scratch in Rust: an editor with
   PHP code insight (completion, navigation, inspections, refactorings), Composer, Blade and
   Twig support, run, debug and test tool windows, Git integration and a terminal.
   It uses the PHP interpreters and tools installed on your computer. `rustphp.pstorm`
-  (or `sudo snap alias rustphp.pstorm pstorm`) runs it under reference-ide's launcher name.
+  (or `sudo snap alias rustphp.pstorm pstorm`) runs it under the common `pstorm` launcher name.
 adopt-info: rustphp
 base: core24
 confinement: classic
@@ -42,6 +42,7 @@ parts:
     rust-path: [crates/rustphp]
     build-packages:
       - pkg-config
+      - python3
       - zlib1g-dev
       - unixodbc-dev
       - libgtk-3-dev
@@ -63,7 +64,7 @@ parts:
     override-build: |
       cargo build --locked --release -p rustphp --features native-web-preview
       install -Dm755 target/release/rustphp "$CRAFT_PART_INSTALL/bin/rustphp"
-      install -Dm644 THIRD-PARTY-NOTICES.txt "$CRAFT_PART_INSTALL/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
+      python3 packaging/update-notices.py --packaged "$CRAFT_PART_INSTALL/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustphp"
       install -Dm644 packaging/linux/rustphp.desktop "$CRAFT_PART_INSTALL/usr/share/applications/rustphp.desktop"
       install -Dm644 packaging/linux/rustphp.svg "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/rustphp.svg"

@@ -6,6 +6,7 @@
 param([Parameter(Mandatory=$true)][string]$Target,[string]$OutDir="",[switch]$NoBuild)
 $ErrorActionPreference="Stop"
 $Root=(Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "notices.ps1")
 $Arch=if($Target -eq "aarch64-pc-windows-msvc"){"arm64"}elseif($Target -eq "x86_64-pc-windows-msvc"){"x64"}else{throw "Unsupported MSI target"}
 $VersionLine=(Get-Content (Join-Path $Root "Cargo.toml") | Select-String '^version = "' | Select-Object -First 1).Line
 $Version=($VersionLine -split '"')[1]
@@ -21,6 +22,6 @@ try {
  Set-Content -LiteralPath $Marker -Value 'msi' -Encoding Ascii
  $Extensions=(& wix extension list -g) -join "`n"
  if($Extensions -notmatch 'WixToolset\.UI\.wixext'){throw "WixToolset.UI.wixext is not installed; run: wix extension add -g WixToolset.UI.wixext/5.0.2"}
- & wix build (Join-Path $PSScriptRoot "rustphp.wxs") -ext WixToolset.UI.wixext -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" -o (Join-Path $OutDir "rustphp-$Version-windows-$Arch.msi")
+ & wix build (Join-Path $PSScriptRoot "rustphp.wxs") -ext WixToolset.UI.wixext -arch $Arch -d "Version=$MsiVersion" -d "BinDir=$BinDir" -d "Marker=$Marker" -d "Notices=$(Write-PackagedNotices -Root $Root)" -o (Join-Path $OutDir "rustphp-$Version-windows-$Arch.msi")
  if($LASTEXITCODE){throw "WiX failed"}
 } finally {Pop-Location}

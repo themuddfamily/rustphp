@@ -2,7 +2,7 @@
 # Builds an RPM package (Fedora, RHEL, openSUSE) with cargo-generate-rpm
 # (https://github.com/cat-in-136/cargo-generate-rpm) from the [package.metadata.generate-rpm]
 # section of crates/rustphp/Cargo.toml:
-#   /usr/bin/rustphp and /usr/bin/pstorm (reference-ide's launcher name)
+#   /usr/bin/rustphp and /usr/bin/pstorm (the common `pstorm` launcher name)
 #   /usr/share/applications/rustphp.desktop
 #   /usr/share/icons/hicolor/scalable/apps/rustphp.svg and <N>x<N>/apps/rustphp.png
 #   /usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml
@@ -54,6 +54,9 @@ fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+# crates/rustphp/Cargo.toml installs packaging/generated/THIRD-PARTY-NOTICES.txt: the tracked
+# notices plus the licence files shipped inside the PHP stubs archive.
+python3 packaging/update-notices.py --packaged >/dev/null
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 case "$TARGET_DIR" in
