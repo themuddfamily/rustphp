@@ -100,7 +100,7 @@ pub fn render(
                         open_menu = Some(crate::a11y::menu_container(ui));
                         rows(ui, children, icons, action)
                     });
-                    crate::a11y::menu_opener(&response.response, position, open_menu);
+                    crate::a11y::menu_opener(ui, &response.response, position, open_menu);
                     if top_level {
                         mnemonic(&response.response, label);
                     }

@@ -10,6 +10,7 @@
 pub const PYTHON: bool = cfg!(feature = "python");
 
 pub mod a11y;
+mod menu_keyboard;
 mod accessibility_announcements;
 mod accessibility_palette;
 mod accessibility_policy;

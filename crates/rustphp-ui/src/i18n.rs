@@ -150,7 +150,7 @@ impl<'u> LocalizedUi<'u> {
             open_menu = Some(crate::a11y::menu_container(ui));
             add_contents(&mut LocalizedUi(ui))
         });
-        crate::a11y::menu_opener(&response.response, position, open_menu);
+        crate::a11y::menu_opener(self.0, &response.response, position, open_menu);
         if top_level {
             crate::custom_menus::mnemonic(&response.response, &source);
         }

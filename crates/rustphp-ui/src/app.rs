@@ -9270,7 +9270,8 @@ impl IdeApp {
             }
         };
         egui::MenuBar::new().ui(ui, |ui| {
-            crate::a11y::menu_bar(ui, crate::i18n::tr_static("Main menu"));
+            let f10_free = km.lookup(crate::actions::KeyChord::new(egui::Key::F10, egui::Modifiers::NONE)).is_none();
+            crate::a11y::menu_bar(ui, crate::i18n::tr_static("Main menu"), f10_free);
             if crate::custom_menus::render(ui,"main.root",|ui,a|item(ui,&mut pending,a)){return;}
             // Translates menu_button/checkbox labels: the English literals below are the catalog keys.
             let ui = &mut crate::i18n::LocalizedUi::new(ui);

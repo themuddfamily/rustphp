@@ -229,8 +229,11 @@ pub fn menu_position(ui: &egui::Ui) -> MenuPosition {
 
 /// The `Ui` of a menu bar (`egui::MenuBar::ui`'s content): role MenuBar, so a
 /// screen reader announces its entries as the application menu rather than as
-/// unrelated push buttons.
-pub fn menu_bar(ui: &egui::Ui, label: &str) {
+/// unrelated push buttons. Call it first in the bar's content: it also starts
+/// keyboard navigation for the pass ([`crate::menu_keyboard`]), where F10
+/// opens the first menu when `f10` (the key is not bound to an action).
+pub fn menu_bar(ui: &egui::Ui, label: &str, f10: bool) {
+    crate::menu_keyboard::bar(ui, f10);
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_role(Role::MenuBar);
         node.set_label(label);
@@ -238,22 +241,46 @@ pub fn menu_bar(ui: &egui::Ui, label: &str) {
     });
 }
 
-/// The `Ui` inside an open menu popup: role Menu. Returns its id, so the opener
-/// can name the menu after itself and point at it ([`menu_opener`]).
-pub fn menu_container(ui: &egui::Ui) -> egui::Id {
-    let id = ui.unique_id();
-    ui.ctx().accesskit_node_builder(id, |node| {
+/// A menu shown this pass: its AccessKit node and its egui menu root.
+#[derive(Clone, Copy, Debug)]
+pub struct OpenMenu {
+    pub node: egui::Id,
+    pub root: egui::Id,
+}
+
+/// The `Ui` inside an open menu popup, at the start of its content: role Menu.
+/// The result lets the opener name the menu after itself, point at it and
+/// navigate it from the keyboard ([`menu_opener`]).
+pub fn menu_container(ui: &egui::Ui) -> OpenMenu {
+    let node = ui.unique_id();
+    ui.ctx().accesskit_node_builder(node, |node| {
         node.set_role(Role::Menu);
         node.set_orientation(egui::accesskit::Orientation::Vertical);
     });
-    id
+    OpenMenu {
+        node,
+        root: crate::menu_keyboard::content(ui),
+    }
 }
 
 /// The button that opens a menu: a menu item on the bar or in a menu (a
 /// submenu), else a button; either way it has a menu popup, is expanded while
 /// the menu is open (`open_menu` is the [`menu_container`] shown this frame)
 /// and controls that menu, which is named after the opener.
-pub fn menu_opener(resp: &egui::Response, position: MenuPosition, open_menu: Option<egui::Id>) {
+pub fn menu_opener(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    position: MenuPosition,
+    open: Option<OpenMenu>,
+) {
+    crate::menu_keyboard::opener(
+        ui,
+        resp,
+        crate::menu_keyboard::menu_of(ui),
+        position == MenuPosition::Bar,
+        open.map(|o| o.root),
+    );
+    let open_menu = open.map(|o| o.node);
     let label = resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(match position {
             MenuPosition::Bar | MenuPosition::Menu => Role::MenuItem,
@@ -289,6 +316,7 @@ pub fn menu_item(ui: &egui::Ui, resp: &egui::Response, shortcut: Option<&str>) {
     if !egui::menu::is_in_menu(ui) {
         return;
     }
+    crate::menu_keyboard::entry(ui, resp);
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(Role::MenuItem);
         match shortcut.map(str::trim).filter(|s| !s.is_empty()) {
@@ -314,6 +342,7 @@ pub fn menu_item_checkbox(ui: &egui::Ui, resp: &egui::Response) {
     if !egui::menu::is_in_menu(ui) {
         return;
     }
+    crate::menu_keyboard::entry(ui, resp);
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(Role::MenuItemCheckBox);
     });
