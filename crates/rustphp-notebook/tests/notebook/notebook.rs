@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 /// Written by a script reproducing nbformat's writer (`json.dumps(sort_keys=True, indent=1,
 /// ensure_ascii=False)` after `split_lines`), with unknown fields at every level.
-const SAMPLE: &str = include_str!("data/sample.ipynb");
+const SAMPLE: &str = include_str!("../data/sample.ipynb");
 
 fn text(output: &Output) -> String {
     output.plain_text().unwrap_or_default()
