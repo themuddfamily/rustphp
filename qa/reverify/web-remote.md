@@ -53,3 +53,33 @@ Verified: `rustphp-analysis` suite 0 failures (67 test binaries, incl. the preg_
 args; `cargo check --release -p rustphp --features native-web-preview` passes (2 pre-existing warnings in
 feature-gated UI code: unused `HasWindowHandle` import in web_preview_host.rs, unused `php_diagram`). Windows
 cross-build not run.
+
+## 2026-11-26 follow-up (verify/chrome-ssh, main e7ce87b7; CPUs 12-23)
+
+### 682 — Chrome configured browser as a non-root user: PASS
+`configured_app_chrome_renders_navigates_reloads_saved_source_and_retires_owned_tree` (ignored test, lib test binary
+copied to a directory `nobody` can read) run as `runuser -u nobody` with HOME/TMPDIR under
+/tmp/rustpy-work/tmp/chrome-c, CPUs 12,14 (two physical cores), nice 10, Google Chrome 158 (/opt/google/chrome,
+`--headless=new`, CDP), websocket-client venv: **1 passed in 9.1 s**, including the resource-admission guard
+(every browser descendant keeps the two-core affinity and nice ≥ 10). The earlier failure was only Chrome running
+as root renicing its own process. No packages installed, no users created.
+
+### 489 — Remote PHP interpreter over SSH: PASS
+Throwaway sshd: `docker run` of the existing local image rustphp-xdebug-ssh:8.3 (PHP 8.3.36 + Xdebug, OpenSSH 10),
+user `dev` with a generated ed25519 key and a random password, Composer 2.11.1 copied in, a host directory shared at
+the same path (/mnt/wsl/…: the snap Docker cannot mount /tmp paths). Test-environment note: OpenSSH 10's default
+`PerSourcePenalties` locks out the single Docker NAT source after the tests' intentional failed/no-auth
+connections (ssh-keyscan, wrong-password checks); the throwaway sshd ran with `PerSourcePenalties no`.
+- rustphp-project `real_ssh_key_probe`, `real_ssh_password_probe_without_tty`: 2/0 — interpreter probe (version 8.3,
+  SAPI, extensions, ini scan dir, `-d` options), phpinfo, path-mapped script runs; key and saved-password auth.
+- rustphp-run `ssh_acceptance` (preview relay; Composer through the SSH interpreter): 3/0 after a fix (below).
+- rustphp-ui `ssh_interpreter_debugs_a_script_and_a_phpunit_test_through_a_reverse_forward`: 1/0 (3.1 s) — SSH
+  interpreter saved with path mappings, a script and a PHPUnit test run and debugged with Xdebug through the SSH
+  process's owned `-R` reverse forward, remote file URIs mapped back to the project.
+- sshd log: 41 `Accepted publickey`, 18 `Accepted password`.
+
+**Fixed (5815e1ba):** after the integration-test consolidation the askpass helper still invoked the test binary with
+`--exact askpass_process`; the test is now `ssh_acceptance::askpass_process`, so password-authenticated SSH runs in
+the `run` test binary got no password. Other consolidated binaries already use module-qualified selectors.
+
+Not covered here: WSL interpreters (Windows), VirtualBox/libvirt Vagrant providers.

@@ -15,7 +15,11 @@ use rustphp_project::php::ssh_acceptance::SshAcceptance;
 use rustphp_project::php::PhpInterpreter;
 use rustphp_run::php::{InterpreterLauncher, PreviewServer};
 
-const ASKPASS_TEST: &str = "askpass_process";
+/// The `--exact` name of [`askpass_process`] in this test binary: the module
+/// path below the binary's root (`tests/run/main.rs` declares this file as
+/// `mod ssh_acceptance`). A bare `askpass_process` matches nothing, and the
+/// password tests then get no password.
+const ASKPASS_TEST: &str = "ssh_acceptance::askpass_process";
 
 /// Started only by the acceptance askpass helper script.
 #[test]
