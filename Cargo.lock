@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "accesskit_unix"
-version = "0.21.1+rustphp.1"
+version = "0.21.1+rustphp.2"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -81,6 +81,7 @@ dependencies = [
  "atspi",
  "futures-lite",
  "futures-util",
+ "log",
  "serde",
  "zbus",
 ]

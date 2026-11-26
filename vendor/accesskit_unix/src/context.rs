@@ -9,7 +9,7 @@ use accesskit_atspi_common::{Adapter as AdapterImpl, AppContext, Event};
 use async_channel::{Receiver, Sender};
 use atspi::proxy::bus::StatusProxy;
 #[cfg(not(feature = "tokio"))]
-use futures_util::{StreamExt, pin_mut as pin, select};
+use futures_util::{pin_mut as pin, select, StreamExt};
 use std::{
     sync::{Arc, Mutex, OnceLock, RwLock},
     thread,
@@ -20,17 +20,42 @@ use tokio::{
     sync::mpsc::{UnboundedReceiver as Receiver, UnboundedSender as Sender},
 };
 #[cfg(feature = "tokio")]
-use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
-use zbus::{Connection, connection::Builder};
+use tokio_stream::{wrappers::UnboundedReceiverStream, StreamExt};
+use zbus::{connection::Builder, Connection};
 
 use crate::{
     adapter::{AdapterState, Callback, Message},
-    atspi::{Bus, map_or_ignoring_broken_pipe},
+    atspi::{map_or_ignoring_broken_pipe, Bus},
     executor::Executor,
     util::block_on,
 };
 
 static APP_CONTEXT: OnceLock<Arc<RwLock<AppContext>>> = OnceLock::new();
+/// RustPHP patch: whether an AT-SPI connection problem was logged already.
+static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// RustPHP patch: logs the first accessibility connection problem as a
+/// warning (later ones at debug level) and returns whether it was the first.
+fn report(what: &str, error: &dyn std::fmt::Display) -> bool {
+    let first = !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed);
+    if first {
+        log::warn!("Accessibility (AT-SPI) unavailable, continuing without it: {what}: {error}");
+    } else {
+        log::debug!("AT-SPI: {what}: {error}");
+    }
+    first
+}
+
+/// RustPHP patch: `Ok` as `Some`; an error is reported ([`report`]) and becomes `None`.
+fn degrade<T>(what: &str, result: zbus::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            report(what, &error);
+            None
+        }
+    }
+}
 static MESSAGES: OnceLock<Sender<Message>> = OnceLock::new();
 
 fn app_name() -> Option<String> {
@@ -55,10 +80,21 @@ pub(crate) fn get_or_init_messages() -> Sender<Message> {
             thread::spawn(|| {
                 let executor = Executor::new();
                 block_on(executor.run(async {
-                    if let Ok(session_bus) = Builder::session() {
-                        if let Ok(session_bus) = session_bus.internal_executor(false).build().await
-                        {
-                            run_event_loop(&executor, session_bus, rx).await.unwrap();
+                    // RustPHP patch: a missing or stale session/AT-SPI bus
+                    // (e.g. "Server GUID mismatch") turns accessibility off
+                    // instead of panicking this thread.
+                    let session_bus = match Builder::session() {
+                        Ok(builder) => builder.internal_executor(false).build().await,
+                        Err(error) => Err(error),
+                    };
+                    match session_bus {
+                        Ok(session_bus) => {
+                            if let Err(error) = run_event_loop(&executor, session_bus, rx).await {
+                                report("the accessibility event loop stopped", &error);
+                            }
+                        }
+                        Err(error) => {
+                            report("no D-Bus session bus", &error);
                         }
                     }
                 }))
@@ -168,8 +204,14 @@ async fn run_event_loop(
             change = changes.next() => {
                 atspi_bus = None;
                 if let Some(change) = change {
-                    if change.get().await? {
-                        atspi_bus = map_or_ignoring_broken_pipe(Bus::new(&session_bus, executor).await, None, Some)?;
+                    let enabled = degrade("reading the screen reader state", change.get().await)
+                        .unwrap_or(false);
+                    if enabled {
+                        atspi_bus = degrade(
+                            "connecting to the AT-SPI bus",
+                            map_or_ignoring_broken_pipe(Bus::new(&session_bus, executor).await, None, Some),
+                        )
+                        .flatten();
                     }
                 }
                 for entry in &mut adapters {
@@ -182,7 +224,9 @@ async fn run_event_loop(
             }
             message = messages.next() => {
                 if let Some(message) = message {
-                    process_adapter_message(&atspi_bus, &mut adapters, message).await?;
+                    if let Err(error) = process_adapter_message(&atspi_bus, &mut adapters, message).await {
+                        report("an AT-SPI request failed", &error);
+                    }
                 }
             }
         }
@@ -257,4 +301,22 @@ async fn process_adapter_message(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod rustphp_patch_tests {
+    //! RustPHP patch: connection failures degrade instead of panicking.
+    use super::{degrade, report};
+
+    #[test]
+    fn stale_bus_errors_become_no_accessibility_and_are_reported_once() {
+        let stale = zbus::Error::Handshake("Server GUID mismatch: expected 2c71, got 6966".into());
+        assert_eq!(
+            degrade::<u8>("connecting to the AT-SPI bus", Err(stale)),
+            None
+        );
+        assert_eq!(degrade("ok", Ok(7u8)), Some(7));
+        // The first problem above was logged as a warning; later ones are not.
+        assert!(!report("again", &"broken pipe"));
+    }
 }
