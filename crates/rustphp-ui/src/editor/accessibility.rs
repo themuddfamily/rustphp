@@ -59,11 +59,26 @@ pub(crate) fn status(state: &EditorState) -> String {
     text
 }
 
+/// Where one laid-out document line is painted (egui points, like every
+/// AccessKit bound egui sets; the root transform applies zoom and HiDPI).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LineGeometry {
+    /// Document line.
+    pub line: usize,
+    /// The painted line: all its visual rows, at the current scroll position.
+    pub rect: egui::Rect,
+    /// The screen x of each source column `0..=len` when the line is one plain
+    /// row (no tabs, inlay hints, bidi reordering or wrapping): characters can
+    /// then be placed exactly. `None` places runs on the whole line.
+    pub columns: Option<Vec<f32>>,
+}
+
 pub(crate) fn editor(
     resp: &egui::Response,
     state: &EditorState,
     focused: bool,
     visible: Option<(usize, usize)>,
+    geometry: &[LineGeometry],
 ) {
     let name = state
         .path
@@ -91,7 +106,7 @@ pub(crate) fn editor(
             node.set_read_only();
         }
     });
-    text(resp, state, &name, visible);
+    text(resp, state, &name, visible, geometry);
     if focused {
         crate::a11y::announce(&resp.ctx, resp.id, &status(state));
     }
@@ -123,6 +138,8 @@ struct LineRuns {
     start: usize,
     len: usize,
     runs: Vec<egui::Id>,
+    /// Characters of each run (the last may end with the newline).
+    run_chars: Vec<usize>,
 }
 
 /// The text runs of one window, cached per document version and window.
@@ -132,8 +149,34 @@ struct TextCache {
     nodes: Vec<(egui::Id, Node)>,
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+/// How a screen reader splits source text into words: identifiers (PHP
+/// variables with their `$`) and numbers, operator runs (`=`, `->`, `===`, `<?`) and single punctuation
+/// characters (`;`, `(`, `,`) are separate words; whitespace only separates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Space,
+    Word,
+    Operator,
+    Punctuation,
+}
+
+fn word_class(c: char) -> WordClass {
+    if c.is_whitespace() {
+        WordClass::Space
+    } else if c.is_alphanumeric() || c == '_' || c == '$' {
+        WordClass::Word
+    } else if "=+-*/%<>!&|^~?:.@\\".contains(c) {
+        WordClass::Operator
+    } else {
+        WordClass::Punctuation
+    }
+}
+
+/// Whether a word starts at `c` after `before`.
+fn starts_word(before: Option<char>, c: char) -> bool {
+    let class = word_class(c);
+    class != WordClass::Space
+        && (class == WordClass::Punctuation || before.map(word_class) != Some(class))
 }
 
 /// The exposed columns `[start, end)` of `line`: all of it, or a window of
@@ -192,14 +235,13 @@ fn build_runs(
             } else {
                 chunks[i - 1].last().copied()
             };
-            let mut prev_word = before.is_some_and(is_word_char);
+            let mut previous = before;
             let mut starts = Vec::new();
             for (k, c) in chunk.iter().enumerate() {
-                let word = is_word_char(*c);
-                if word && !prev_word {
+                if starts_word(previous, *c) {
                     starts.push(k as u8);
                 }
-                prev_word = word;
+                previous = Some(*c);
             }
             node.set_word_starts(starts);
             if i > 0 {
@@ -214,6 +256,7 @@ fn build_runs(
             start,
             len,
             runs: ids,
+            run_chars: chunks.iter().map(|c| c.len()).collect(),
         });
     }
     (lines, nodes)
@@ -240,7 +283,35 @@ fn text_position(lines: &[LineRuns], first: usize, line: usize, col: usize) -> T
 
 /// Exposes the document text around the viewport as a read-only Document of
 /// text runs owned by the editor (see the module docs).
-fn text(resp: &egui::Response, state: &EditorState, name: &str, visible: Option<(usize, usize)>) {
+/// The bounds of run `chunk` of exposed line `lines[index]` (document line
+/// `line`), with its character positions and widths when they are known.
+fn run_geometry(
+    runs: &LineRuns,
+    chunk: usize,
+    geometry: &LineGeometry,
+) -> (egui::Rect, Option<(Vec<f32>, Vec<f32>)>) {
+    let Some(columns) = geometry.columns.as_ref().filter(|c| c.len() > runs.start + runs.len) else {
+        return (geometry.rect, None);
+    };
+    let first = runs.start + chunk * RUN_CHARS;
+    let count = runs.run_chars[chunk];
+    // Column `first + k`; past the exposed text (the newline) it is the line end.
+    let x = |k: usize| columns[(first + k).min(runs.start + runs.len)];
+    let x0 = x(0);
+    let x1 = x(count).max(x0);
+    let positions = (0..count).map(|k| x(k) - x0).collect();
+    let widths = (0..count).map(|k| (x(k + 1) - x(k)).max(0.0)).collect();
+    let rect = egui::Rect::from_x_y_ranges(x0..=x1, geometry.rect.y_range());
+    (rect, Some((positions, widths)))
+}
+
+fn text(
+    resp: &egui::Response,
+    state: &EditorState,
+    name: &str,
+    visible: Option<(usize, usize)>,
+    geometry: &[LineGeometry],
+) {
     let ctx = &resp.ctx;
     if ctx.accesskit_node_builder(resp.id, |_| ()).is_none() {
         return;
@@ -278,8 +349,30 @@ fn text(resp: &egui::Response, state: &EditorState, name: &str, visible: Option<
     };
     let doc_id = resp.id.with("a11y-text");
     let runs: Vec<egui::Id> = cache.nodes.iter().map(|(id, _)| *id).collect();
-    for (id, node) in &cache.nodes {
-        ctx.accesskit_node_builder(*id, |n| *n = node.clone());
+    // Bounds follow scrolling, so they are applied every frame on top of the
+    // cached runs: lines not painted (scrolled away or folded) have none.
+    let mut nodes = cache.nodes.iter();
+    for (index, runs) in cache.lines.iter().enumerate() {
+        let painted = geometry.iter().find(|g| g.line == first + index);
+        for chunk in 0..runs.runs.len() {
+            let Some((id, node)) = nodes.next() else { break };
+            let placed = painted.map(|g| run_geometry(runs, chunk, g));
+            ctx.accesskit_node_builder(*id, |n| {
+                *n = node.clone();
+                if let Some((rect, characters)) = &placed {
+                    n.set_bounds(egui::accesskit::Rect {
+                        x0: rect.min.x as f64,
+                        y0: rect.min.y as f64,
+                        x1: rect.max.x as f64,
+                        y1: rect.max.y as f64,
+                    });
+                    if let Some((positions, widths)) = characters {
+                        n.set_character_positions(positions.clone());
+                        n.set_character_widths(widths.clone());
+                    }
+                }
+            });
+        }
     }
     let rect = resp.rect;
     ctx.accesskit_node_builder(doc_id, |node| {

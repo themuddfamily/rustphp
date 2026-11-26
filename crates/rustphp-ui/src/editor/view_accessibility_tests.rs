@@ -293,3 +293,89 @@ fn huge_documents_expose_a_bounded_window_around_the_caret() {
     let (_, runs_again) = text_runs(&again, &view);
     assert_eq!(runs_again.len(), runs.len());
 }
+
+fn text_run<'a>(
+    update: &'a egui::accesskit::TreeUpdate,
+    view: &EditorView,
+    line: usize,
+) -> Option<&'a egui::accesskit::Node> {
+    let id = view.id.with(("a11y-text-run", line, 0usize)).accesskit_id();
+    update.nodes.iter().find(|(n, _)| *n == id).map(|(_, node)| node)
+}
+
+fn words(node: &egui::accesskit::Node) -> Vec<String> {
+    let chars: Vec<char> = node.value().unwrap_or_default().chars().collect();
+    let starts: Vec<usize> = node.word_starts().iter().map(|s| *s as usize).collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let end = starts.get(i + 1).copied().unwrap_or(chars.len());
+            chars[start..end].iter().collect::<String>().trim_end().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn php_text_runs_split_words_at_operators_and_punctuation() {
+    let ctx = context();
+    let source = "<?php\nconst VALUE = 42;\n$total += foo($value, 'a')->bar();\n";
+    let mut state = EditorState::from_text(source, Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-words"));
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let update = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
+    let line = |n| words(text_run(&update, &view, n).expect("text run"));
+    assert_eq!(line(0), vec!["<?", "php"]);
+    assert_eq!(line(1), vec!["const", "VALUE", "=", "42", ";"]);
+    assert_eq!(
+        line(2),
+        vec!["$total", "+=", "foo", "(", "$value", ",", "'", "a", "'", ")", "->", "bar", "(", ")", ";"]
+    );
+}
+
+#[test]
+fn visible_text_runs_carry_screen_bounds_that_follow_scrolling() {
+    let ctx = context();
+    let source: String = (0..200).map(|i| format!("$v{i} = {i};\n")).collect();
+    let mut state = EditorState::from_text(&source, Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-bounds"));
+    let wheel = |delta: f32| {
+        vec![
+            egui::Event::PointerMoved(Pos2::new(300.0, 150.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, delta),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let top = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
+    let first = text_run(&top, &view, 0).and_then(|n| n.bounds()).expect("line 1 painted");
+    frame(&ctx, &mut state, &mut view, 0.2, Default::default(), wheel(-600.0));
+    let update = frame(&ctx, &mut state, &mut view, 0.3, Default::default(), vec![]);
+    let (shown_first, shown_last) = view.visible_lines.expect("visible lines");
+    assert!(shown_first > 5, "scrolled: {shown_first}");
+    // Lines scrolled away keep their text but have no bounds.
+    assert!(text_run(&update, &view, 0).is_some_and(|n| n.bounds().is_none()));
+    let mut previous_y = f64::MIN;
+    for line in shown_first..=shown_last.min(shown_first + 5) {
+        let run = text_run(&update, &view, line).expect("visible run");
+        let bounds = run.bounds().expect("visible line has bounds");
+        assert!(bounds.y0 > previous_y, "line {line} below the previous one");
+        assert!(bounds.y1 > bounds.y0 && bounds.x1 > bounds.x0);
+        assert!(bounds.y0 >= -1.0 && bounds.y1 <= 301.0, "on screen: {bounds:?}");
+        previous_y = bounds.y0;
+        // One position and width per character (the newline has zero width).
+        let chars = run.value().unwrap().chars().count();
+        assert_eq!(run.character_positions().map(<[f32]>::len), Some(chars));
+        let widths = run.character_widths().unwrap();
+        assert!(widths[0] > 0.0 && *widths.last().unwrap() == 0.0);
+        assert!(run.character_positions().unwrap().windows(2).all(|w| w[0] <= w[1]));
+    }
+    // The first visible line now sits where line 1 was before the scroll.
+    let now = text_run(&update, &view, shown_first).and_then(|n| n.bounds()).unwrap();
+    assert!((now.x0 - first.x0).abs() < 0.5);
+    assert!(now.y0 <= first.y0 + 25.0);
+}
