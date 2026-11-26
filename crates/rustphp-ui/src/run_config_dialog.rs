@@ -1035,11 +1035,11 @@ mod tests {
         assert!(validate(mystery, &store, root).is_some_and(|why| why.contains("kept unchanged")));
         assert_eq!(copy_config(&mut store, "Mystery"), None);
         let pytest = store.configs[0].clone();
-        assert_eq!(
-            validate(&pytest, &store, root).is_some(),
-            !cfg!(feature = "python")
-        );
-        if !cfg!(feature = "python") {
+        // Stored configurations are read by rustphp-project, whose `python`
+        // feature can differ from this crate's in a workspace build.
+        let python_runs = rustphp_project::config::PYTHON_RUN_CONFIGURATIONS;
+        assert_eq!(validate(&pytest, &store, root).is_some(), !python_runs);
+        if !python_runs {
             assert_eq!(pytest.kind_label(), "Python — unavailable");
         }
     }

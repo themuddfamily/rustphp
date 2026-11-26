@@ -112,6 +112,12 @@ pub struct RunConfig {
     pub preserved: Option<serde_json::Value>,
 }
 
+/// Whether this crate was built to run Python configurations. Dependents must
+/// not infer it from their own `python` feature: in a workspace build Cargo
+/// unifies features, so this crate can have Python on while a dependent's
+/// feature is off (the notebook crate enables it, say).
+pub const PYTHON_RUN_CONFIGURATIONS: bool = cfg!(feature = "python");
+
 /// Status shown for Python configurations loaded by the PHP-only build.
 pub const PYTHON_CONFIGURATION_UNAVAILABLE: &str =
     "Python run configurations are not available in this build; this one is kept unchanged";
@@ -226,7 +232,7 @@ impl RunConfig {
     pub fn from_stored(value: serde_json::Value) -> Self {
         match serde_json::from_value::<Self>(value.clone()) {
             Ok(mut cfg) => {
-                if !cfg!(feature = "python") && cfg.is_python_only() {
+                if !PYTHON_RUN_CONFIGURATIONS && cfg.is_python_only() {
                     cfg.unavailable = Some(PYTHON_CONFIGURATION_UNAVAILABLE.into());
                 }
                 cfg
