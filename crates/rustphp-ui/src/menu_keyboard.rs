@@ -55,6 +55,14 @@ struct Nav {
     cur: Pass,
     /// Move the focus into the menu of this opener once it is shown.
     focus_into: Option<Id>,
+    /// The last focus outside the menus (the editor), restored when the
+    /// keyboard leaves the menus.
+    outside: Option<Id>,
+    /// Whether the last recorded focus was in a menu or on a bar opener.
+    menu_focus: bool,
+    /// Entries and bar openers of the pass before `prev` (a closed menu's
+    /// entry can keep the focus for one pass after it closed).
+    older: Vec<Id>,
 }
 
 fn nav_id() -> Id {
@@ -77,7 +85,25 @@ fn with_nav<R>(ctx: &Context, f: impl FnOnce(&mut Nav) -> R) -> R {
             // handle these keys themselves.
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
         }
-        escape(ctx, &mut nav);
+        let known: Vec<Id> = nav
+            .prev
+            .menus
+            .values()
+            .flat_map(|m| m.entries.iter().copied())
+            .chain(nav.prev.bar.iter().map(|(o, _)| *o))
+            .collect();
+        if let Some(f) = nav.prev.focus {
+            if known.contains(&f) || nav.older.contains(&f) {
+                nav.menu_focus = true;
+            } else {
+                nav.menu_focus = false;
+                nav.outside = Some(f);
+            }
+        }
+        if !escape(ctx, &mut nav) {
+            restore_after_close(ctx, &mut nav);
+        }
+        nav.older = known;
     }
     let r = f(&mut nav);
     ctx.data_mut(|d| d.insert_temp(nav_id(), nav));
@@ -93,23 +119,45 @@ fn focus(ctx: &Context, id: Id) {
     ctx.request_repaint();
 }
 
+/// When the keyboard was in the menus and nothing has the focus any more (an
+/// entry was activated and its menu closed), the focus returns to where it
+/// was before the menus ([`Nav::outside`]).
+fn restore_after_close(ctx: &Context, nav: &mut Nav) {
+    if nav.menu_focus && ctx.memory(|m| m.focused()).is_none() {
+        if let Some(outside) = nav.outside {
+            focus(ctx, outside);
+        }
+        nav.menu_focus = false;
+    }
+}
+
 /// Escape at the start of a pass, before any popup sees it: closes only the
-/// innermost menu that held the focus and focuses its opener.
-fn escape(ctx: &Context, nav: &mut Nav) {
+/// innermost menu that held the focus and focuses its opener; on a menu bar
+/// opener (all menus closed) it returns the focus to where it was before the
+/// menus. Returns whether it handled the key.
+fn escape(ctx: &Context, nav: &mut Nav) -> bool {
     let Some(focused) = nav.prev.focus else {
-        return;
+        return false;
     };
-    let Some((_, menu)) = nav
+    let menu = nav
         .prev
         .menus
-        .iter()
-        .find(|(_, m)| m.entries.contains(&focused))
-    else {
-        return;
+        .values()
+        .find(|m| m.entries.contains(&focused))
+        .cloned();
+    let Some(menu) = menu else {
+        let on_bar = nav.prev.bar.iter().any(|(o, _)| *o == focused);
+        if on_bar && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if let Some(outside) = nav.outside {
+                focus(ctx, outside);
+            }
+            nav.menu_focus = false;
+            return true;
+        }
+        return false;
     };
-    let menu = menu.clone();
     if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        return;
+        return false;
     }
     match menu.parent {
         Some(parent) => MenuState::from_id(ctx, parent, |s| s.open_item = None),
@@ -123,6 +171,7 @@ fn escape(ctx: &Context, nav: &mut Nav) {
         focus(ctx, opener);
     }
     nav.focus_into = None;
+    true
 }
 
 /// Starts a pass for the menu bar `ui`; F10 opens its first menu with the

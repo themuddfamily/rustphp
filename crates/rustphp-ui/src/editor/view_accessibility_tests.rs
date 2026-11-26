@@ -191,6 +191,12 @@ fn editor_exposes_php_text_runs_with_caret_selection_under_the_editor() {
     assert_eq!(text, src);
     for r in &runs {
         assert_eq!(r.role(), egui::accesskit::Role::TextRun);
+        // AccessKit only computes character boxes (AT-SPI extents, Orca flat
+        // review) for runs with a direction, bounds, positions and widths.
+        assert_eq!(
+            r.text_direction(),
+            Some(egui::accesskit::TextDirection::LeftToRight)
+        );
         let value = r.value().unwrap();
         assert_eq!(r.character_lengths().len(), value.chars().count());
         assert_eq!(

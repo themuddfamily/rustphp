@@ -223,6 +223,9 @@ fn build_runs(
             .collect();
         for (i, chunk) in chunks.iter().enumerate() {
             let mut node = Node::new(Role::TextRun);
+            // Without a direction AccessKit computes no character boxes, so
+            // AT-SPI range extents (Orca flat review) were invalid.
+            node.set_text_direction(egui::accesskit::TextDirection::LeftToRight);
             node.set_value(chunk.iter().collect::<String>());
             node.set_character_lengths(
                 chunk
