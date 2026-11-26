@@ -3,7 +3,7 @@
 //! while this crate's own feature is off; that does not prove isolation.
 //!
 //! Strict standalone dependency-isolation gate (run from the repository root):
-//! `RUSTPHP_EXPECT_PYTHON_ISOLATION=1 cargo test --locked -p rustphp-format --no-default-features --test no_default_isolation -- --test-threads=2`
+//! `RUSTPHP_EXPECT_PYTHON_ISOLATION=1 cargo test --locked -p rustphp-format --no-default-features --test format -- --test-threads=2 no_default_isolation::`
 //! Apply the shared CPU/niceness/Cargo-lock/TMPDIR controls in `qa/README.md`.
 //! Strict mode must fail if any dev/normal dependency unexpectedly enables the
 //! parser; it never infers the execution context from parser availability.

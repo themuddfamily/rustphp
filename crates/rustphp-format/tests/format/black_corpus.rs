@@ -1,5 +1,5 @@
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
-#[path = "support/black_corpus.rs"]
+#[path = "../support/black_corpus.rs"]
 mod corpus;
 #[test]
 fn pinned_black_corpus_has_complete_verified_inventory() {
