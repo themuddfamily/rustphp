@@ -591,7 +591,8 @@ mod tests {
     use super::super::extract::scan;
     use super::*;
 
-    const SRC: &str = &crate::php::stubs::expand_stub_names(r#"<?php
+    const SRC: &str = &crate::php::stubs::expand_stub_names(
+        r#"<?php
 namespace App\Http;
 
 use Illuminate\Foundation\Http\FormRequest as Base;
@@ -631,7 +632,8 @@ if (!function_exists('polyfill')) { function polyfill() {} }
 $anonymous = new class extends Base { public function inner() {} };
 echo Request::class;
 namespace Other { class X {} }
-"#);
+"#,
+    );
 
     #[test]
     fn mentions_and_todos() {

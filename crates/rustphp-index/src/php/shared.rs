@@ -395,12 +395,18 @@ mod tests {
         assert_eq!(names(&php83), ["str_contains"]);
         assert_eq!(
             php83.file_name(),
-            format!("{}@abc-php8.3.php-shared.json.gz", rustphp_core::php_names::BUNDLED_STUBS)
+            format!(
+                "{}@abc-php8.3.php-shared.json.gz",
+                rustphp_core::php_names::BUNDLED_STUBS
+            )
         );
         let set = PhpSharedSet::new(vec![php74, php83], Some("8.3"));
         assert_eq!(
             set.names,
-            [format!("{}@abc (PHP 8.3)", rustphp_core::php_names::BUNDLED_STUBS)]
+            [format!(
+                "{}@abc (PHP 8.3)",
+                rustphp_core::php_names::BUNDLED_STUBS
+            )]
         );
     }
 

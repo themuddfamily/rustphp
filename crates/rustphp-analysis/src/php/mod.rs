@@ -604,7 +604,9 @@ impl<'a> Cx<'a> {
                 }
             }
             Some(function) => {
-                let in_stubs = rustphp_core::php_names::path_in_stubs(&function.location.path.to_string_lossy());
+                let in_stubs = rustphp_core::php_names::path_in_stubs(
+                    &function.location.path.to_string_lossy(),
+                );
                 if !in_stubs {
                     let params = function.params.clone();
                     self.argument_count(node, call.args(), &params, &function.name);
@@ -793,7 +795,9 @@ impl<'a> Cx<'a> {
             Some(member) => {
                 if let Some(info) = &member.method {
                     if !member.magic
-                        && !rustphp_core::php_names::path_in_stubs(&member.location.path.to_string_lossy())
+                        && !rustphp_core::php_names::path_in_stubs(
+                            &member.location.path.to_string_lossy(),
+                        )
                     {
                         let params = info.params.clone();
                         self.argument_count(node, call.args(), &params, &method);
@@ -856,7 +860,9 @@ impl<'a> Cx<'a> {
             Some(member) => {
                 if let Some(m) = &member.method {
                     if !member.magic
-                        && !rustphp_core::php_names::path_in_stubs(&member.location.path.to_string_lossy())
+                        && !rustphp_core::php_names::path_in_stubs(
+                            &member.location.path.to_string_lossy(),
+                        )
                     {
                         let params = m.params.clone();
                         self.argument_count(node, call.args(), &params, &method);

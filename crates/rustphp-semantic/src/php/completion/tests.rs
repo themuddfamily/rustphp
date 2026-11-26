@@ -424,7 +424,9 @@ fn documented_string_literals_complete_only_for_the_resolved_parameter() {
     }
     source.insert(
         "/p/src/choices.php",
-        &rustphp_index::php::stubs::expand_stub_names(include_str!("../../../tests/fixtures/php-expected-values/completion.php")),
+        &rustphp_index::php::stubs::expand_stub_names(include_str!(
+            "../../../tests/fixtures/php-expected-values/completion.php"
+        )),
     );
     source.insert(
         "/p/.rustphp.meta.php",
@@ -618,7 +620,9 @@ fn attribute_shape_keys_and_values_complete_only_for_resolved_literals() {
     }
     source.insert(
         "/p/src/shape.php",
-        &rustphp_index::php::stubs::expand_stub_names(include_str!("../../../tests/fixtures/php-array-shape/completion.php")),
+        &rustphp_index::php::stubs::expand_stub_names(include_str!(
+            "../../../tests/fixtures/php-array-shape/completion.php"
+        )),
     );
     let db = PhpDb::new(Arc::new(source));
     let root = "<?php namespace App;\nuse Fixture\\Settings;\nfunction f(int $number, bool $flag, string $text, Settings $settings) { ";
@@ -671,7 +675,9 @@ fn attribute_shape_field_values_use_expected_type() {
     }
     source.insert(
         "/p/src/shape.php",
-        &rustphp_index::php::stubs::expand_stub_names(include_str!("../../../tests/fixtures/php-array-shape/completion.php")),
+        &rustphp_index::php::stubs::expand_stub_names(include_str!(
+            "../../../tests/fixtures/php-array-shape/completion.php"
+        )),
     );
     let db = PhpDb::new(Arc::new(source));
     let c = basic(

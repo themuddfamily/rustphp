@@ -38,10 +38,12 @@ fn function(db: &PhpDb, name: &str) -> Deprecation {
 }
 #[test]
 fn rustphp_alias_positional_named_and_source_since_contract() {
-    let code = &rustphp_index::php::stubs::expand_stub_names(r#"<?php namespace Lib;use @STUBNS@\Deprecated as Old;
+    let code = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php namespace Lib;use @STUBNS@\Deprecated as Old;
  #[Old('Use modern', '\\Lib\\modern(%parametersList%)','99.4')]function old($x){}
  #[\@STUBNS@\Deprecated(since:'100.0',reason:'named reason',replacement:'\\Lib\\modern(%parametersList%)')]function named($x){}
- function modern($x){}"#);
+ function modern($x){}"#,
+    );
     let db = fixture(code, "/project/vendor/acme/api.php", SymbolScope::Library);
     let old = function(&db, "Lib\\old");
     assert!(old.active_at((8, 0)));
@@ -58,8 +60,9 @@ fn rustphp_alias_positional_named_and_source_since_contract() {
 }
 #[test]
 fn exact_index_provenance_not_path_names_or_class_name_controls_stub_since() {
-    let code =
-        &rustphp_index::php::stubs::expand_stub_names("<?php #[\\@STUBNS@\\Deprecated(reason:'old',since:'8.4')]function legacy(){}");
+    let code = &rustphp_index::php::stubs::expand_stub_names(
+        "<?php #[\\@STUBNS@\\Deprecated(reason:'old',since:'8.4')]function legacy(){}",
+    );
     let project = fixture(
         code,
         "/project/php-runtime-stubs/pretend.php",
@@ -131,7 +134,9 @@ fn replacement(declarations: &str, caller: &str) -> Option<ReplacementEdit> {
 }
 #[test]
 fn whole_argument_forwarding_preserves_effect_order_and_source_namespace_binding() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php namespace Api;function modern($a,$b){} #[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function old($a,$b){}"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php namespace Api;function modern($a,$b){} #[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function old($a,$b){}"#,
+    );
     let edit = replacement(
         api,
         "<?php namespace App;use function Api\\old as alias;alias(first(),second());",
@@ -141,7 +146,9 @@ fn whole_argument_forwarding_preserves_effect_order_and_source_namespace_binding
 }
 #[test]
 fn safe_indexed_literal_permutation_supports_documented_wrapping_template() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function wrap($x){} #[\@STUBNS@\Deprecated(replacement:'wrap(%name%(%parameter1%, %parameter0%))')]function old($a,$b){}"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function wrap($x){} #[\@STUBNS@\Deprecated(replacement:'wrap(%name%(%parameter1%, %parameter0%))')]function old($a,$b){}"#,
+    );
     assert_eq!(
         replacement(api, "<?php old(1,2);").unwrap().replacement,
         "\\wrap(old(2, 1))"
@@ -166,7 +173,9 @@ fn duplicate_dropped_effects_arbitrary_eval_and_unknown_callee_are_refused() {
 }
 #[test]
 fn reference_modes_and_named_arguments_must_match_native_target_contract() {
-    let good = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function modern(&$value){} #[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function old(&$value){}"#);
+    let good = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function modern(&$value){} #[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function old(&$value){}"#,
+    );
     assert!(replacement(good, "<?php old($value);").is_some());
     assert!(replacement(good, "<?php old(value:$value);").is_some());
     let mismatch = good.replace("modern(&$value)", "modern($value)");
@@ -176,7 +185,9 @@ fn reference_modes_and_named_arguments_must_match_native_target_contract() {
 }
 #[test]
 fn instance_receiver_is_once_only_and_nullsafe_short_circuit_is_preserved() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php class Service {#[\@STUBNS@\Deprecated(replacement:'%class%->modern(%parametersList%)')]public function old($value){} public function modern($value){} }"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php class Service {#[\@STUBNS@\Deprecated(replacement:'%class%->modern(%parametersList%)')]public function old($value){} public function modern($value){} }"#,
+    );
     assert!(replacement(api, "<?php (new Service())->old(effect());").is_some());
     assert!(replacement(
         api,
@@ -193,7 +204,9 @@ fn instance_receiver_is_once_only_and_nullsafe_short_circuit_is_preserved() {
 #[test]
 fn metadata_and_documentation_read_current_overlays() {
     let db = fixture(
-        &rustphp_index::php::stubs::expand_stub_names("<?php #[\\@STUBNS@\\Deprecated(reason:'old reason')]function old(){}old();"),
+        &rustphp_index::php::stubs::expand_stub_names(
+            "<?php #[\\@STUBNS@\\Deprecated(reason:'old reason')]function old(){}old();",
+        ),
         "/project/app.php",
         SymbolScope::Project,
     );
@@ -204,7 +217,9 @@ fn metadata_and_documentation_read_current_overlays() {
     );
     db.set_overlay(
         PathBuf::from("/project/app.php"),
-        &rustphp_index::php::stubs::expand_stub_names("<?php #[\\@STUBNS@\\Deprecated(reason:'new reason')]function old(){}old();"),
+        &rustphp_index::php::stubs::expand_stub_names(
+            "<?php #[\\@STUBNS@\\Deprecated(reason:'new reason')]function old(){}old();",
+        ),
     );
     assert_eq!(function(&db, "old").reason.as_deref(), Some("new reason"));
     let text = db.text(Path::new("/project/app.php")).unwrap();
@@ -219,20 +234,26 @@ fn metadata_and_documentation_read_current_overlays() {
 
 #[test]
 fn receiver_adapters_preserve_evaluation_and_interpolated_or_composed_values_are_not_reordered() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function adapter(Service $receiver,$value){}class Service {#[\@STUBNS@\Deprecated(replacement:'adapter(%class%,%parametersList%)')]public function old($value){}}"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function adapter(Service $receiver,$value){}class Service {#[\@STUBNS@\Deprecated(replacement:'adapter(%class%,%parametersList%)')]public function old($value){}}"#,
+    );
     assert_eq!(
         replacement(api, "<?php (new Service())->old(effect());")
             .unwrap()
             .replacement,
         "\\adapter((new Service()),effect())"
     );
-    let swap = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function modern($a,$b){}#[\@STUBNS@\Deprecated(replacement:'modern(%parameter1%,%parameter0%)')]function old($a,$b){}"#);
+    let swap = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function modern($a,$b){}#[\@STUBNS@\Deprecated(replacement:'modern(%parameter1%,%parameter0%)')]function old($a,$b){}"#,
+    );
     assert!(replacement(swap, "<?php old('a'.effect().'b',1);").is_none());
 }
 
 #[test]
 fn static_method_templates_and_method_name_placeholders_resolve_native_signatures() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php class Service {#[\@STUBNS@\Deprecated(replacement:'%class%::modern(%parametersList%)')]public static function old($value){}public static function modern($value){}}"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php class Service {#[\@STUBNS@\Deprecated(replacement:'%class%::modern(%parametersList%)')]public static function old($value){}public static function modern($value){}}"#,
+    );
     assert_eq!(
         replacement(api, "<?php Service::old(effect());")
             .unwrap()
@@ -242,17 +263,25 @@ fn static_method_templates_and_method_name_placeholders_resolve_native_signature
 }
 #[test]
 fn unsupported_named_templates_reference_return_changes_and_spreads_refuse_fixes() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function modern($a,$b){} #[\@STUBNS@\Deprecated(replacement:'modern(a:%parameter0%,a:%parameter1%)')]function old($a,$b){}"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function modern($a,$b){} #[\@STUBNS@\Deprecated(replacement:'modern(a:%parameter0%,a:%parameter1%)')]function old($a,$b){}"#,
+    );
     assert!(replacement(api, "<?php old(1,2);").is_none());
-    let refs = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function modern($value){} #[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function &old($value){return $value;}"#);
+    let refs = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function modern($value){} #[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function &old($value){return $value;}"#,
+    );
     assert!(replacement(refs, "<?php $ref =& old($value);").is_none());
-    let spread = &rustphp_index::php::stubs::expand_stub_names(r#"<?php function modern(...$values){}#[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function old(...$values){}"#);
+    let spread = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php function modern(...$values){}#[\@STUBNS@\Deprecated(replacement:'modern(%parametersList%)')]function old(...$values){}"#,
+    );
     assert!(replacement(spread, "<?php old(...$values);").is_none());
 }
 
 #[test]
 fn official_receiver_negation_template_preserves_operand_precedence_and_once_only_effects() {
-    let api = &rustphp_index::php::stubs::expand_stub_names(r#"<?php class Definition {#[\@STUBNS@\Deprecated(reason:'use setPublic',replacement:'%class%->setPublic(!%parameter0%)')]public function setPrivate($private){}public function setPublic($public){}}"#);
+    let api = &rustphp_index::php::stubs::expand_stub_names(
+        r#"<?php class Definition {#[\@STUBNS@\Deprecated(reason:'use setPublic',replacement:'%class%->setPublic(!%parameter0%)')]public function setPrivate($private){}public function setPublic($public){}}"#,
+    );
     let source = "<?php (new Definition())->setPrivate(first() || second());";
     assert_eq!(
         replacement(api, source).unwrap().replacement,

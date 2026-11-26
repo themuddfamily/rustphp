@@ -48,7 +48,10 @@ fn comparable(value: &MetaValue) -> Option<MetaValue> {
 /// same-named application attribute. Project PHP source is never evaluated.
 fn attribute_is(attr: &ast::Attribute, names: &NameContext, name: &str) -> bool {
     attr.name().is_some_and(|n| {
-        rustphp_core::php_names::is_stub_attribute(&names.resolve_class_name(&name_text(n.syntax())), name)
+        rustphp_core::php_names::is_stub_attribute(
+            &names.resolve_class_name(&name_text(n.syntax())),
+            name,
+        )
     })
 }
 

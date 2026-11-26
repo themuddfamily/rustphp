@@ -106,9 +106,8 @@ impl Analyzer<'_> {
             .any(|attribute| {
                 attribute.name().is_some_and(|name| {
                     rustphp_core::php_names::is_stub_attribute(
-                        &names.resolve_class_name(&super::super::names::compact_text(
-                            name.syntax(),
-                        )),
+                        &names
+                            .resolve_class_name(&super::super::names::compact_text(name.syntax())),
                         "NoReturn",
                     )
                 })

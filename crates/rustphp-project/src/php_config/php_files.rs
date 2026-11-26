@@ -221,10 +221,7 @@ mod tests {
     fn recognizes_exact_config_names_and_meta_directory() {
         for (name, expected) in [
             ("/p/.rustphp.meta.php", Some(Kind::RustphpMeta)),
-            (
-                "/p/.rustphp.meta.php/services.php",
-                Some(Kind::RustphpMeta),
-            ),
+            ("/p/.rustphp.meta.php/services.php", Some(Kind::RustphpMeta)),
             ("/p/.php-cs-fixer.php", Some(Kind::CsFixer)),
             ("/p/.php-cs-fixer.dist.php", Some(Kind::CsFixer)),
             (".php-cs-fixer.php", Some(Kind::CsFixer)),

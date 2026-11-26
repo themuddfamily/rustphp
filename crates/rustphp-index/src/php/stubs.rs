@@ -151,8 +151,14 @@ pub fn availability_attribute() -> Option<&'static str> {
 #[doc(hidden)]
 pub fn expand_stub_names(source: &str) -> String {
     source
-        .replace("@STUBNS@", attribute_namespace().expect("stub attribute namespace"))
-        .replace("@AVAILABLE@", availability_attribute().expect("stub availability attribute"))
+        .replace(
+            "@STUBNS@",
+            attribute_namespace().expect("stub attribute namespace"),
+        )
+        .replace(
+            "@AVAILABLE@",
+            availability_attribute().expect("stub availability attribute"),
+        )
 }
 
 /// Unpacks the stubs into `<cache>/php-runtime-stubs-<commit>` (once; a marker
@@ -238,7 +244,11 @@ mod tests {
         let files = files().unwrap();
         let declared = |path: &str| {
             let text = String::from_utf8_lossy(
-                &files.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("{path}")).1,
+                &files
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .unwrap_or_else(|| panic!("{path}"))
+                    .1,
             )
             .into_owned();
             let namespace = text
@@ -248,19 +258,36 @@ mod tests {
                 .trim_end_matches(';')
                 .trim()
                 .to_owned();
-            let class = path.rsplit('/').next().unwrap().trim_end_matches(".php").to_owned();
+            let class = path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".php")
+                .to_owned();
             assert!(text.contains(&format!("class {class}")), "{path}");
             format!("{namespace}\\{class}")
         };
         let namespace = attribute_namespace().expect("attribute namespace from the stubs");
-        for short in ["Deprecated", "Pure", "Immutable", "ExpectedValues", "ArrayShape", "ObjectShape", "Language", "NoReturn"] {
+        for short in [
+            "Deprecated",
+            "Pure",
+            "Immutable",
+            "ExpectedValues",
+            "ArrayShape",
+            "ObjectShape",
+            "Language",
+            "NoReturn",
+        ] {
             let fqn = declared(&format!("meta/attributes/{short}.php"));
             assert!(is_stub_attribute(&fqn, short), "{fqn}");
             assert!(is_stub_attribute(&format!("\\{fqn}"), short));
             assert_eq!(fqn, format!("{namespace}\\{short}"));
         }
         let typed = declared("meta/attributes/internal/LanguageLevelTypeAware.php");
-        assert!(is_stub_attribute(&typed, "Internal\\LanguageLevelTypeAware"), "{typed}");
+        assert!(
+            is_stub_attribute(&typed, "Internal\\LanguageLevelTypeAware"),
+            "{typed}"
+        );
         // The version-availability attribute: the one internal attribute whose
         // short name matches the hash, declared in the same namespace.
         let available: Vec<String> = files
@@ -272,10 +299,12 @@ mod tests {
         assert_eq!(available.len(), 1, "{available:?}");
         assert!(stub_attribute(&available[0]).is_some_and(|rest| rest.starts_with("Internal\\")));
         let short = available[0].rsplit('\\').next().unwrap();
-        assert!(files.iter().any(|(_, data)| {
-            mentions_availability_attribute(&String::from_utf8_lossy(data))
-        }));
-        assert!(mentions_availability_attribute(&format!("#[{short}(from: '8.0')]")));
+        assert!(files
+            .iter()
+            .any(|(_, data)| { mentions_availability_attribute(&String::from_utf8_lossy(data)) }));
+        assert!(mentions_availability_attribute(&format!(
+            "#[{short}(from: '8.0')]"
+        )));
         // Metadata files: the stubs ship them under the vendor file name, and
         // they declare the vendor metadata namespace.
         let metas: Vec<&(String, Vec<u8>)> = files
@@ -309,9 +338,14 @@ mod tests {
         let license = license_text().unwrap();
         assert!(license.contains("Apache License"));
         assert!(license.contains("Version 2.0, January 2004"));
-        assert!(license.lines().any(|line| line.trim_start().starts_with("Copyright 20")));
+        assert!(license
+            .lines()
+            .any(|line| line.trim_start().starts_with("Copyright 20")));
         assert!(!extensions().iter().any(|name| name == "LICENSE"));
-        assert!(files().unwrap().iter().all(|(path, _)| path.ends_with(".php")));
+        assert!(files()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path.ends_with(".php")));
         assert_eq!(files().unwrap().len(), 570);
     }
     use super::super::extract::TokenScanner;

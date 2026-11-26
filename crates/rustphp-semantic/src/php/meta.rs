@@ -966,8 +966,9 @@ namespace RUSTPHP_META {
 
     #[test]
     fn array_shape_attributes_refine_calls_properties_and_parameters() {
-        const DECLARATIONS: &str =
-            &rustphp_index::php::stubs::expand_stub_names(include_str!("../../tests/fixtures/php-array-shape/attributes.php"));
+        const DECLARATIONS: &str = &rustphp_index::php::stubs::expand_stub_names(include_str!(
+            "../../tests/fixtures/php-array-shape/attributes.php"
+        ));
         let source = MemorySource::new();
         source.insert("/p/attributes.php", DECLARATIONS);
         let code = "<?php\n$s = new \\Fixture\\Store();\n$v = \\Fixture\\fetch();\n$row = $s->row;\n$static = \\Fixture\\Store::$staticRow;\n$method = $s->get();\n$documented = \\Fixture\\documented();\n$unknown = \\Fixture\\unknownShape();\n$unrelated = \\Fixture\\unrelatedAttribute();\n$v; $row; $static; $method; $documented; $unknown; $unrelated;\n$v[''];\n$row[''];\n";

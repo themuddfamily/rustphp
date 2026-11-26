@@ -76,7 +76,9 @@ pub fn mentions_availability_attribute(text: &str) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         if is_ident(bytes[i]) && (i == 0 || !is_ident(bytes[i - 1])) {
-            let end = (i..bytes.len()).find(|&j| !is_ident(bytes[j])).unwrap_or(bytes.len());
+            let end = (i..bytes.len())
+                .find(|&j| !is_ident(bytes[j]))
+                .unwrap_or(bytes.len());
             if fnv1a64(&text[i..end]) == AVAILABILITY_ATTRIBUTE_HASH {
                 return true;
             }
@@ -143,13 +145,22 @@ mod tests {
         assert!(is_stubs_dir("php-runtime-stubs"));
         assert!(is_stubs_dir("php-runtime-stubs-912ae721089f"));
         assert!(!is_stubs_dir("php-runtime-stubsx"));
-        assert!(!is_stubs_dir("php-stubs"), "the php-stubs/* Composer vendor is a project dependency");
-        assert!(path_in_stubs("/cache/php-runtime-stubs-1234/standard/standard_0.php"));
-        assert!(!path_in_stubs("/p/vendor/php-stubs/wordpress-stubs/wordpress-stubs.php"));
+        assert!(
+            !is_stubs_dir("php-stubs"),
+            "the php-stubs/* Composer vendor is a project dependency"
+        );
+        assert!(path_in_stubs(
+            "/cache/php-runtime-stubs-1234/standard/standard_0.php"
+        ));
+        assert!(!path_in_stubs(
+            "/p/vendor/php-stubs/wordpress-stubs/wordpress-stubs.php"
+        ));
         assert_eq!(stub_attribute("App\\Attr\\Pure"), None);
         assert_eq!(stub_attribute("Pure"), None);
         assert!(!is_stub_attribute("App\\Deprecated", "Deprecated"));
         assert!(!is_availability_attribute("Available"));
-        assert!(!mentions_availability_attribute("#[Available(from: '8.0')]"));
+        assert!(!mentions_availability_attribute(
+            "#[Available(from: '8.0')]"
+        ));
     }
 }
