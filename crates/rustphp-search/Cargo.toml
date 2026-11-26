@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "RustPHP IDE: find in files, file finder, structural search and fuzzy matching"
 
 [features]
-default = ["python"]
+default = []
 python = ["rustphp-semantic/python", "rustphp-syntax/python", "rustphp-project/python"]
 
 [dependencies]

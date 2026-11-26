@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "RustPHP IDE: persistent symbol indexes for interpreter libraries and projects, shared index bundles"
 
 [features]
-default = ["python"]
+default = []
 python = ["rustphp-syntax/python"]
 
 [dependencies]

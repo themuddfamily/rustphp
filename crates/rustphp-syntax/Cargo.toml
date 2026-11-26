@@ -13,7 +13,7 @@ autotests = false
 # literal decoder and Django/Jinja/Mako/Chameleon template grammars.
 # Disabled adapters preserve their public API for shared clients, but report
 # unavailable Python tokenization instead of silently parsing source.
-default = ["python"]
+default = []
 python = []
 
 [dependencies]

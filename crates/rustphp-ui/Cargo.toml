@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "RustPHP IDE: ui"
 
 [features]
-default = ["python"]
+default = []
 # Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
 # not by `cargo test`. Use `--features dev-examples --example <name>`.
 dev-examples = []

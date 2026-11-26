@@ -582,13 +582,13 @@ and `rustphp-ui/python` turns the feature back on.
 The workspace sets `default-members = ["crates/rustphp"]`, so ordinary
 `cargo build` and `cargo test` from the repository root select the PHP-only
 binary package. Explicit `--workspace` is the separate compatibility graph.
-Cargo unifies features of each package across a single build graph. `cargo test --workspace`
-selects `rustphp-ui` and `rustphp-cli` as workspace members, which turns on their
-crate-level default `python` features even though the `rustphp` package's own
-`python` feature is off. The resulting test binary can run Python engines;
-`cfg!(feature = "python")` in `rustphp` does **not** reveal dependency feature
-unification. Disabling default features in `[workspace.dependencies]` cannot
-turn off defaults of packages selected as workspace members.
+Cargo unifies features of each package across a single build graph. No crate
+enables `python` by default (since 2026-11-26), so `cargo test --workspace`
+builds every member PHP-only, the same graph as the shipped binary. The python
+configuration is opt-in: `--features <crate>/python` per crate, or
+`scripts/dev/verify.sh python`. Enabling it on any member turns it on for that
+package everywhere in the graph (feature unification), so keep python runs
+separate from PHP-only ones.
 
 Keep these checks separate and report them honestly. The commands below
 are portable Cargo invocations; on the shared RustPHP PC run the same arguments
@@ -596,13 +596,11 @@ through `/tmp/rustpy-work/bin/cg` (the locked, priority- and affinity-capped
 wrapper), not an independent Cargo build:
 
 - PHP-only binary: plain `cargo build --locked` selects the default member; for
-  a regression check use `cargo build --locked -p rustphp --no-default-features` and
-  `cargo test --locked -p rustphp --test python_gating --no-default-features -- --test-threads=2`.
-  The test checks the effective CLI feature so the hybrid workspace run can
-  exercise its other tests without pretending to verify PHP-only gating.
-- Python compatibility and language-neutral tests: `cargo test --locked --workspace`;
-  this is a **hybrid** graph, not evidence that the shipped PHP-only binary has
-  Python gated off.
+  a regression check use `cargo test --locked -p rustphp --test python_gating -- --test-threads=2`.
+- Workspace tests (PHP-only, the product configuration): `cargo test --locked --workspace`.
+- Python compatibility: `scripts/dev/verify.sh python` (strict clippy of every
+  target with each crate's `python` feature, then the python-gated library tests;
+  `--full` adds the integration tests and UI/CLI/LSP/binary crates).
 - Python opt-in: `cargo check --locked -p rustphp --features python` and scoped
   Python tests. The release build uses `-p rustphp` without that feature.
 
