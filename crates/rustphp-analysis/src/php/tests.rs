@@ -12,15 +12,15 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/php-inspections")
 }
 
-/// The runtime stubs, parsed once.
+/// The runtime stubs, parsed once. They share the one temporary stub cache of
+/// in-memory project indexes (`ProjectIndex::build` without a cache dir):
+/// unpacked once per stubs commit and reused by later runs, instead of a new
+/// 12 MB copy per test process.
 fn stub_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let cache = std::env::temp_dir().join(format!(
-            "rustphp-php-inspection-stubs-{}",
-            std::process::id()
-        ));
-        rustphp_index::php::stubs::materialize(&cache).unwrap()
+        rustphp_index::php::stubs::materialize(&std::env::temp_dir().join("rustphp-php-stubs"))
+            .unwrap()
     })
 }
 

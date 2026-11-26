@@ -20,6 +20,26 @@ struct PhpClient {
     capabilities: Value,
 }
 
+/// Shuts the server down and joins it (and, through it, its background work)
+/// before the temporary project with the index cache is removed; otherwise a
+/// late cache write recreates the deleted directory and leaks it.
+impl Drop for PhpClient {
+    fn drop(&mut self) {
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let _ = self.conn.sender.send(lsp_server::Message::Request(lsp_server::Request {
+            id: lsp_server::RequestId::from(i32::MAX),
+            method: "shutdown".into(),
+            params: serde_json::Value::Null,
+        }));
+        let _ = self.conn.sender.send(lsp_server::Message::Notification(
+            lsp_server::Notification::new("exit".into(), serde_json::Value::Null),
+        ));
+        let _ = server.join();
+    }
+}
+
 impl PhpClient {
     fn start(files: &[(&str, &str)]) -> PhpClient {
         Self::start_with_workspace(files, true)
