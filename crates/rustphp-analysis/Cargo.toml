@@ -54,7 +54,6 @@ rustphp-index.workspace = true
 [dev-dependencies]
 # The crate's `python` feature opts Python fixtures into semantic analysis;
 # dev dependencies must not silently re-enable it in PHP-only test builds.
-pretty_assertions.workspace = true
 rustphp-index.workspace = true
 tempfile.workspace = true
 

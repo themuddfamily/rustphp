@@ -1,5 +1,6 @@
 //! Real public SSH notebook bridge against a root-owned private loopback sshd.
 //! The serial root provider wrapper owns daemon provisioning and final reaping.
+#![cfg(feature = "python")]
 #![cfg(target_os = "linux")]
 use rustphp_notebook::{Cell, CellRunner, Connection, KernelState, Notebook, Output};
 use std::os::unix::fs::MetadataExt;

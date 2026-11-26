@@ -24,9 +24,6 @@ rustphp-pac.workspace = true
 # Secret Service / KWallet keyrings (Linux, BSD), registered with rustphp-secrets in main.
 rustphp-secrets-dbus.workspace = true
 rustphp-lsp.workspace = true
-rustphp-settings.workspace = true
-rustphp-core.workspace = true
-anyhow.workspace = true
 rustphp-cli.workspace = true
 log.workspace = true
 

@@ -11,5 +11,4 @@ rustphp-run.workspace = true
 portable-pty.workspace = true
 vt100.workspace = true
 anyhow.workspace = true
-log.workspace = true
 parking_lot.workspace = true

@@ -1133,17 +1133,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "console"
-version = "0.16.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
-dependencies = [
- "encode_unicode",
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1975,12 +1964,6 @@ dependencies = [
  "bytemuck",
  "serde",
 ]
-
-[[package]]
-name = "encode_unicode"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "encoding_rs"
@@ -3336,18 +3319,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "insta"
-version = "1.49.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
-dependencies = [
- "console",
- "once_cell",
- "similar 2.7.0",
- "tempfile",
 ]
 
 [[package]]
@@ -5641,15 +5612,12 @@ dependencies = [
 name = "rustphp"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "log",
  "rustphp-cli",
- "rustphp-core",
  "rustphp-lsp",
  "rustphp-pac",
  "rustphp-run",
  "rustphp-secrets-dbus",
- "rustphp-settings",
  "rustphp-ui",
  "tempfile",
  "which",
@@ -5678,7 +5646,6 @@ dependencies = [
  "libgit2-sys",
  "log",
  "once_cell",
- "pretty_assertions",
  "rayon",
  "regex",
  "rustc-hash 2.1.3",
@@ -5706,7 +5673,6 @@ dependencies = [
 name = "rustphp-cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "blake3",
  "ctrlc",
  "dirs 6.0.0",
@@ -5721,7 +5687,6 @@ dependencies = [
  "rustphp-format",
  "rustphp-grammar",
  "rustphp-http",
- "rustphp-index",
  "rustphp-net",
  "rustphp-project",
  "rustphp-regex",
@@ -5786,7 +5751,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "csv",
- "log",
  "mongodb",
  "odbc-api",
  "redis",
@@ -5817,7 +5781,6 @@ dependencies = [
  "rustphp-run",
  "rustphp-settings",
  "rustphp-text",
- "serde",
  "serde_json",
  "tempfile",
  "ureq",
@@ -5869,7 +5832,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "similar 3.2.0",
+ "similar",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
  "yaml-rust2",
@@ -5937,7 +5900,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "unicode-normalization",
  "walkdir",
 ]
 
@@ -5977,11 +5939,9 @@ dependencies = [
  "rustphp-analysis",
  "rustphp-core",
  "rustphp-format",
- "rustphp-grammar",
  "rustphp-highlight",
  "rustphp-project",
  "rustphp-refactor",
- "rustphp-regex",
  "rustphp-search",
  "rustphp-semantic",
  "rustphp-settings",
@@ -6114,7 +6074,6 @@ dependencies = [
 name = "rustphp-refactor"
 version = "0.1.0"
 dependencies = [
- "pretty_assertions",
  "rustphp-core",
  "rustphp-search",
  "rustphp-semantic",
@@ -6215,7 +6174,6 @@ dependencies = [
  "log",
  "once_cell",
  "parking_lot",
- "pretty_assertions",
  "rayon",
  "regex",
  "rustc-hash 2.1.3",
@@ -6237,7 +6195,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
- "indexmap",
  "libc",
  "log",
  "roxmltree 0.21.1",
@@ -6262,14 +6219,11 @@ dependencies = [
 name = "rustphp-syntax"
 version = "0.1.0"
 dependencies = [
- "insta",
- "pretty_assertions",
  "rowan",
  "rustc-hash 2.1.3",
  "rustphp-core",
  "serde",
  "serde_json",
- "smol_str 0.3.6",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-ident",
@@ -6297,7 +6251,6 @@ name = "rustphp-terminal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "log",
  "parking_lot",
  "portable-pty",
  "rustphp-run",
@@ -6330,13 +6283,11 @@ name = "rustphp-text"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
- "memchr",
  "pretty_assertions",
  "ropey",
  "rustphp-core",
  "serde",
  "thiserror 2.0.21",
- "unicode-segmentation",
  "unicode-width",
 ]
 
@@ -6426,7 +6377,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "similar 3.2.0",
+ "similar",
  "skrifa",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
@@ -6476,7 +6427,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.10.7",
- "similar 3.2.0",
+ "similar",
  "tempfile",
  "ureq",
  "url",
@@ -6829,12 +6780,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "similar"
-version = "2.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "similar"

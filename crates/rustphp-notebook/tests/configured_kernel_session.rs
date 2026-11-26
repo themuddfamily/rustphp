@@ -1,6 +1,7 @@
 //! Explicitly admitted Linux acceptance of real local/managed Jupyter transport.
 //! Run serially with --ignored --exact and a provisioned interpreter/kernelspec.
 //! This checks captured child identities, not an unavailable reader-join API.
+#![cfg(feature = "python")]
 use rustphp_notebook::{Cell, CellRunner, Connection, ConsoleEvent, KernelState, Notebook, Output};
 use std::{
     path::PathBuf,

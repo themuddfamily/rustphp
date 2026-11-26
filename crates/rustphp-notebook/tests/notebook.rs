@@ -1,5 +1,6 @@
 //! `.ipynb` model and `.py` conversion tests (python3 is only used, when present, to cross-check
 //! the writer against Python's `json` module).
+#![cfg(feature = "python")]
 
 use std::path::Path;
 use std::str::FromStr;
