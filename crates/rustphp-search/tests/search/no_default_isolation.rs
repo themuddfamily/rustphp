@@ -1,6 +1,6 @@
 //! Workspace runs retain native assertions while dependencies may have Python
 //! unified by another selected member. Strict standalone dependency isolation:
-//! `RUSTPHP_EXPECT_PYTHON_ISOLATION=1 cargo test --locked -p rustphp-search --no-default-features --test no_default_isolation -- --test-threads=2`
+//! `RUSTPHP_EXPECT_PYTHON_ISOLATION=1 cargo test --locked -p rustphp-search --no-default-features --test search -- --test-threads=2 no_default_isolation::`
 //! Use the shared Cargo lock, CPU/niceness and TMPDIR controls in `qa/README.md`.
 //! Parser availability never selects the mode or proves isolation by itself.
 
