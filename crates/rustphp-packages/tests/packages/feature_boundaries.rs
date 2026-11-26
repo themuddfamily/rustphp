@@ -5,7 +5,7 @@ use rustphp_packages::{composer, vuln};
 
 #[test]
 fn composer_and_packagist_remain_available_in_both_feature_sets() {
-    let manifest = include_str!("fixtures/composer/tiny/composer.json");
+    let manifest = include_str!("../fixtures/composer/tiny/composer.json");
     assert!(composer::editing::validate(manifest, None).is_empty());
     assert_eq!(
         vuln::Ecosystem::Packagist.normalize(" Symfony/HTTP_Kernel "),
