@@ -20,8 +20,9 @@ Cancellation comes from separate extended runs (`--cancellation-edits 300`).
 | Peak app memory (< 1 GB) | 350–361 MB ✔ | 344 MB | 793–814 MB ✔ | 739–752 MB |
 | Cold start (< 2 s) | 250 / 294 / 444 ms ✔ | 254 ms | 401 / 559 / 575 ms ✔ | 394–418 ms |
 
-The higher values in each cell come from the loaded first run. On the quiet machine typing,
-popup and cold start match 2026-11-10. memory100k peak memory is ~50 MB (7%) higher than on
+The loaded first run gave the slowest native10k values and the slowest memory100k popup and
+cold start. memory100k typing varied 8.5–13.4 ms on the quiet machine too, the same spread as
+2026-11-10. Overall typing, popup and cold start match 2026-11-10. memory100k peak memory is ~50 MB (7%) higher than on
 2026-11-10, still 19% under the limit.
 
 Cancellation: with the standard script's 30 edits only 0–4 edits land while the previous
