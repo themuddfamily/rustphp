@@ -919,6 +919,7 @@ impl Server {
         }
         let doc = Doc::new(td.uri, path.clone(), td.version, &td.language_id, td.text);
         let python = doc.is_python;
+        self.php.document_opened(&path);
         Arc::make_mut(&mut self.docs).insert(path.clone(), doc);
         self.documents_changed();
         if python {
@@ -963,6 +964,7 @@ impl Server {
         let Some(doc) = Arc::make_mut(&mut self.docs).remove(&path) else {
             return;
         };
+        self.php.document_closed(&path, doc.version);
         self.documents_changed();
         self.diag_due.remove(&path);
         Arc::make_mut(&mut self.problems).remove(&path);

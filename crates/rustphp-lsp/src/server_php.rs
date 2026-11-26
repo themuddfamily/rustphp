@@ -377,6 +377,7 @@ impl PhpServer {
                         if self.root.is_none() {
                             self.set_root(path.parent().map(Path::to_path_buf));
                         }
+                        self.state.document_opened(&path);
                         self.docs.insert(
                             path.clone(),
                             Doc::new(td.uri, path.clone(), td.version, &td.language_id, td.text),
@@ -403,6 +404,7 @@ impl PhpServer {
                 {
                     if let Some(path) = paths::path_from_uri(&p.text_document.uri) {
                         if let Some(doc) = self.docs.remove(&path) {
+                            self.state.document_closed(&path, doc.version);
                             self.send_diagnostics(&doc, Vec::new());
                         }
                     }
