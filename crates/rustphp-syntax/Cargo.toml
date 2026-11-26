@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: syntax"
+autotests = false
 
 [features]
 # The shared Python CST types remain in platform APIs; the PHP-only build
@@ -39,25 +40,5 @@ name = "cpython_oracle"
 required-features = ["python"]
 
 [[test]]
-name = "structural_compat_tests"
-required-features = ["python"]
-
-[[test]]
-name = "template_builtin_tests"
-required-features = ["python"]
-
-[[test]]
-name = "template_expression_tests"
-required-features = ["python"]
-
-[[test]]
-name = "template_final_tags_tests"
-required-features = ["python"]
-
-[[test]]
-name = "template_parser_tests"
-required-features = ["python"]
-
-[[test]]
-name = "template_statement_tests"
-required-features = ["python"]
+name = "syntax"
+path = "tests/syntax/main.rs"
