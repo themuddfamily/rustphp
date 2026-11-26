@@ -2,7 +2,7 @@
 //! timings and sizes. Ignored by default (machine dependent, slow):
 //!
 //! ```sh
-//! cargo test -p rustphp-index --release --test real_env -- --ignored --nocapture
+//! cargo test -p rustphp-index --release --test index -- --ignored --nocapture real_env::
 //! ```
 
 use std::path::PathBuf;
