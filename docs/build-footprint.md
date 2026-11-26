@@ -109,4 +109,34 @@ workers and test threads, with CPU affinity and nice 10.
 
 ## Worktrees and a shared target directory
 
-See the section below, written up from the two-worktree experiment.
+Measured with two worktrees of the same commit building `rustphp-text` into one target
+directory:
+
+- **No duplication:** both produce the same artifact names
+  (`librustphp_text-6a914f0ac12bc93a.rlib`, `rustphp_text-b862b621dcd4a3e0`). Cargo
+  derives a path crate's metadata hash from its path relative to the workspace, so
+  worktrees overwrite each other instead of keeping copies. Duplicates in a shared
+  target come from feature configurations, profiles and flags, not from worktree paths.
+- **Wrong results:** after worktree B changed `rustphp-text` and rebuilt, worktree A
+  (unchanged sources) reported every unit `Fresh`. It reused the library compiled from
+  B's sources (its `.rmeta` names `/…/fp-b/crates/rustphp-text/src/lib.rs`). Tests in A
+  then run B's code. The same effect once hid a vendored-crate patch from a worktree
+  build (the `+rustphp` version suffix on the vendored AccessKit crates works around it).
+
+Options considered:
+
+| Option | Correct | Disk | Notes |
+|---|---|---|---|
+| shared target, build in each worktree (old setup) | **no** | 1× | silent cross-worktree reuse, rebuild thrash |
+| a target dir per worktree | yes | N× the executables | each worktree compiles everything once; executables dominate the size |
+| per-worktree target + sccache | yes | N× executables, deps cached | sccache keys on absolute paths/args; workspace crates need `--remap-path-prefix`; executables are still per target |
+| **one build checkout** (`scripts/dev/wt-cargo.sh`) | yes | 1× | worktrees edit; builds run serially in one fixed checkout, which they mirror into |
+
+Use `scripts/dev/wt-cargo.sh <cargo args>` from any worktree. It takes a lock and
+mirrors the worktree into `$RUSTPHP_BUILD_DIR` (default `/tmp/rustpy-work/build`)
+with `rsync --checksum`, without preserving mtimes, so only changed files look new
+to cargo. Then it runs cargo there against the shared target. Builds were already
+serialised by cargo's target lock, so nothing is lost in parallelism. Every agent
+must use the same build dir: building directly in a worktree or the main checkout
+against the same target brings the reuse problem back. Paths in panics and
+debuginfo then point into the build checkout (same relative layout).
