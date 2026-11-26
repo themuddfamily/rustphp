@@ -289,7 +289,7 @@ fn process_worker() {
 }
 fn spawn(root: &Path, id: &str, mode: &str) -> std::process::Child {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "process_worker", "--nocapture"])
+        .args(["--exact", "workspace_store::process_worker", "--nocapture"])
         .env("RUSTPHP_WORKSPACE_PROCESS_ROOT", root)
         .env("RUSTPHP_WORKSPACE_PROCESS_ID", id)
         .env("RUSTPHP_WORKSPACE_PROCESS_MODE", mode)
