@@ -1,6 +1,6 @@
 # RustPHP handoff
 
-RustPHP is a reference-ide-equivalent IDE in Rust, forked from RustPy (a PyCharm-like Python IDE)
+RustPHP is a full-featured PHP IDE in Rust, forked from RustPy (a PyCharm-like Python IDE)
 at RustPy commit 52d68af3 on 2026-10-22.
 
 ## Fork state

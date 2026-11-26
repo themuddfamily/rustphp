@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a Debian/Ubuntu package with cargo-deb (https://github.com/kornelski/cargo-deb)
 # from the [package.metadata.deb] section of crates/rustphp/Cargo.toml:
-#   /usr/bin/rustphp and /usr/bin/pstorm (reference-ide's launcher name)
+#   /usr/bin/rustphp and /usr/bin/pstorm (the common `pstorm` launcher name)
 #   /usr/share/applications/rustphp.desktop
 #   /usr/share/icons/hicolor/scalable/apps/rustphp.svg and <N>x<N>/apps/rustphp.png
 # Depends: libgtk-3-0 | libxkbcommon0 and libodbc2, plus dpkg-shlibdeps ($auto).

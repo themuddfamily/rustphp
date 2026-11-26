@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RustPHP: a rustphp-like PHP IDE written in Rust"
+description = "RustPHP: a PHP IDE written in Rust"
 default-run = "rustphp"
 
 [[bin]]
@@ -34,10 +34,10 @@ log.workspace = true
 maintainer = "RustPHP contributors <maintainers@rustphp.invalid>"
 copyright = "2026 RustPHP contributors"
 extended-description = """\
-RustPHP is a rustphp-like PHP IDE written in Rust: an editor with PHP \
+RustPHP is a PHP IDE written in Rust: an editor with PHP \
 language intelligence (completion, navigation, inspections, refactorings), \
 Composer, Blade and Twig support, run/debug/test tool windows, Git integration \
-and a terminal. `pstorm` runs it under reference-ide's launcher name."""
+and a terminal. `pstorm` runs it under the common `pstorm` launcher name."""
 section = "devel"
 priority = "optional"
 # $auto: linked libraries via dpkg-shlibdeps. unixODBC is also explicit so a missing
@@ -69,7 +69,7 @@ assets = [
 # Other asset sources are relative to this crate directory. Pre-release versions are
 # rewritten (0.3.0-eap.1 -> 0.3.0~eap.1) by the script, since RPM versions cannot hold "-".
 [package.metadata.generate-rpm]
-summary = "rustphp-like PHP IDE written in Rust"
+summary = "PHP IDE written in Rust"
 url = "https://github.com/themuddfamily/rustphp"
 release = "1"
 assets = [

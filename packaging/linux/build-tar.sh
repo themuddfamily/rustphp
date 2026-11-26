@@ -33,7 +33,7 @@ python3 packaging/update-notices.py --packaged "$stage/THIRD-PARTY-NOTICES.txt" 
 chmod 644 "$stage/THIRD-PARTY-NOTICES.txt"
 install -m644 packaging/linux/rustphp.desktop packaging/linux/rustphp.svg packaging/linux/rustphp-mime.xml "$stage/"
 cp -R packaging/linux/icons "$stage/icons"
-# pstorm: reference-ide's launcher name, next to rustphp (the system packages' /usr/bin/pstorm
+# pstorm: the common PHP-IDE launcher name, next to rustphp (the system packages' /usr/bin/pstorm
 # runs rustphp from the PATH; this one runs the binary beside it).
 printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustphp" "$@"' > "$stage/pstorm"
 chmod 755 "$stage/pstorm"

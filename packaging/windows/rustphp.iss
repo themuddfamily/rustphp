@@ -15,8 +15,8 @@
 ;
 ; Installs rustphp.exe and a Start Menu shortcut, per user by default (no administrator rights;
 ; an administrator can choose "all users"). Optional tasks, all unchecked by default, as in
-; the reference-ide installer: a desktop shortcut; adding the installation folder to PATH (with
-; rustphp.exe and the pstorm.cmd shim, reference-ide's launcher name); .php, .phtml and .twig file
+; other PHP IDE installers: a desktop shortcut; adding the installation folder to PATH (with
+; rustphp.exe and the pstorm.cmd shim, the common PHP-IDE launcher name); .php, .phtml and .twig file
 ; associations (.blade.php files are .php files) and an "Open with" entry for .json
 ; (composer.json); the Explorer context menu entries "Open Folder as RustPHP Project"
 ; (folders) and "Edit with RustPHP" (files). The uninstaller removes every
@@ -179,7 +179,7 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; Flags: uninsdeletekeyifemp
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\{#MyAppName}\Capabilities"; Flags: uninsdeletevalue; Tasks: associate\php or associate\phtml or associate\twig or associate\json
 Root: HKA; Subkey: "Software\{#MyAppName}"; Flags: uninsdeletekeyifempty; Tasks: associate\php or associate\phtml or associate\twig or associate\json
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: associate\php or associate\phtml or associate\twig or associate\json
-Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "rustphp-like PHP IDE written in Rust"; Tasks: associate\php or associate\phtml or associate\twig or associate\json
+Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PHP IDE written in Rust"; Tasks: associate\php or associate\phtml or associate\twig or associate\json
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".php"; ValueData: "RustPHP.php"; Tasks: associate\php
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".phtml"; ValueData: "RustPHP.phtml"; Tasks: associate\phtml
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".twig"; ValueData: "RustPHP.twig"; Tasks: associate\twig

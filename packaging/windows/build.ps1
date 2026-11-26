@@ -153,7 +153,7 @@ if (-not $SkipZip) {
         "                      folder next to it, so the settings travel with this folder.",
         "                      (The window size and position are still remembered in",
         "                      %APPDATA%\rustphp\data.)",
-        "pstorm.cmd             reference-ide's launcher name: runs rustphp.exe with the same arguments.",
+        "pstorm.cmd             the common PHP-IDE launcher name: runs rustphp.exe with the same arguments.",
         "",
         "PHP is not included: install it from https://windows.php.net/ (or with winget,",
         "Scoop or Chocolatey), then pick the interpreter in Settings > PHP."
