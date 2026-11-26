@@ -5,3 +5,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Compress the DWARF left in Linux executables (line tables, ranges) at link time:
+# with split-debuginfo = "unpacked" this removes a further ~25% from each test
+# binary. zlib, not zstd: std's backtrace symbolizer reads zlib sections only.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]

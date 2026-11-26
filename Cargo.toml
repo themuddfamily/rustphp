@@ -112,6 +112,10 @@ opt-level = 1
 # several-fold; full type info for every worktree's test binaries filled
 # hundreds of GB of target/.
 debug = "line-tables-only"
+# DWARF in .dwo files beside the objects instead of a copy in every test
+# executable (UI test binary 665 -> 400 MB); backtraces keep file:line.
+# See docs/build-footprint.md.
+split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
