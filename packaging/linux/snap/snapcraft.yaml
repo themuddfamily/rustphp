@@ -42,6 +42,7 @@ parts:
     rust-path: [crates/rustphp]
     build-packages:
       - pkg-config
+      - python3
       - zlib1g-dev
       - unixodbc-dev
       - libgtk-3-dev
@@ -63,7 +64,7 @@ parts:
     override-build: |
       cargo build --locked --release -p rustphp --features native-web-preview
       install -Dm755 target/release/rustphp "$CRAFT_PART_INSTALL/bin/rustphp"
-      install -Dm644 THIRD-PARTY-NOTICES.txt "$CRAFT_PART_INSTALL/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
+      python3 packaging/update-notices.py --packaged "$CRAFT_PART_INSTALL/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustphp"
       install -Dm644 packaging/linux/rustphp.desktop "$CRAFT_PART_INSTALL/usr/share/applications/rustphp.desktop"
       install -Dm644 packaging/linux/rustphp.svg "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/rustphp.svg"

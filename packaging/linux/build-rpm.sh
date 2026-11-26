@@ -54,6 +54,9 @@ fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+# crates/rustphp/Cargo.toml installs packaging/generated/THIRD-PARTY-NOTICES.txt: the tracked
+# notices plus the licence files shipped inside the PHP stubs archive.
+python3 packaging/update-notices.py --packaged >/dev/null
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 case "$TARGET_DIR" in

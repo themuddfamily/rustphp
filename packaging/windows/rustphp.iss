@@ -29,6 +29,11 @@
 #define MyAppPublisher "RustPHP contributors"
 #define MyAppURL "https://github.com/themuddfamily/rustphp"
 #define MyAppExeName "rustphp.exe"
+; Packaged notices (tracked notices + the PHP stubs archive's licence files), written by
+; packaging\update-notices.py --packaged; build.ps1 passes its path.
+#ifndef NoticesFile
+#define NoticesFile "..\generated\THIRD-PARTY-NOTICES.txt"
+#endif
 #ifndef BinDir
 #define BinDir "..\..\target\release"
 #endif
@@ -108,7 +113,7 @@ Name: "contextmenu\file"; Description: """Edit with {#MyAppName}"" on files"; Fl
 [Files]
 Source: "{#BinDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "pstorm.cmd"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#NoticesFile}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 #ifdef IconFile
 Source: "{#IconFile}"; DestDir: "{app}"; DestName: "rustphp.ico"; Flags: ignoreversion
 #endif

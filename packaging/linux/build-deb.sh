@@ -36,6 +36,9 @@ if ((add_strip)); then ARGS+=(--strip); fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+# crates/rustphp/Cargo.toml installs packaging/generated/THIRD-PARTY-NOTICES.txt: the tracked
+# notices plus the licence files shipped inside the PHP stubs archive.
+python3 packaging/update-notices.py --packaged >/dev/null
 
 if ! cargo deb --version >/dev/null 2>&1; then
   echo "build-deb: cargo-deb not found; installing it with 'cargo install cargo-deb --locked'" >&2

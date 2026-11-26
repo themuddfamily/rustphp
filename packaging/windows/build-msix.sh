@@ -116,7 +116,7 @@ for arch in "${archs[@]}"; do
     rm -rf "$stage"
     mkdir -p "$stage/Assets"
     cp "$exe" "$stage/rustphp.exe"
-    cp "$root/THIRD-PARTY-NOTICES.txt" "$stage/"
+    python3 "$root/packaging/update-notices.py" --packaged "$stage/THIRD-PARTY-NOTICES.txt" >/dev/null
     # Fallback install-kind marker; package identity (GetCurrentPackageFullName) wins.
     printf 'msix\r\n' > "$stage/rustphp-install.kind"
     cp "$here/msix/Assets/"*.png "$stage/Assets/"

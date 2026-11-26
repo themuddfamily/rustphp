@@ -111,7 +111,7 @@ fi
 rm -rf -- "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/rustphp"
-cp THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+python3 packaging/update-notices.py --packaged "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt" >/dev/null
 chmod 755 "$APP/Contents/MacOS/rustphp"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Command-line launcher, like the scripts in rustphp.app/Contents/bin: link it onto PATH

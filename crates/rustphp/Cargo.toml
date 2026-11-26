@@ -48,7 +48,7 @@ recommends = "php-cli, composer, libxkbcommon-x11-0, libegl1 | libgl1"
 assets = [
     ["target/release/rustphp", "usr/bin/", "755"],
     ["../../packaging/linux/pstorm", "usr/bin/", "755"],
-    ["../../THIRD-PARTY-NOTICES.txt", "usr/share/doc/rustphp/", "644"],
+    ["../../packaging/generated/THIRD-PARTY-NOTICES.txt", "usr/share/doc/rustphp/", "644"],
     ["../../packaging/linux/rustphp.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/rustphp.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../packaging/linux/icons/hicolor/16x16/apps/rustphp.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
@@ -75,7 +75,7 @@ release = "1"
 assets = [
     { source = "target/release/rustphp", dest = "/usr/bin/rustphp", mode = "755" },
     { source = "../../packaging/linux/pstorm", dest = "/usr/bin/pstorm", mode = "755" },
-    { source = "../../THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt", mode = "644" },
+    { source = "../../packaging/generated/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt", mode = "644" },
     { source = "../../packaging/linux/rustphp.desktop", dest = "/usr/share/applications/rustphp.desktop", mode = "644" },
     { source = "../../packaging/linux/rustphp.svg", dest = "/usr/share/icons/hicolor/scalable/apps/rustphp.svg", mode = "644" },
     { source = "../../packaging/linux/icons/hicolor/16x16/apps/rustphp.png", dest = "/usr/share/icons/hicolor/16x16/apps/rustphp.png", mode = "644" },

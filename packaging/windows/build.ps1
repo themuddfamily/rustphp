@@ -66,6 +66,7 @@ function Invoke-Tool {
 
 $CallerDir = (Get-Location).Path
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "notices.ps1")
 Set-Location -LiteralPath $Root
 
 # Version from [workspace.package] in the root Cargo.toml.
@@ -136,7 +137,7 @@ if (-not $SkipZip) {
     New-Item -ItemType Directory -Path $Stage | Out-Null
     Copy-Item -LiteralPath $Exe -Destination $Stage
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "pstorm.cmd") -Destination $Stage
-    Copy-Item -LiteralPath (Join-Path $Root "THIRD-PARTY-NOTICES.txt") -Destination $Stage
+    Write-PackagedNotices -Root $Root -Out (Join-Path $Stage "THIRD-PARTY-NOTICES.txt") | Out-Null
     Set-Content -LiteralPath (Join-Path $Stage "rustphp-portable.cmd") -Encoding Ascii -Value @(
         '@echo off',
         'rem Starts RustPHP with its settings in the "config" folder next to this file.',
@@ -183,7 +184,8 @@ if (-not $SkipInstaller) {
     if (-not $Iscc) {
         Write-Warning "Inno Setup 6 (ISCC.exe) not found; skipping the installer. Install it from https://jrsoftware.org/isdl.php or set `$env:ISCC."
     } else {
-        $IsccArgs = @("/DMyAppVersion=$Version", "/DBinDir=$ReleaseDir", "/DOutDir=$OutDir", "/DArch=$Arch")
+        $Notices = Write-PackagedNotices -Root $Root
+        $IsccArgs = @("/DMyAppVersion=$Version", "/DBinDir=$ReleaseDir", "/DOutDir=$OutDir", "/DArch=$Arch", "/DNoticesFile=$Notices")
         if ($IconFile) { $IsccArgs += "/DIconFile=$IconFile" }
         $IsccArgs += (Join-Path $PSScriptRoot "rustphp.iss")
         Invoke-Tool $Iscc $IsccArgs

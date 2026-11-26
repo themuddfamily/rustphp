@@ -42,6 +42,7 @@ param(
 $ErrorActionPreference = "Stop"
 if (-not $Target.Count -and -not $Bundle) { throw "Pass -Target (and/or -Bundle to bundle the .msix files already in -OutDir)" }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+. (Join-Path $PSScriptRoot "notices.ps1")
 $Msix = Join-Path $PSScriptRoot "msix"
 $TargetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $Root "target" }
 if (-not $OutDir) { $OutDir = Join-Path $TargetDir "msix" }
@@ -100,7 +101,7 @@ try {
         if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
         New-Item -ItemType Directory -Force (Join-Path $Stage "Assets") | Out-Null
         Copy-Item $Exe (Join-Path $Stage "rustphp.exe")
-        Copy-Item (Join-Path $Root "THIRD-PARTY-NOTICES.txt") $Stage
+        Write-PackagedNotices -Root $Root -Out (Join-Path $Stage "THIRD-PARTY-NOTICES.txt") | Out-Null
         # Fallback install-kind marker; package identity (GetCurrentPackageFullName) wins.
         Set-Content -LiteralPath (Join-Path $Stage "rustphp-install.kind") -Value 'msix' -Encoding Ascii
         Copy-Item (Join-Path $Msix "Assets\*.png") (Join-Path $Stage "Assets")
