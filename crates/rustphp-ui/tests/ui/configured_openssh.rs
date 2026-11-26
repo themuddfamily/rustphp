@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-#[path = "support/configured_openssh.rs"]
+#[path = "../support/configured_openssh.rs"]
 mod openssh_support;
 use openssh_support::*;
 

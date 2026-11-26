@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: ui"
+autotests = false
 
 [features]
 default = ["python"]
@@ -142,3 +143,13 @@ libc.workspace = true
 # Desktop notifications (src/system_notifications.rs); zbus is already in the tree.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 gtk = { version = "0.18", optional = true }
+
+[[test]]
+name = "ui"
+path = "tests/ui/main.rs"
+
+# Switches the process-wide UI language: its own process, so no other test sees
+# a non-English locale.
+[[test]]
+name = "i18n"
+path = "tests/i18n.rs"
