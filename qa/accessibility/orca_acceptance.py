@@ -169,7 +169,9 @@ class OrcaLog:
                 self.pos = f.tell()
         except FileNotFoundError:
             return [], []
-        speech = re.findall(r"SPEECH OUTPUT: '(.*?)'", data)
+        # An utterance can span lines (a flat-review line with a newline).
+        speech = [" ".join(m.split()) for m in re.findall(
+            r"SPEECH OUTPUT: '(.*?)'(?= \[| \{|\s*$)", data, re.S | re.M)]
         events = re.findall(r"OBJECT EVENT: (\S+)", data)
         return speech, events
 
