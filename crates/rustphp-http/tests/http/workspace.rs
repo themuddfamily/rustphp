@@ -2,7 +2,7 @@
 use rustphp_http::{parse, workspace, HttpRequest};
 #[test]
 fn directives_scripts_and_protocols_remain_attached_to_captured_blocks() {
-    let requests = parse(include_str!("fixtures/workspace.http"));
+    let requests = parse(include_str!("../fixtures/workspace.http"));
     assert_eq!(requests.len(), 4);
     let first = &requests[0];
     assert_eq!(first.name.as_deref(), Some("createRecord"));
