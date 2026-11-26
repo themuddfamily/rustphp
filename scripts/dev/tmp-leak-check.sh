@@ -9,7 +9,8 @@
 # directly with TMPDIR pointing at a fresh directory, so the build itself never
 # writes there. After the run it waits LEAK_SETTLE seconds (default 3) for
 # detached threads, then lists every leftover top-level entry with its size.
-# Exit status 1 when anything is left. The isolated directory is created under
+# Exit status 1 when anything is left (other than the shared caches named in
+# LEAK_ALLOW, default `rustphp-php-stubs`). The isolated directory is created under
 # LEAK_ROOT (default: $TMPDIR or /tmp) and removed afterwards unless
 # LEAK_KEEP=1.
 set -euo pipefail
@@ -55,7 +56,21 @@ for executable in "${executables[@]}"; do
 done
 sleep "$settle"
 
-mapfile -t leftovers < <(find "$isolated" -mindepth 1 -maxdepth 1 | sort)
+# Known shared caches: one fixed directory reused by every run (stubs unpacked
+# once per stubs commit), not a per-test leak. LEAK_ALLOW overrides the list.
+allow="${LEAK_ALLOW-rustphp-php-stubs}"
+mapfile -t leftovers < <(
+    find "$isolated" -mindepth 1 -maxdepth 1 | sort | while read -r entry; do
+        name=$(basename "$entry")
+        for allowed in $allow; do
+            if [ "$name" = "$allowed" ]; then
+                echo "tmp-leak-check: shared cache $name (allowed)" >&2
+                continue 2
+            fi
+        done
+        echo "$entry"
+    done
+)
 if [ "${#leftovers[@]}" -eq 0 ]; then
     echo "tmp-leak-check: $crate left nothing in TMPDIR"
     exit "$status"
