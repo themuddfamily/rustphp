@@ -156,6 +156,22 @@ fn gitlab_account_share_clone_merge_requests_reviews_pipelines_and_issues() {
         .unwrap()
         .contains("return 'Hello';"));
 
+    // GitLab registers pushed branches asynchronously: wait until the API lists
+    // the feature branch, as a user creating the MR after pushing would.
+    let branches = format!(
+        "/projects/{}/repository/branches/{}",
+        rustphp_vcs::github::encode(&full),
+        rustphp_vcs::github::encode("feature/greeting")
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while client.send(&Request::read(&branches), &cancel).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "the pushed branch never appeared"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
     // Merge requests: create, list, details.
     let created = client
         .execute(
@@ -280,7 +296,7 @@ fn gitlab_account_share_clone_merge_requests_reviews_pipelines_and_issues() {
     let inline: Vec<_> = reviewed
         .comments
         .iter()
-        .map(|c| (c.path.as_str(), c.body.as_str()))
+        .map(|c| (c.path.as_deref().unwrap_or_default(), c.body.as_str()))
         .collect();
     assert!(
         inline.contains(&("src/Greeter.php", "Interpolation reads well."))

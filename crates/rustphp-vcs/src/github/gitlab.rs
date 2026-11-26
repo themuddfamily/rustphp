@@ -505,19 +505,33 @@ pub fn execute<T: Transport>(
             number,
             sha,
             method,
+            title,
             message,
-            ..
         } => {
             if method == "rebase" {
                 return Err(
                     "Choose Merge or Squash for GitLab; configure rebase on the server".into(),
                 );
             }
-            Request::write(
-                "PUT",
-                format!("{base}/merge_requests/{number}/merge"),
-                json!({"sha":sha,"squash":method=="squash","merge_commit_message":message}),
-            )
+            let squash = method == "squash";
+            let mut body = json!({"sha":sha,"squash":squash});
+            // GitLab refuses a merge with an empty commit message ("Branch cannot be
+            // merged"): send one only when the user wrote a title or message, else the
+            // server's default message applies. GitLab has no separate title field.
+            let text = match (title.trim(), message.trim()) {
+                ("", "") => None,
+                (title, "") => Some(title.to_owned()),
+                ("", message) => Some(message.to_owned()),
+                (title, message) => Some(format!("{title}\n\n{message}")),
+            };
+            if let Some(text) = text {
+                body[if squash {
+                    "squash_commit_message"
+                } else {
+                    "merge_commit_message"
+                }] = json!(text);
+            }
+            Request::write("PUT", format!("{base}/merge_requests/{number}/merge"), body)
         }
         Operation::Reviewers { number, reviewers } => Request::write(
             "PUT",
