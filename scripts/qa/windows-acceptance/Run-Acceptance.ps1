@@ -204,7 +204,8 @@ if ($Php -and (Test-Path $Php)) {
 
 # --- 4. reference-ide color schemes ----------------------------------------------------
 $schemes = @($Scheme | Where-Object { $_ })
-$schemes += @(Get-ChildItem "$env:APPDATA\rustphp\rustphp*\colors\*.icls" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+# Exported schemes of installed IntelliJ-platform IDEs: %APPDATA%\<vendor>\<IDE><version>\colors\*.icls.
+$schemes += @(Get-ChildItem "$env:APPDATA\*\*\colors\*.icls" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 if (-not $schemes.Count -and -not $NoManual) {
     Write-Host ''
     Write-Host 'No reference-ide color schemes found. In reference-ide: Settings > Editor > Color Scheme > gear > Export > IntelliJ IDEA color scheme (.icls).' -ForegroundColor Cyan
