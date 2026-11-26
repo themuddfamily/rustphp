@@ -483,11 +483,11 @@ mod tests {
     fn private_source_keeps_unsaved_callee_text_and_detects_changed_base_before_publication() {
         let base = memory();
         let caller = r#"<?php \Api\run('payload');"#;
-        let language = crate::stub_names::attribute("Language");
+        let expand = rustphp_index::php::stubs::expand_stub_names;
         let original =
-            format!("<?php namespace Api; function run(#[\\{language}('SQL')] $body) {{}}");
+            expand(r#"<?php namespace Api; function run(#[\@STUBNS@\Language('SQL')] $body) {}"#);
         let changed =
-            format!("<?php namespace Api; function run(#[\\{language}('JSON')] $body) {{}}");
+            expand(r#"<?php namespace Api; function run(#[\@STUBNS@\Language('JSON')] $body) {}"#);
         let (original, changed) = (original.as_str(), changed.as_str());
         base.insert("/project/caller.php", caller);
         base.insert("/project/api.php", original);

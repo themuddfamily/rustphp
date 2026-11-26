@@ -325,8 +325,7 @@ pub fn export_shared_with_excludes(
     let stubs_dir = stubs::materialize(&cache_dir.join("stubs")).map_err(|e| e.to_string())?;
     for version in php_versions {
         let bundle = rustphp_index::php::PhpSharedIndex::export(
-            // TODO(scrub/php-crates): rustphp_core::php_names::BUNDLED_STUBS.
-            "php-runtime-stubs",
+            rustphp_core::php_names::BUNDLED_STUBS,
             &stubs::STUBS_COMMIT[..12],
             Some(version),
             &stubs_dir,
@@ -1172,7 +1171,7 @@ mod tests {
                 .clone()
         };
         let library = bundle_named("laravel+framework@");
-        let runtime = bundle_named("php-runtime-stubs@");
+        let runtime = bundle_named(&format!("{}@", rustphp_core::php_names::BUNDLED_STUBS));
         assert!(runtime
             .file_name()
             .unwrap()

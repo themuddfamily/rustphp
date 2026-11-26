@@ -416,9 +416,8 @@ mod rustphp_deprecation_tests {
         let source = MemorySource::new();
         source.insert(
             "/project/api.php",
-            &format!(
-                "<?php #[\\{}(reason:'Use modern')]function legacy(){{}}",
-                crate::stub_names::attribute("Deprecated")
+            &rustphp_index::php::stubs::expand_stub_names(
+                "<?php #[\\@STUBNS@\\Deprecated(reason:'Use modern')]function legacy(){}",
             ),
         );
         let text = "<?php legacy();";

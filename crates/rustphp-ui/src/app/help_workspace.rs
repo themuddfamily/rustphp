@@ -122,7 +122,7 @@ fn guide_text(guide: Guide) -> &'static str {
 /// Help › About › Third-party licences: the bundled assets whose licences
 /// travel with the binary, as `(title, licence text)`.
 pub(super) fn third_party_licences() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
-    vec![
+    let mut licences = vec![
         (
             "DejaVu Sans Mono (editor font)",
             include_str!("../../assets/fonts/LICENSE-DejaVu.txt").into(),
@@ -131,9 +131,17 @@ pub(super) fn third_party_licences() -> Vec<(&'static str, std::borrow::Cow<'sta
             "Noto Emoji (SIL Open Font License 1.1)",
             include_str!("../../assets/fonts/OFL-NotoEmoji.txt").into(),
         ),
-        // TODO(scrub/php-crates): add the bundled PHP runtime stubs' licence
-        // (Apache-2.0) from `rustphp_index::php::stubs::license_text()`.
-    ]
+    ];
+    // The bundled PHP runtime stubs (Apache-2.0): licence and provenance
+    // travel inside their archive.
+    if let Ok(licence) = rustphp_index::php::stubs::license_text() {
+        let provenance = rustphp_index::php::stubs::provenance_text().unwrap_or_default();
+        licences.push((
+            "PHP runtime stubs (Apache License 2.0)",
+            format!("{provenance}\n{licence}").into(),
+        ));
+    }
+    licences
 }
 pub(super) fn about_info() -> String {
     format!("RustPHP {}\nBuild: {} ({})\nTarget: {}\nRuntime: native Rust; egui/eframe UI\nOS: {} / {}\nEmbedded web preview: {}\nBuild timestamp (SOURCE_DATE_EPOCH): {}\n",env!("CARGO_PKG_VERSION"),option_env!("RUSTPHP_BUILD_REVISION").unwrap_or("development; revision not embedded"),option_env!("RUSTPHP_BUILD_PROFILE").unwrap_or("unknown profile"),option_env!("RUSTPHP_BUILD_TARGET").unwrap_or(std::env::consts::ARCH),std::env::consts::OS,std::env::consts::ARCH,if cfg!(feature="native-web-preview"){"enabled"}else{"not included"},option_env!("RUSTPHP_BUILD_EPOCH").unwrap_or("not embedded"))
@@ -468,6 +476,10 @@ mod tests {
         assert!(dejavu.contains("Copyright (c) 2003 by Bitstream, Inc."));
         assert!(dejavu.contains("DejaVu changes are in public domain"));
         assert!(licences[1].1.contains("SIL Open Font License"));
+        assert!(
+            licences[2].1.contains("Apache License"),
+            "the stubs licence"
+        );
     }
     #[test]
     fn startup_tips_leave_an_owned_dialog_unchanged_in_headless_runs() {

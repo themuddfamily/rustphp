@@ -440,16 +440,11 @@ impl IdeApp {
                 return package_doc_url(&json);
             }
         }
-        let in_stubs = location
-            .path
-            .components()
-            // TODO(scrub/php-crates): rustphp_core::php_names::is_stubs_dir
-            // (also recognises upstream stub checkouts by hash).
-            .any(|c| {
-                c.as_os_str().to_str().is_some_and(|name| {
-                    name == "stubs" || name.starts_with("php-runtime-stubs")
-                })
-            });
+        let in_stubs = location.path.components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .is_some_and(rustphp_core::php_names::is_stubs_dir)
+        });
         if in_stubs {
             return stub_doc_url(&resolved);
         }
