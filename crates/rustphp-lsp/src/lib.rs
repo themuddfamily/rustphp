@@ -14,6 +14,7 @@
 //! on worker threads and can be cancelled; nothing but protocol messages is
 //! ever written to stdout (logs go to stderr and the IDE log file).
 
+mod background;
 mod caps;
 #[cfg(feature = "python")]
 mod code_actions;
