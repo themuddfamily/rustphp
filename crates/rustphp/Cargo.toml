@@ -20,9 +20,6 @@ python = ["rustphp-ui/python", "rustphp-cli/python", "rustphp-lsp/python"]
 [dependencies]
 rustphp-ui.workspace = true
 rustphp-lsp.workspace = true
-rustphp-settings.workspace = true
-rustphp-core.workspace = true
-anyhow.workspace = true
 rustphp-cli.workspace = true
 log.workspace = true
 

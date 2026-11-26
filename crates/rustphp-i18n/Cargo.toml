@@ -8,7 +8,6 @@ description = "RustPHP IDE: UI localization (embedded JSON catalogs for zh-CN, j
 
 [dependencies]
 chrono.workspace = true
-unicode-normalization = "0.1"
 dirs.workspace = true
 log.workspace = true
 rustc-hash.workspace = true
