@@ -217,7 +217,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
 #[test]
 #[ignore = "requires explicit real Poetry CLI and selected Python; creates private Poetry config/cache and installs an owned wheel"]
 fn configured_poetry_task_locks_installs_probes_and_reuses_private_sdk() {
-    const SELECTOR: &str = "configured_poetry_task_locks_installs_probes_and_reuses_private_sdk";
+    const SELECTOR: &str = "configured_environment_managers::configured_poetry_task_locks_installs_probes_and_reuses_private_sdk";
     assert_eq!(
         std::env::var("RUSTPHP_ENVIRONMENT_MANAGERS_ADMITTED").as_deref(),
         Ok("1")
@@ -444,7 +444,8 @@ rustphp-poetry-payload = { path = "rustphp_poetry_payload-1.0-py3-none-any.whl" 
 #[test]
 #[ignore = "requires admitted actual uv, Python >=3.12, and genuine offline pip seed wheel"]
 fn configured_uv_task_seeds_and_syncs_locked_offline_sdk() {
-    const SELECTOR: &str = "configured_uv_task_seeds_and_syncs_locked_offline_sdk";
+    const SELECTOR: &str =
+        "configured_environment_managers::configured_uv_task_seeds_and_syncs_locked_offline_sdk";
     assert_eq!(
         std::env::var("RUSTPHP_ENVIRONMENT_MANAGERS_ADMITTED").as_deref(),
         Ok("1")

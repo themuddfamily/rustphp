@@ -12,7 +12,7 @@ use rustphp_project::manager_layouts::{with_project_packages, PDM_PEP582_KIND};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SELECTOR: &str = "configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed";
+const SELECTOR: &str = "configured_manager_discovery::configured_conda_pipenv_hatch_pdm_environments_are_discovered_and_probed";
 
 fn selected(key: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("required {key}")));

@@ -12,7 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const SELECTOR: &str =
-    "configured_conda_creates_probes_reuses_registers_and_consumes_environment_yaml";
+    "configured_conda_environment::configured_conda_creates_probes_reuses_registers_and_consumes_environment_yaml";
 
 fn selected(key: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("required {key}")));

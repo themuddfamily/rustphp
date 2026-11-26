@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: project model, interpreter discovery and run configurations"
+autotests = false
 
 [features]
 default = ["python"]
@@ -39,3 +40,7 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[[test]]
+name = "project"
+path = "tests/project/main.rs"

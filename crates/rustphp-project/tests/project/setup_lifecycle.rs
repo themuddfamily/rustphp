@@ -206,7 +206,7 @@ mod provider_fixture {
         command
             .args([
                 "--exact",
-                "provider_fixture::provisioning_child",
+                "setup_lifecycle::provider_fixture::provisioning_child",
                 "--nocapture",
             ])
             .env_clear()
