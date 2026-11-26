@@ -123,7 +123,7 @@ pub fn plan(
     }
     match stubs::materialize(stub_cache) {
         Ok(dir) => roots.extend(stubs::stub_roots(&dir)),
-        Err(error) => log::warn!("reference-ide-stubs: {error}"),
+        Err(error) => log::warn!("bundled PHP stubs: {error}"),
     }
     for dir in settings.stub_dir_paths(root) {
         roots.push(PhpRoot {

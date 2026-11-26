@@ -113,10 +113,10 @@ const BUNDLED: &[&str] = &[
     "json",
 ];
 
-/// The extension a stub file declares (`…/reference-ide-stubs/mbstring/mbstring.php` → `mbstring`).
+/// The extension a stub file declares (`…/php-runtime-stubs-<commit>/mbstring/mbstring.php` → `mbstring`).
 fn stub_extension(path: &Path) -> Option<String> {
     let text = path.to_string_lossy();
-    if !text.contains("reference-ide-stubs") {
+    if !rustphp_core::php_names::path_in_stubs(&text) {
         return None;
     }
     path.parent()?

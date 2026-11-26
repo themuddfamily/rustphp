@@ -419,10 +419,10 @@ impl PhpMeta {
             .flat_map(|g| g.attributes().collect::<Vec<_>>())
         {
             let Some(name) = attr.name() else { continue };
-            if !names
-                .resolve_class_name(&super::names::compact_text(name.syntax()))
-                .eq_ignore_ascii_case("reference-vendor\\reference-ide\\ExpectedValues")
-            {
+            if !rustphp_core::php_names::is_stub_attribute(
+                &names.resolve_class_name(&super::names::compact_text(name.syntax())),
+                "ExpectedValues",
+            ) {
                 continue;
             }
             let Some(args) = attr.args() else { continue };
@@ -680,14 +680,10 @@ fn shape_attribute_on_node(
         let Some(name) = attribute.name() else {
             continue;
         };
-        if !names
-            .resolve_class_name(&super::names::compact_text(name.syntax()))
-            .eq_ignore_ascii_case(if object {
-                "reference-vendor\\reference-ide\\ObjectShape"
-            } else {
-                "reference-vendor\\reference-ide\\ArrayShape"
-            })
-        {
+        if !rustphp_core::php_names::is_stub_attribute(
+            &names.resolve_class_name(&super::names::compact_text(name.syntax())),
+            if object { "ObjectShape" } else { "ArrayShape" },
+        ) {
             continue;
         }
         let Some(args) = attribute.args() else {

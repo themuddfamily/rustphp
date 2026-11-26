@@ -71,10 +71,7 @@ pub(super) fn inspect(root: &PhpSyntaxNode) -> Vec<Problem> {
         ) {
             continue;
         }
-        if !NameContext::at(root, node.text_range().start())
-            .namespace
-            .eq_ignore_ascii_case("reference-ide_META")
-        {
+        if !rustphp_core::php_names::is_meta_namespace(&NameContext::at(root, node.text_range().start()).namespace) {
             continue;
         }
         let args = call.args().map(|args| args.args().collect::<Vec<_>>());

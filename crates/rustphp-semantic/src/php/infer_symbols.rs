@@ -14,9 +14,9 @@ const LIMIT: usize = 256;
 
 pub(super) fn runtime(path: &std::path::Path) -> bool {
     path.components().any(|p| {
-        p.as_os_str().to_str().is_some_and(|name| {
-            name == "stubs" || name == "reference-ide-stubs" || name.starts_with("reference-ide-stubs-")
-        })
+        p.as_os_str()
+            .to_str()
+            .is_some_and(rustphp_core::php_names::is_stubs_dir)
     })
 }
 

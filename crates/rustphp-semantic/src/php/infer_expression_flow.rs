@@ -105,9 +105,12 @@ impl Analyzer<'_> {
             .flat_map(|group| group.attributes().collect::<Vec<_>>())
             .any(|attribute| {
                 attribute.name().is_some_and(|name| {
-                    names
-                        .resolve_class_name(&super::super::names::compact_text(name.syntax()))
-                        .eq_ignore_ascii_case("reference-vendor\\reference-ide\\NoReturn")
+                    rustphp_core::php_names::is_stub_attribute(
+                        &names.resolve_class_name(&super::super::names::compact_text(
+                            name.syntax(),
+                        )),
+                        "NoReturn",
+                    )
                 })
             })
     }

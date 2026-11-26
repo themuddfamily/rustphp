@@ -62,7 +62,7 @@ pub(super) struct Signature {
 }
 
 pub(super) fn is_stub_path(path: &Path) -> bool {
-    path.to_string_lossy().contains("reference-ide-stubs")
+    rustphp_core::php_names::path_in_stubs(&path.to_string_lossy())
 }
 
 /// `'8.1'` / `"8"` → `(8, 1)`.
@@ -110,7 +110,7 @@ fn available_range(node: &PhpSyntaxNode) -> Availability {
     let mut to = None;
     for group in ast::children::<ast::AttributeGroup>(node) {
         for attribute in group.attributes() {
-            if attribute_name(&attribute) == "reference-ideStubsElementAvailable" {
+            if rustphp_core::php_names::is_availability_attribute(&attribute_name(&attribute)) {
                 from = attribute_arg(&attribute, "from")
                     .or_else(|| attribute_arg(&attribute, "#0"))
                     .and_then(|v| parse_version(&v));

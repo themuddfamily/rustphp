@@ -6,11 +6,9 @@ impl Analyzer<'_> {
         let selected = self.db.first_function(candidates);
         if selected.as_ref().is_some_and(|f| {
             !f.location.path.components().any(|part| {
-                part.as_os_str().to_str().is_some_and(|name| {
-                    name == "stubs"
-                        || name == "reference-ide-stubs"
-                        || name.starts_with("reference-ide-stubs-")
-                })
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(rustphp_core::php_names::is_stubs_dir)
             })
         }) {
             return None;

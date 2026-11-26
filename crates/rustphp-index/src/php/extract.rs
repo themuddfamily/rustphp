@@ -551,8 +551,7 @@ impl<'a> Scanner<'a> {
                     if name.rsplit('\\').next() == Some("Deprecated") && self.parens == 0 {
                         self.deprecated = true;
                     }
-                    in_available =
-                        name.rsplit('\\').next() == Some("reference-ideStubsElementAvailable");
+                    in_available = rustphp_core::php_names::is_availability_attribute(name);
                     if in_available {
                         available = Some((None, None));
                         argument = 0;

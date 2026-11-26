@@ -6,7 +6,7 @@
 //!   composer.json gutter, Composer script run configurations).
 //! * `php` probes of project-local binaries ([`may_run_interpreter`]).
 //! * Quality tools from `vendor/bin` ([`quality_tool`]).
-//! * `.reference-ide.meta.php`-driven code insight ([`meta_files`]).
+//! * `.rustphp.meta.php`-driven code insight ([`meta_files`]).
 //!
 //! Every function takes `trusted` explicitly so the rule is decided by the
 //! caller's trust state, never by a default.
@@ -94,27 +94,52 @@ pub fn quality_tool(root: &Path, name: &str, trusted: bool) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// The `.reference-ide.meta.php` files whose `override()`/`expectedArguments()`
-/// directives drive completion and type inference: the file itself, or every
-/// `*.php` in a `.reference-ide.meta.php/` directory, sorted. None for an
-/// untrusted project, so its metadata cannot steer code insight before trust.
+/// The metadata files whose `override()`/`expectedArguments()` directives
+/// drive completion and type inference: a `.rustphp.meta.php` file, or every
+/// `*.php` in a `.rustphp.meta.php/` directory, sorted. The metadata file name
+/// that generated helpers ship (see `rustphp_core::php_names`) is read too,
+/// after RustPHP's own. None for an untrusted project, so its metadata cannot
+/// steer code insight before trust.
 pub fn meta_files(root: &Path, trusted: bool) -> Vec<PathBuf> {
     if !trusted {
         return Vec::new();
     }
-    let meta = root.join(".reference-ide.meta.php");
-    if meta.is_file() {
-        return vec![meta];
-    }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&meta)
+    let mut metas: Vec<PathBuf> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(rustphp_core::php_names::is_meta_file_name)
+        })
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "php"))
         .collect();
-    files.sort();
-    files
+    // RustPHP's own name first, then the vendor one.
+    metas.sort_by_key(|path| {
+        (
+            path.file_name() != Some(std::ffi::OsStr::new(rustphp_core::php_names::META_FILE)),
+            path.clone(),
+        )
+    });
+    let mut out = Vec::new();
+    for meta in metas {
+        if meta.is_file() {
+            out.push(meta);
+            continue;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&meta)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "php"))
+            .collect();
+        files.sort();
+        out.extend(files);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -182,8 +207,8 @@ mod tests {
     fn rustphp_meta_needs_trust() {
         let dir = tempfile::tempdir().unwrap();
         assert!(meta_files(dir.path(), true).is_empty());
-        let file = dir.path().join(".reference-ide.meta.php");
-        std::fs::write(&file, "<?php namespace reference-ide_META;\n").unwrap();
+        let file = dir.path().join(".rustphp.meta.php");
+        std::fs::write(&file, "<?php namespace RUSTPHP_META;\n").unwrap();
         assert_eq!(meta_files(dir.path(), true), vec![file.clone()]);
         assert!(meta_files(dir.path(), false).is_empty());
         std::fs::remove_file(&file).unwrap();

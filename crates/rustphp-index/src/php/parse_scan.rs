@@ -544,7 +544,7 @@ fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
             if short == "Deprecated" {
                 deprecated = true;
             }
-            if short != "reference-ideStubsElementAvailable" {
+            if !rustphp_core::php_names::is_availability_attribute(short) {
                 continue;
             }
             let Some(args) = attr.args() else { continue };

@@ -16,13 +16,13 @@ pub enum Kind {
 /// get configuration-specific suggestions. Other PHP files stay ordinary PHP.
 pub fn kind(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_str()?;
-    if name.eq_ignore_ascii_case(".reference-ide.meta.php")
+    if rustphp_core::php_names::is_meta_file_name(name)
         || (name.to_ascii_lowercase().ends_with(".php")
             && path
                 .parent()
                 .and_then(|parent| parent.file_name())
                 .and_then(|parent| parent.to_str())
-                .is_some_and(|parent| parent.eq_ignore_ascii_case(".reference-ide.meta.php")))
+                .is_some_and(rustphp_core::php_names::is_meta_file_name))
     {
         Some(Kind::RustphpMeta)
     } else if name.eq_ignore_ascii_case(".php-cs-fixer.php")

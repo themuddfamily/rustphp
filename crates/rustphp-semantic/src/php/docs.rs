@@ -206,7 +206,7 @@ fn package_of(path: &Path) -> Option<String> {
     }
     if let Some(i) = parts
         .iter()
-        .rposition(|p| p == "reference-ide-stubs" || p == "stubs")
+        .rposition(|p| rustphp_core::php_names::is_stubs_dir(p))
     {
         if let Some(ext) = parts.get(i + 1).filter(|_| parts.len() > i + 2) {
             return Some(format!("PHP runtime ({ext})"));
@@ -768,7 +768,7 @@ pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
         .filter(|c| c.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::AttributeGroup))
     {
         let text = group.text().to_string();
-        if !text.contains("reference-ideStubsElementAvailable") {
+        if !rustphp_core::php_names::mentions_availability_attribute(&text) {
             continue;
         }
         let quoted = |key: &str| -> Option<String> {
