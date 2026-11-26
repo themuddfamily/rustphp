@@ -62,8 +62,8 @@ if [ "${#leftovers[@]}" -eq 0 ]; then
 fi
 echo "tmp-leak-check: $crate left ${#leftovers[@]} entries in TMPDIR:"
 for entry in "${leftovers[@]}"; do
-    size=$(du -sh "$entry" 2>/dev/null | cut -f1)
-    inner=$(find "$entry" -mindepth 1 -maxdepth 3 -type d 2>/dev/null | sed "s|^$entry/||" | head -4 | tr '\n' ' ')
+    size=$( (du -sh "$entry" 2>/dev/null || true) | cut -f1)
+    inner=$( (find "$entry" -mindepth 1 -maxdepth 3 2>/dev/null || true) | sed "s|^$entry/||" | head -4 | tr '\n' ' ' || true)
     echo "  $(basename "$entry")  $size  $inner"
 done
 exit 1
