@@ -206,7 +206,7 @@ fn package_of(path: &Path) -> Option<String> {
     }
     if let Some(i) = parts
         .iter()
-        .rposition(|p| p == "reference-ide-stubs" || p == "stubs")
+        .rposition(|p| rustphp_core::php_names::is_stubs_dir(p))
     {
         if let Some(ext) = parts.get(i + 1).filter(|_| parts.len() > i + 2) {
             return Some(format!("PHP runtime ({ext})"));
@@ -266,7 +266,7 @@ fn doc_lines(doc: &str) -> Vec<String> {
         .collect()
 }
 
-/// The HTML that reference-ide-stubs and legacy PHPDoc use inside descriptions
+/// The HTML that PHP runtime stubs and legacy PHPDoc use inside descriptions
 /// (`<p>`, `<b>`, `<i>`, `<code>`, `<a href>`, `<br>`, entities) as Markdown;
 /// unknown tags are dropped. Tag names are matched case-insensitively.
 fn html_to_markdown(line: &str) -> String {
@@ -754,8 +754,8 @@ pub fn reader_doc(db: &PhpDb, path: &Path, start: TextSize, literal: &str) -> St
 }
 
 /// The PHP versions a runtime-stub declaration exists in, from its
-/// `#[reference-ideStubsElementAvailable(from: '8.0', to: '8.3')]` attribute
-/// (bundled reference-ide-stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
+/// `#[…StubsElementAvailable(from: '8.0', to: '8.3')]` attribute
+/// (bundled PHP runtime stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
 pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
     let parse = db.parse(&location.path)?;
     let root = parse.syntax_node();
@@ -768,7 +768,7 @@ pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
         .filter(|c| c.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::AttributeGroup))
     {
         let text = group.text().to_string();
-        if !text.contains("reference-ideStubsElementAvailable") {
+        if !rustphp_core::php_names::mentions_availability_attribute(&text) {
             continue;
         }
         let quoted = |key: &str| -> Option<String> {
@@ -782,7 +782,7 @@ pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
         from = quoted("from").or(from);
         to = quoted("to").or(to);
         if from.is_none() && to.is_none() {
-            // Positional: `#[reference-ideStubsElementAvailable('8.0')]`.
+            // Positional: `#[…StubsElementAvailable('8.0')]`.
             if let Some(open) = text.find("('") {
                 let body = &text[open + 2..];
                 from = body.find('\'').map(|e| body[..e].to_string());
@@ -1308,7 +1308,7 @@ mod tests {
             d.contents
         );
         // Bundled-stub availability.
-        let stub = "<?php\n#[reference-ideStubsElementAvailable(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n";
+        let stub = &rustphp_index::php::stubs::expand_stub_names("<?php\n#[@AVAILABLE@(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n");
         db.set_overlay("/p/stubs/standard.php", stub);
         let loc = Location {
             path: "/p/stubs/standard.php".into(),

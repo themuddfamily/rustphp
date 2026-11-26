@@ -2,7 +2,7 @@
 
 RustPHP was forked from RustPy (a PyCharm clone) at 52d68af3, and the fork commit
 22c6ce1d only renamed identifiers. This note maps every workspace crate (`crates/*`)
-to its role in a reference-ide-equivalent IDE. For each crate it records:
+to its role in a full-featured PHP IDE. For each crate it records:
 
 - **Today**: the RustPy-era responsibility, taken from the crate's `lib.rs` and module list.
 - **Neutral**: the parts that stay language-neutral.
@@ -150,7 +150,7 @@ Python-flavoured defaults.
 - **Python-only**: `python*`, `requirements`, `jinja`.
 - **PHP**:
   - P2: a `php` highlighter on the PHP lexer, with HTML/JS/CSS region delegation
-    for inline HTML, and reference-ide default color keys (`PHP_VAR`, `PHP_DOC_TAG`,
+    for inline HTML, and the standard PHP color keys (`PHP_VAR`, `PHP_DOC_TAG`,
     heredoc, etc.) in `php_keys`/`php_defaults`. `highlight_for` dispatches
     `.php`/`.phtml`/`.inc`.
   - P4: semantic refinement from the CST and resolver (parameters, fields, static
@@ -189,7 +189,7 @@ Python-flavoured defaults.
     and type inference from declarations, PHPDoc (`@var`/`@param`/`@return`,
     generics `@template`/`@extends`, array shapes, `class-string`, PHPStan/Psalm
     prefixed tags), flow narrowing (`instanceof`, `is_*`, `assert`, null-safe) and
-    `.reference-ide.meta.php` overrides. Bundled **reference-ide-stubs** with per-version
+    `.rustphp.meta.php` overrides. Bundled **PHP stubs** with per-version
     `@since`/`@removed` and extension enablement ("PHP runtime stubs").
     Native completion and call help.
   - P5: framework metadata: Laravel facades/containers/Eloquent magic, Symfony
@@ -211,7 +211,7 @@ Python-flavoured defaults.
     constants and members with FQNs. Root selection comes from Composer autoload
     (PSR-4, PSR-0, classmap, files) of the project and `vendor/*/*`, plus include
     paths and stubs ("Autoload-aware project index").
-  - P4: PHP shared indexes for reference-ide-stubs per PHP version and popular packages
+  - P4: PHP shared indexes for the bundled PHP stubs per PHP version and popular packages
     by `name@version`.
 - **New modules**: `php_extract`, `autoload` (maps `composer.json` and
   `vendor/composer/autoload_*.php` to roots and namespace prefixes).
@@ -288,7 +288,7 @@ Python-flavoured defaults.
 - **Neutral**: the template engine, variables and management.
 - **Python-only**: the bundled Python template sets and postfix expansions.
 - **PHP**:
-  - P2: reference-ide's PHP live templates (`fore`, `forek`, `pubf`, `prof`, `thr`, …),
+  - P2: the standard PHP live templates (`fore`, `forek`, `pubf`, `prof`, `thr`, …),
     postfix (`.var`, `.if`, `.foreach`, `.return`, `.isset`, `.notnull`), and file
     templates (PHP File/Class/Interface/Trait/Enum, PHPUnit Test) using the
     `${NAMESPACE}` variable from PSR-4 roots.
@@ -302,7 +302,7 @@ Python-flavoured defaults.
 - **Neutral**: file/word search, the scope handling, and usage-scan ownership.
 - **Python-only**: the `structural` pattern language.
 - **PHP**: P4 brings PHP structural search (patterns are PHP code with `$var$`
-  placeholders; reference-ide treats `$` specially), PHP usages and code-vision
+  placeholders; PHP IDEs treat `$` specially), PHP usages and code-vision
   counts.
 - **New modules**: `structural_php`.
 
@@ -310,7 +310,7 @@ Python-flavoured defaults.
 
 - `rustphp-spell`: the dictionary, splitting and checks are neutral. Python
   vocabulary (`vocab`, typeshed words) is gated. P2 adds PHP vocabulary from
-  reference-ide-stubs and `$`-prefix/case handling ("PHP spelling data").
+  the bundled PHP stubs and `$`-prefix/case handling ("PHP spelling data").
 - `rustphp-grammar`: neutral prose rules. It needs only the PHP comment/string
   extraction from the PHP lexer (P2).
 - `rustphp-regex`: the `re` tokenizer, `inject` and `check` are Python-specific.
@@ -427,7 +427,7 @@ Python-flavoured defaults.
   `inspect`), plus `history` and a `debugger` link.
 - **Neutral**: `history`, and the JSON-lines protocol shape.
 - **Python-only**: the helper and the `debugger` link.
-- **PHP**: P2 adds a PHP Console (reference-ide's `php -a`-style console) with a small
+- **PHP**: P2 adds a PHP Console (a `php -a`-style console) with a small
   embedded PHP helper speaking the same protocol: exec, vars and completion from
   defined symbols. P3 links the debug console to DBGp `eval` instead.
 - **New modules**: `php_helper` (embedded PHP script) and `php_session`.

@@ -85,7 +85,7 @@ for ((i = 0; i < ${#files[@]}; i++)); do
 done
 
 # The retained licenses and notices travel beside the executable (packaging/README.md).
-cp THIRD-PARTY-NOTICES.txt "$package_dir/"
+python3 packaging/update-notices.py --packaged "$package_dir/THIRD-PARTY-NOTICES.txt" >/dev/null
 files+=("$package_dir/THIRD-PARTY-NOTICES.txt")
 
 rm -f "$archive"

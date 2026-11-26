@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use reference-vendor\reference-ide\ArrayShape as Layout;
+use @STUBNS@\ArrayShape as Layout;
 
 #[Layout(['id' => 'int', 'label?' => 'string'])]
 function fetch(): array { return []; }

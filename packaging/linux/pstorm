@@ -1,4 +1,4 @@
 #!/bin/sh
-# pstorm: reference-ide's command-line launcher name. Runs RustPHP with the same arguments
+# pstorm: the common PHP-IDE command-line launcher name. Runs RustPHP with the same arguments
 # (pstorm .  /  pstorm --line 12 src/index.php  /  pstorm diff a b).
 exec rustphp "$@"

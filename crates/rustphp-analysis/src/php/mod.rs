@@ -604,11 +604,9 @@ impl<'a> Cx<'a> {
                 }
             }
             Some(function) => {
-                let in_stubs = function
-                    .location
-                    .path
-                    .to_string_lossy()
-                    .contains("reference-ide-stubs");
+                let in_stubs = rustphp_core::php_names::path_in_stubs(
+                    &function.location.path.to_string_lossy(),
+                );
                 if !in_stubs {
                     let params = function.params.clone();
                     self.argument_count(node, call.args(), &params, &function.name);
@@ -797,11 +795,9 @@ impl<'a> Cx<'a> {
             Some(member) => {
                 if let Some(info) = &member.method {
                     if !member.magic
-                        && !member
-                            .location
-                            .path
-                            .to_string_lossy()
-                            .contains("reference-ide-stubs")
+                        && !rustphp_core::php_names::path_in_stubs(
+                            &member.location.path.to_string_lossy(),
+                        )
                     {
                         let params = info.params.clone();
                         self.argument_count(node, call.args(), &params, &method);
@@ -864,11 +860,9 @@ impl<'a> Cx<'a> {
             Some(member) => {
                 if let Some(m) = &member.method {
                     if !member.magic
-                        && !member
-                            .location
-                            .path
-                            .to_string_lossy()
-                            .contains("reference-ide-stubs")
+                        && !rustphp_core::php_names::path_in_stubs(
+                            &member.location.path.to_string_lossy(),
+                        )
                     {
                         let params = m.params.clone();
                         self.argument_count(node, call.args(), &params, &method);
@@ -1006,12 +1000,7 @@ impl<'a> Cx<'a> {
             .member(&PhpType::named(fqn), MemberKind::Method, "__construct")
         {
             if let Some(m) = &ctor.method {
-                if !ctor
-                    .location
-                    .path
-                    .to_string_lossy()
-                    .contains("reference-ide-stubs")
-                {
+                if !rustphp_core::php_names::path_in_stubs(&ctor.location.path.to_string_lossy()) {
                     let params = m.params.clone();
                     self.argument_count(
                         node,
@@ -1194,7 +1183,7 @@ impl<'a> Cx<'a> {
         let in_vendor = |p: &Path| {
             let text = p.to_string_lossy();
             text.contains("/vendor/")
-                || text.contains("reference-ide-stubs")
+                || rustphp_core::php_names::path_in_stubs(&text)
                 || text.starts_with("phar://")
         };
         if in_vendor(self.path) {
@@ -1674,7 +1663,7 @@ impl<'a> Cx<'a> {
         if judged {
             // A closure is usually a callback whose parameter list is fixed
             // by the caller: an unused parameter followed by a used one is
-            // positional, not dead (reference-ide reports trailing ones only).
+            // positional, not dead (the reference IDE reports trailing ones only).
             let last_read = params
                 .iter()
                 .rposition(|(name, _, _)| read_names.contains(name))

@@ -1,4 +1,4 @@
-//! Bundled PHP file and code templates (reference-ide's set): PHP File / Class /
+//! Bundled PHP file and code templates (the reference IDE's set): PHP File / Class /
 //! Interface / Trait / Enum / Function File, test classes for PHPUnit, Pest,
 //! PHPSpec, Codeception and Behat, Blade and Twig views, and the usual PHP
 //! tool configuration files. Includes: "PHP File Header" and the code

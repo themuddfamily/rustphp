@@ -31,10 +31,10 @@ fn resolved(path: &Path) -> Option<PathBuf> {
 
 fn library_path(path: &Path) -> bool {
     path.components().any(|component| {
-        matches!(
-            component.as_os_str().to_str(),
-            Some("vendor" | "stubs" | "reference-ide-stubs")
-        )
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name == "vendor" || rustphp_core::php_names::is_stubs_dir(name))
     })
 }
 

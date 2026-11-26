@@ -1,6 +1,6 @@
 //! PHP side of the index (roadmap "Autoload-aware project index", "PHP
 //! runtime stubs", "Phar support"): declaration extraction, the
-//! origin-aware symbol index, the bundled reference-ide-stubs and Phar archives.
+//! origin-aware symbol index, the bundled PHP runtime stubs and Phar archives.
 
 pub mod extract;
 pub mod hierarchy;

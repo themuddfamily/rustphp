@@ -529,7 +529,7 @@ impl Collector {
     }
 }
 
-/// `#[reference-ideStubsElementAvailable(from: '…', to: '…')]` and
+/// `#[…StubsElementAvailable(from: '…', to: '…')]` and
 /// `#[Deprecated]` on a declaration.
 fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
     let (mut from, mut to, mut deprecated) = (None, None, false);
@@ -544,7 +544,7 @@ fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
             if short == "Deprecated" {
                 deprecated = true;
             }
-            if short != "reference-ideStubsElementAvailable" {
+            if !rustphp_core::php_names::is_availability_attribute(short) {
                 continue;
             }
             let Some(args) = attr.args() else { continue };
@@ -591,7 +591,9 @@ mod tests {
     use super::super::extract::scan;
     use super::*;
 
-    const SRC: &str = r#"<?php
+    static SRC: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        crate::php::stubs::expand_stub_names(
+            r#"<?php
 namespace App\Http;
 
 use Illuminate\Foundation\Http\FormRequest as Base;
@@ -625,13 +627,15 @@ enum Suit: string implements Contract {
  * @since 8.0
  * @deprecated
  */
-#[reference-ideStubsElementAvailable(from: '8.0', to: '8.3')]
+#[@AVAILABLE@(from: '8.0', to: '8.3')]
 function helper(): void {}
 if (!function_exists('polyfill')) { function polyfill() {} }
 $anonymous = new class extends Base { public function inner() {} };
 echo Request::class;
 namespace Other { class X {} }
-"#;
+"#,
+        )
+    });
 
     #[test]
     fn mentions_and_todos() {
@@ -744,8 +748,8 @@ class Holder {}
 
     #[test]
     fn same_symbols_as_the_token_scanner() {
-        let ours = parse_scan(SRC);
-        let theirs = scan(SRC);
+        let ours = parse_scan(&SRC);
+        let theirs = scan(&SRC);
         // The token scanner collects declarations only (no mentions/TODOs).
         assert_eq!(ours.symbols, theirs.symbols);
         assert_eq!(ours.namespaces, theirs.namespaces);

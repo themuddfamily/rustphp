@@ -1398,6 +1398,14 @@ pub fn show(
             }
         }
 
+        // Where each laid-out line is painted, for the accessibility text runs
+        // (only while AccessKit is active).
+        let a11y_geometry: Vec<super::accessibility::LineGeometry> = if ui.ctx().accesskit_node_builder(resp.id, |_| ()).is_some() {
+            layouts.iter().map(|ll| a11y_line_geometry(state, ll, line_h)).collect()
+        } else {
+            Vec::new()
+        };
+
         // ---- selection ----------------------------------------------------
         let sel_color = if focused { rgb(cfg.scheme.editor.selection) } else { rgb(cfg.scheme.editor.selection_inactive) };
         for (index, caret) in state.carets.iter().enumerate() {
@@ -2789,7 +2797,7 @@ pub fn show(
             }
             state.scroll_to_caret = false;
         }
-        super::accessibility::editor(&resp, state, focused, view.visible_lines);
+        super::accessibility::editor(&resp, state, focused, view.visible_lines, &a11y_geometry);
     });
     // The line to keep in place next frame (unless this frame edited the text):
     // the caret's while it is on screen, else the first line shown.
@@ -3705,6 +3713,30 @@ fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) 
 }
 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
+/// The painted rectangle of a laid-out line and, for one plain row whose
+/// glyphs are exactly its source characters, the screen x of every column.
+fn a11y_line_geometry(state: &EditorState, ll: &LineLayout, line_h: f32) -> super::accessibility::LineGeometry {
+    let size = ll.galley.size();
+    let rect = Rect::from_min_size(ll.origin, Vec2::new(size.x, size.y.max(line_h)));
+    let columns = (ll.map.is_none() && ll.visual.is_none() && ll.galley.rows.len() == 1)
+        .then(|| {
+            let row = &ll.galley.rows[0];
+            let text = state.doc.line_text(ll.line);
+            let source: Vec<char> = text.trim_end_matches(['\n', '\r']).chars().collect();
+            let glyphs = &row.row.glyphs;
+            if glyphs.len() < source.len() || glyphs.iter().zip(&source).any(|(g, c)| g.chr != *c) {
+                return None;
+            }
+            let base = ll.origin.x + row.pos.x;
+            let mut xs: Vec<f32> = glyphs[..source.len()].iter().map(|g| base + g.pos.x).collect();
+            let end = glyphs[..source.len()].last().map_or(base, |g| base + g.pos.x + g.advance_width);
+            xs.push(end);
+            Some(xs)
+        })
+        .flatten();
+    super::accessibility::LineGeometry { line: ll.line, rect, columns }
+}
+
 /// Rectangles (relative to the line origin) covering source char columns
 /// `start..end` of a laid-out line: one per visual row the range spans.
 fn source_range_rects(

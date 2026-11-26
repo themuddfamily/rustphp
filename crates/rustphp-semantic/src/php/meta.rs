@@ -1,12 +1,12 @@
-//! rustphp advanced metadata (`.reference-ide.meta.php`, roadmap "rustphp
-//! metadata & attributes" and the `.reference-ide.meta.php` route of "Other
+//! rustphp advanced metadata (`.rustphp.meta.php`, roadmap "rustphp
+//! metadata & attributes" and the `.rustphp.meta.php` route of "Other
 //! frameworks"): `override()` with `map()` / `type()` / `elementType()`
 //! for return types of factory-style calls (`$container->get('id')`,
 //! `app(Foo::class)`), `expectedArguments()` / `expectedReturnValues()` /
 //! `registerArgumentsSet()` for completion, and `exitPoint()`.
 //!
 //! The files are found by [`super::PhpSource::meta_files`] (a
-//! `.reference-ide.meta.php` file, or any file inside a `.reference-ide.meta.php`
+//! `.rustphp.meta.php` file, or any file inside a `.rustphp.meta.php`
 //! directory, in the project index) and read once per database.
 use std::path::Path;
 
@@ -419,10 +419,10 @@ impl PhpMeta {
             .flat_map(|g| g.attributes().collect::<Vec<_>>())
         {
             let Some(name) = attr.name() else { continue };
-            if !names
-                .resolve_class_name(&super::names::compact_text(name.syntax()))
-                .eq_ignore_ascii_case("reference-vendor\\reference-ide\\ExpectedValues")
-            {
+            if !rustphp_core::php_names::is_stub_attribute(
+                &names.resolve_class_name(&super::names::compact_text(name.syntax())),
+                "ExpectedValues",
+            ) {
                 continue;
             }
             let Some(args) = attr.args() else { continue };
@@ -680,14 +680,10 @@ fn shape_attribute_on_node(
         let Some(name) = attribute.name() else {
             continue;
         };
-        if !names
-            .resolve_class_name(&super::names::compact_text(name.syntax()))
-            .eq_ignore_ascii_case(if object {
-                "reference-vendor\\reference-ide\\ObjectShape"
-            } else {
-                "reference-vendor\\reference-ide\\ArrayShape"
-            })
-        {
+        if !rustphp_core::php_names::is_stub_attribute(
+            &names.resolve_class_name(&super::names::compact_text(name.syntax())),
+            if object { "ObjectShape" } else { "ArrayShape" },
+        ) {
             continue;
         }
         let Some(args) = attribute.args() else {
@@ -840,14 +836,14 @@ pub fn shape_metadata_on_node(
     object_shape_on_node(target, names).or_else(|| array_shape_on_node(target, names))
 }
 
-/// Whether `path` is a metadata file (`.reference-ide.meta.php`, or inside a
-/// `.reference-ide.meta.php` directory).
+/// Whether `path` is a metadata file (`.rustphp.meta.php`, or inside a
+/// `.rustphp.meta.php` directory).
 pub fn is_meta_file(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n == ".reference-ide.meta.php")
+    path.file_name().is_some_and(|n| n == ".rustphp.meta.php")
         || path
             .ancestors()
             .skip(1)
-            .any(|a| a.file_name().is_some_and(|n| n == ".reference-ide.meta.php"))
+            .any(|a| a.file_name().is_some_and(|n| n == ".rustphp.meta.php"))
 }
 
 #[cfg(test)]
@@ -857,7 +853,7 @@ mod tests {
     use std::sync::Arc;
 
     const META: &str = r#"<?php
-namespace reference-ide_META {
+namespace RUSTPHP_META {
     override(\Psr\Container\ContainerInterface::get(0), map([
         '' => '@',
         'logger' => \Psr\Log\LoggerInterface::class,
@@ -961,19 +957,20 @@ namespace reference-ide_META {
         );
         let abort = Called::Method(PhpType::named("Demo\\Runner"), "abort".into());
         assert!(meta.is_exit_point(&db, &abort));
-        assert!(is_meta_file(Path::new("/p/.reference-ide.meta.php")));
+        assert!(is_meta_file(Path::new("/p/.rustphp.meta.php")));
         assert!(is_meta_file(Path::new(
-            "/p/.reference-ide.meta.php/laravel.meta.php"
+            "/p/.rustphp.meta.php/laravel.meta.php"
         )));
         assert!(!is_meta_file(Path::new("/p/meta.php")));
     }
 
     #[test]
     fn array_shape_attributes_refine_calls_properties_and_parameters() {
-        const DECLARATIONS: &str =
-            include_str!("../../tests/fixtures/php-array-shape/attributes.php");
+        let declarations = rustphp_index::php::stubs::expand_stub_names(include_str!(
+            "../../tests/fixtures/php-array-shape/attributes.php"
+        ));
         let source = MemorySource::new();
-        source.insert("/p/attributes.php", DECLARATIONS);
+        source.insert("/p/attributes.php", declarations.as_str());
         let code = "<?php\n$s = new \\Fixture\\Store();\n$v = \\Fixture\\fetch();\n$row = $s->row;\n$static = \\Fixture\\Store::$staticRow;\n$method = $s->get();\n$documented = \\Fixture\\documented();\n$unknown = \\Fixture\\unknownShape();\n$unrelated = \\Fixture\\unrelatedAttribute();\n$v; $row; $static; $method; $documented; $unknown; $unrelated;\n$v[''];\n$row[''];\n";
         source.insert("/p/use.php", code);
         let db = PhpDb::new(Arc::new(source));
@@ -993,7 +990,7 @@ namespace reference-ide_META {
         assert_eq!(ty("$documented;"), Some("array{documented: int}".into()));
         assert_eq!(ty("$unknown;"), Some("array".into()));
         assert_eq!(ty("$unrelated;"), Some("array".into()));
-        let index = DECLARATIONS.find("$arg['input']").unwrap() + 2;
+        let index = declarations.find("$arg['input']").unwrap() + 2;
         assert_eq!(
             crate::php::type_at(
                 &db,
@@ -1039,7 +1036,7 @@ namespace reference-ide_META {
     #[test]
     fn container_get_is_typed_through_the_metadata() {
         let source = MemorySource::new();
-        source.insert("/p/.reference-ide.meta.php", META);
+        source.insert("/p/.rustphp.meta.php", META);
         source.insert(
             "/p/Container.php",
             "<?php namespace Psr\\Container; interface ContainerInterface { public function get(string $id); }",
@@ -1071,7 +1068,7 @@ namespace reference-ide_META {
     #[test]
     fn parameter_attributes_offer_resolved_constants_and_flag_choices() {
         let source = MemorySource::new();
-        source.insert("/p/declarations.php", "<?php namespace Demo; use reference-vendor\\reference-ide\\ExpectedValues as Choices; const RED = 'red'; class Flags { const A = 1; const B = 2; public static function set(#[Choices(flags: [self::A, self::B])] $flags) {} } function choose(#[Choices(values: [RED, 'blue'])] $color) {} ");
+        source.insert("/p/declarations.php", &rustphp_index::php::stubs::expand_stub_names("<?php namespace Demo; use @STUBNS@\\ExpectedValues as Choices; const RED = 'red'; class Flags { const A = 1; const B = 2; public static function set(#[Choices(flags: [self::A, self::B])] $flags) {} } function choose(#[Choices(values: [RED, 'blue'])] $color) {} "));
         let db = PhpDb::new(Arc::new(source));
         let meta = db.meta();
         let choose = Called::Function("Demo\\choose".into());
@@ -1095,7 +1092,7 @@ namespace reference-ide_META {
         );
         assert!(meta.expected_arguments(&db, &choose, 1).is_empty());
 
-        // No .reference-ide.meta.php file: attribute-only projects still offer
+        // No .rustphp.meta.php file: attribute-only projects still offer
         // declaration-independent constant insertions at the call site.
         let code = "<?php \\Demo\\choose();";
         let at = code.find("choose(").unwrap() + "choose(".len();
@@ -1121,7 +1118,7 @@ namespace reference-ide_META {
     #[test]
     fn expected_arguments_are_completed_first() {
         let source = MemorySource::new();
-        source.insert("/p/.reference-ide.meta.php", META);
+        source.insert("/p/.rustphp.meta.php", META);
         source.insert(
             "/p/Runner.php",
             "<?php namespace Demo; class Runner { public function run($mode) {} } class Mode { const FAST = 1; const SLOW = 2; }",

@@ -210,7 +210,7 @@ fn eager_unspecified_order_keeps_both_abrupt_environments_and_addresses_are_not_
 }
 #[test]
 fn real_noreturn_metadata_contributes_to_inference_and_unrelated_names_do_not() {
-    let (ty,env,_,_)=expression("<?php use reference-vendor\\reference-ide\\NoReturn as Stop; #[Stop] function halt(){} consume(halt(),$late=1);",Env::default());
+    let (ty,env,_,_)=expression(&rustphp_index::php::stubs::expand_stub_names("<?php use @STUBNS@\\NoReturn as Stop; #[Stop] function halt(){} consume(halt(),$late=1);"),Env::default());
     assert_eq!(ty, PhpType::Never);
     assert!(!env.contains_key("late"));
     let (ty, env, _, _) = expression(
@@ -223,8 +223,8 @@ fn real_noreturn_metadata_contributes_to_inference_and_unrelated_names_do_not() 
     let source = "<?php function halt(){} function subject(){halt();return 42;}";
     files.insert("/p/expressions.php", source);
     files.insert(
-        "/p/.reference-ide.meta.php",
-        "<?php namespace reference-ide_META {exitPoint(\\halt());}",
+        "/p/.rustphp.meta.php",
+        "<?php namespace RUSTPHP_META {exitPoint(\\halt());}",
     );
     let db = PhpDb::new(Arc::new(files));
     let root = db

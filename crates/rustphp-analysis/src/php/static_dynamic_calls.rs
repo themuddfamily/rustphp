@@ -1,6 +1,6 @@
 //! Static/instance call mismatches: an instance method called with `::`
 //! (a fatal error since PHP 8, deprecated before) and a static method called
-//! through an instance other than `$this` (`$x->m()`), with reference-ide's
+//! through an instance other than `$this` (`$x->m()`), with the reference IDE's
 //! "replace with static call" fix. Unknown receivers, closures (which may be rebound), magic
 //! `__call`/`__callStatic` classes and incomplete hierarchies stay silent.
 use super::*;
@@ -168,7 +168,7 @@ impl Cx<'_> {
             return;
         }
         // `$this->staticMethod()` is the accepted late-static-binding form
-        // (PHPUnit assertions, WordPress helpers); reference-ide does not report it.
+        // (PHPUnit assertions, WordPress helpers); the reference IDE does not report it.
         if kind(object.syntax()) == Some(N::Variable)
             && object.syntax().text().to_string().trim() == "$this"
         {

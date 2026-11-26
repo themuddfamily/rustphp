@@ -190,7 +190,7 @@ impl Cx<'_> {
         let fqn = written.trim_start_matches('\\');
         let short = fqn.rsplit('\\').next().unwrap_or(fqn);
         if short == fqn {
-            // `\Exception` in a namespace: needed unless imported; reference-ide keeps it.
+            // `\Exception` in a namespace: needed unless imported; the reference IDE keeps it.
             return;
         }
         let names = self.names(node);

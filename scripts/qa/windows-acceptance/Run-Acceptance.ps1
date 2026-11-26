@@ -9,8 +9,8 @@
 #   -ZendPhp C:\zend\php.exe a PHP with the Zend Debugger extension loaded
 #   -Distro Ubuntu           WSL distribution for the WSL checks (default: WSL's default)
 #   -VagrantDir C:\vm\box    folder holding a Vagrantfile of a running machine with php
-#   -Scheme a.icls,b.jar     reference-ide color schemes to import (reference-ide's own
-#                            %APPDATA%\rustphp\rustphp*\colors\*.icls are found automatically)
+#   -Scheme a.icls,b.jar     IDE color schemes to import (installed IDEs' own
+#                            %APPDATA%\<vendor>\<IDE>\colors\*.icls are found automatically)
 #   -NoManual                skip every question that needs you to look at something
 #   -NoGui                   do not open RustPHP windows (WebView2 preview, MSIX GUI)
 #   -SkipInstallers          do not install/uninstall the MSI, Inno or MSIX packages
@@ -202,17 +202,18 @@ if ($Php -and (Test-Path $Php)) {
     Run-SubScript 'windows-php' '488' 'run-php-acceptance.ps1' @('-Php', $Php) 'php-acceptance-summary.txt'
 } else { Add-Result 'windows-php' '488' 'skip' 'no Windows php.exe on PATH (pass -Php C:\php\php.exe)' }
 
-# --- 4. reference-ide color schemes ----------------------------------------------------
+# --- 4. IDE color schemes (.icls) -------------------------------------------------
 $schemes = @($Scheme | Where-Object { $_ })
-$schemes += @(Get-ChildItem "$env:APPDATA\rustphp\rustphp*\colors\*.icls" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+# Exported schemes of installed IntelliJ-platform IDEs: %APPDATA%\<vendor>\<IDE><version>\colors\*.icls.
+$schemes += @(Get-ChildItem "$env:APPDATA\*\*\colors\*.icls" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 if (-not $schemes.Count -and -not $NoManual) {
     Write-Host ''
-    Write-Host 'No reference-ide color schemes found. In reference-ide: Settings > Editor > Color Scheme > gear > Export > IntelliJ IDEA color scheme (.icls).' -ForegroundColor Cyan
+    Write-Host 'No IDE color schemes found. In an IntelliJ-platform IDE: Settings > Editor > Color Scheme > gear > Export > IntelliJ IDEA color scheme (.icls).' -ForegroundColor Cyan
     $typed = (Read-Host '  Path of an exported .icls/.jar (Enter to skip)').Trim().Trim('"')
     if ($typed) { $schemes += $typed }
 }
 if (-not $schemes.Count) {
-    Add-Result 'rustphp-schemes' '127, 298, 303' 'skip' 'no exported reference-ide scheme available'
+    Add-Result 'rustphp-schemes' '127, 298, 303' 'skip' 'no exported IDE scheme available'
 } else {
     $r = Run-Helper (@('scheme') + $schemes)
     foreach ($s in @($r.schemes)) {

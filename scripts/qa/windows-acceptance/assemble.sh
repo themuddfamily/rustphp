@@ -41,13 +41,15 @@ cp scripts/qa/windows-acceptance/Run-Acceptance.ps1 scripts/qa/windows-acceptanc
 cp qa/windows/run-windows-acceptance-2.ps1 qa/windows/run-chromium-diagnostic.ps1 \
     qa/windows/run-msix-acceptance.ps1 qa/windows/run-php-acceptance.ps1 \
     qa/windows/check-native-icon.ps1 "$out/"
-cp packaging/windows/rustphp.wxs THIRD-PARTY-NOTICES.txt "$out/"
+python3 packaging/update-notices.py --packaged "$out/THIRD-PARTY-NOTICES.txt" >/dev/null
+cp packaging/windows/rustphp.wxs "$out/"
 
-# Inno Setup source tree: rustphp.iss resolves ..\..\THIRD-PARTY-NOTICES.txt.
+# Inno Setup source tree: rustphp.iss resolves ..\generated\THIRD-PARTY-NOTICES.txt.
 mkdir -p "$out/installer-src/packaging/windows"
 cp packaging/windows/rustphp.iss packaging/windows/pstorm.cmd packaging/windows/rustphp.ico \
     "$out/installer-src/packaging/windows/"
-cp THIRD-PARTY-NOTICES.txt "$out/installer-src/"
+mkdir -p "$out/installer-src/packaging/generated"
+cp "$out/THIRD-PARTY-NOTICES.txt" "$out/installer-src/packaging/generated/"
 
 # MSIX layout, packed and signed on Windows with the SDK's makeappx/signtool.
 declare -A id=()
@@ -64,7 +66,7 @@ xml_escape() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 stage="$out/msix-stage"
 mkdir -p "$stage/Assets"
-cp "$bin/rustphp.exe" THIRD-PARTY-NOTICES.txt "$stage/"
+cp "$bin/rustphp.exe" "$out/THIRD-PARTY-NOTICES.txt" "$stage/"
 printf 'msix\r\n' > "$stage/rustphp-install.kind"
 cp packaging/windows/msix/Assets/*.png "$stage/Assets/"
 sed -e "s|@IDENTITY_NAME@|$(sed_escape "$(xml_escape "${id[IDENTITY_NAME]}")")|g" \

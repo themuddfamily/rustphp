@@ -31,13 +31,13 @@ packaging/
 │   ├── rustphp.svg          the logo, a "P" and a prompt chevron on an indigo tile; source of every icon
 │   ├── icons/hicolor/      PNG icon theme sizes 16-512 (generated)
 │   ├── rustphp-mime.xml     MIME types for .phtml, .blade.php, .twig and composer.json
-│   ├── pstorm              /usr/bin/pstorm: reference-ide's launcher name, runs rustphp
+│   ├── pstorm              /usr/bin/pstorm: the common PHP-IDE launcher name, runs rustphp
 │   ├── build-appimage.sh   AppDir + appimagetool
 │   └── build-deb.sh        cargo-deb wrapper; the package metadata is in crates/rustphp/Cargo.toml
 ├── windows/
 │   ├── rustphp.iss          Inno Setup script
 │   ├── rustphp.ico          Windows icon 16-256 px (generated)
-│   ├── pstorm.cmd          reference-ide's launcher name next to rustphp.exe
+│   ├── pstorm.cmd          the common PHP-IDE launcher name next to rustphp.exe
 │   ├── build.ps1           release build, icon, portable zip and installer
 │   ├── rustphp.wxs          WiX v4/v5 MSI source (per user, feature tree)
 │   ├── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
@@ -402,7 +402,7 @@ and file types.
 |---|---|
 | Application id (Flatpak, AppStream, macOS bundle id, Snap `common-id`) | `dev.rustphp.RustPHP` |
 | Window class (X11 `WM_CLASS`, Wayland `app_id`, `StartupWMClass`) | `rustphp` (`$FLATPAK_ID` inside the Flatpak) |
-| Launchers | `rustphp`, plus `pstorm` (reference-ide's name) in every package |
+| Launchers | `rustphp`, plus `pstorm` (common PHP-IDE launcher name) in every package |
 | MSIX identity | placeholders in `windows/msix/identity.env` until the Partner Center reservation |
 | MSI `UpgradeCode` / Inno `AppId` | new in RustPHP; never RustPy's (tested) |
 | Update feed | `https://api.github.com/repos/themuddfamily/rustphp/releases`, channels `release` (Stable Releases) and `eap` (Early Access Program) |
@@ -438,6 +438,17 @@ listed embedded resources and vendored GUI sources. Update it with
 `python3 packaging/update-notices.py --check` before packaging. Missing source
 texts fail rather than producing an incomplete bundle. This is separate from
 the Cargo dependency license/advisory gate.
+
+Packages do not ship the tracked file as is: licence and provenance files that
+travel inside a bundled archive (the PHP stubs archive under
+`crates/rustphp-index/` carries its own `LICENSE` and revision file) are left out
+of the tracked file, which only points at the archive. Every package build runs
+`python3 packaging/update-notices.py --packaged [OUT]` (default
+`packaging/generated/THIRD-PARTY-NOTICES.txt`, ignored by Git) to write the full
+notices — the tracked text plus those archive members — and installs that file
+as `THIRD-PARTY-NOTICES.txt`. The Windows scripts call it through
+`packaging/windows/notices.ps1` (needs `python3`, `python` or `py -3`). Self-tests:
+`python3 packaging/test_update_notices.py`.
 
 The archive/Windows installers ship the file beside the executable; macOS
 ships it in `RustPHP.app/Contents/Resources`; Linux native packages, AppImage,

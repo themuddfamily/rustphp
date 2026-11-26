@@ -1,5 +1,5 @@
 //! Unexecuted regression fixtures for the native settings contract:
-//! https://www.reference-vendor.com/help/reference-ide/settings-code-style-php.html
+//! the reference IDE's PHP code style settings help
 //! Keep-first-column preserves existing comment placement. PHP-tags indentation
 //! contributes one structural level; lexical scopes survive PHP/HTML islands.
 use super::*;

@@ -2,7 +2,7 @@
 // level: 8.4
 namespace App\Legacy;
 
-use reference-vendor\reference-ide\Deprecated;
+use @STUBNS@\Deprecated;
 
 function modern(string $value): string
 {

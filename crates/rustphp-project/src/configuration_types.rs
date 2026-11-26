@@ -1212,7 +1212,7 @@ pub fn quote_arguments(args: &[String]) -> String {
 }
 
 /// The temporary PHP Script configuration the ▶ gutter icon, "Run 'file.php'"
-/// and the Project view run for a PHP file (named after the file, like reference-ide).
+/// and the Project view run for a PHP file (named after the file, like the reference IDE).
 pub fn php_script_config(script: &Path) -> RunConfig {
     let mut spec = ConfigurationSpec::new(ConfigurationType::PhpScript);
     spec.target = script.to_string_lossy().into_owned();
@@ -1234,7 +1234,7 @@ pub fn php_script_config(script: &Path) -> RunConfig {
     cfg
 }
 /// A temporary PHPUnit / Pest configuration for a test id, file or directory
-/// (relative to `root`), named like reference-ide (`CalcTest::testAdd (PHPUnit)`).
+/// (relative to `root`), named like the reference IDE (`CalcTest::testAdd (PHPUnit)`).
 pub fn php_test_config(kind: ConfigurationType, root: &Path, target: &str) -> RunConfig {
     let mut spec = ConfigurationSpec::new(kind);
     spec.target = target.to_string();

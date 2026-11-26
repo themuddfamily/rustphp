@@ -1,8 +1,8 @@
 <?php
-// Contract: reference-vendor/reference-ide-attributes/src/ObjectShape.php (array $shape;
+// Contract: upstream attributes package src/ObjectShape.php (array $shape;
 // function/method/parameter/property targets). Static data only; never executed.
 namespace Shapes;
-use reference-vendor\reference-ide\ObjectShape as Fields;
+use @STUBNS@\ObjectShape as Fields;
 use Shapes\User as Person;
 class User { public string $name; }
 #[Fields(shape: ['age' => 'int', 'user' => '?Person', 'nested' => 'object{label:string, owner:Person}', 'items' => 'array{count:int}'])]

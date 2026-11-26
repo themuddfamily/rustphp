@@ -169,7 +169,7 @@ pub struct FunctionInfo {
     pub description: String,
     /// `@throws` classes (fully qualified).
     pub throws: Vec<String>,
-    /// reference-ide-stubs `#[LanguageLevelTypeAware(["8.0" => "T"], default: "U")]`
+    /// PHP runtime stubs `#[LanguageLevelTypeAware(["8.0" => "T"], default: "U")]`
     /// on the declaration: the return type by PHP version (ascending), and
     /// the type below the first version. [`FunctionInfo::return_type`] holds
     /// the newest variant; [`FunctionInfo::return_type_at`] selects one.
@@ -207,7 +207,7 @@ impl FunctionInfo {
     }
 }
 
-/// Parses reference-ide-stubs `#[LanguageLevelTypeAware(["8.0" => "array"],
+/// Parses PHP runtime stubs `#[LanguageLevelTypeAware(["8.0" => "array"],
 /// default: "array|false")]` on `node` (a function-like declaration).
 pub(crate) fn level_type_aware(node: &PhpSyntaxNode, names: &NameContext) -> Option<LevelTypes> {
     let attribute = node
