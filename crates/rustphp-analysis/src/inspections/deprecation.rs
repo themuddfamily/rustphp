@@ -433,7 +433,7 @@ impl<'a> Stdlib<'a> {
 /// deprecated `__init__`/`__new__` overload marks its class's name).
 static STUB_NAMES: Lazy<HashSet<&'static str>> = Lazy::new(|| {
     let mut out = HashSet::new();
-    for (_, text) in rustphp_semantic::typeshed::TYPESHED_STDLIB {
+    for (_, text) in rustphp_semantic::typeshed::TYPESHED_STDLIB.iter() {
         if text.contains("deprecated") {
             scan_stub(text, &mut out);
         }
