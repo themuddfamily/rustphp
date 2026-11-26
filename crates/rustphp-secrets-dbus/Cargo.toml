@@ -1,0 +1,17 @@
+[package]
+name = "rustphp-secrets-dbus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: Secret Service and KWallet keyrings over D-Bus for the password safe, registered with rustphp-secrets by the rustphp binary"
+
+[dependencies]
+rustphp-secrets.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Already in the tree (accesskit); `blocking-api` only adds zbus' blocking wrappers.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+tempfile.workspace = true

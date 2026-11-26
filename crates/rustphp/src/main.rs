@@ -13,6 +13,11 @@ fn main() -> ExitCode {
     // Covers every mode, including askpass and failures before CLI dispatch.
     // Reports are local and the hook never writes to protocol stdout.
     rustphp_cli::diagnostics::install_panic_hook();
+    // PAC proxy mode evaluates scripts with this engine in every mode (IDE, LSP, CLI).
+    rustphp_pac::install();
+    // The password safe's D-Bus keyrings (Secret Service, KWallet) on Linux and the BSDs.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    rustphp_secrets_dbus::install();
     if let Some(code) = rustphp_ui::container_exec_helper_main() {
         return exit(code);
     }

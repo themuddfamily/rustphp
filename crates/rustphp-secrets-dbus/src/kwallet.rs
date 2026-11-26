@@ -1,6 +1,6 @@
 //! Native KWallet D-Bus fallback for desktops without the Secret Service bridge.
 //! Wire signatures: KDE/kwallet src/api/KWallet/org.kde.KWallet.xml.
-use crate::{Backend, SafeError};
+use rustphp_secrets::{Backend, SafeError};
 use std::sync::Arc;
 use zbus::blocking::{Connection, Proxy};
 

@@ -50,6 +50,8 @@ rustphp-spell = { path = "crates/rustphp-spell", version = "0.1.0" }
 rustphp-textmate = { path = "crates/rustphp-textmate", version = "0.1.0" }
 rustphp-index = { path = "crates/rustphp-index", version = "0.1.0", default-features = false }
 rustphp-net = { path = "crates/rustphp-net", version = "0.1.0" }
+rustphp-pac = { path = "crates/rustphp-pac", version = "0.1.0" }
+rustphp-secrets-dbus = { path = "crates/rustphp-secrets-dbus", version = "0.1.0" }
 rustphp-secrets = { path = "crates/rustphp-secrets", version = "0.1.0" }
 rustphp-cli = { path = "crates/rustphp-cli", version = "0.1.0", default-features = false }
 rustphp-ui = { path = "crates/rustphp-ui", version = "0.1.0", default-features = false }

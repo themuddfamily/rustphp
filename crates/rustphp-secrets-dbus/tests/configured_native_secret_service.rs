@@ -176,6 +176,7 @@ fn configured_private_secret_service_native_roundtrip_delete_without_fallback() 
         database: directory.path().join("must-not-exist.db"),
         key_file: directory.path().join("must-not-exist.key"),
     };
+    rustphp_secrets_dbus::install();
     let backend = NativeKeyring::platform()
         .backend()
         .expect("actual platform connection must succeed without fallback");

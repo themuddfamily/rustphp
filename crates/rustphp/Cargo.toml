@@ -19,6 +19,10 @@ python = ["rustphp-ui/python", "rustphp-cli/python", "rustphp-lsp/python"]
 
 [dependencies]
 rustphp-ui.workspace = true
+# PAC proxy scripts: the JavaScript engine is registered here (rustphp_net::pac::set_engine).
+rustphp-pac.workspace = true
+# Secret Service / KWallet keyrings (Linux, BSD), registered with rustphp-secrets in main.
+rustphp-secrets-dbus.workspace = true
 rustphp-lsp.workspace = true
 rustphp-settings.workspace = true
 rustphp-core.workspace = true

@@ -5646,6 +5646,7 @@ dependencies = [
  "rustphp-cli",
  "rustphp-core",
  "rustphp-lsp",
+ "rustphp-pac",
  "rustphp-run",
  "rustphp-settings",
  "rustphp-ui",
@@ -6000,7 +6001,6 @@ name = "rustphp-net"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "boa_engine",
  "libc",
  "log",
  "ring",
@@ -6030,6 +6030,16 @@ dependencies = [
  "tempfile",
  "url",
  "which",
+]
+
+[[package]]
+name = "rustphp-pac"
+version = "0.1.0"
+dependencies = [
+ "boa_engine",
+ "rustphp-net",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
