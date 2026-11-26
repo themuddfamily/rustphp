@@ -63,3 +63,36 @@ The first, aborted harness run had no private XDG_RUNTIME_DIR. Its private at-sp
 are still running, but their socket path is gone. Smokes that use the user's session bus then hit an accesskit_unix
 thread panic ("Server GUID mismatch"; the app keeps running without AT-SPI). Fixed in the harness. To repair the user
 session, restart its at-spi-bus-launcher (it is re-activated on demand). That was left to the user.
+
+## Follow-up 2026-11-25: menu roles and editor text (fix/a11y-roles), Orca re-run
+Binary from main d7bb32a4+ (includes fix/a11y-roles). Same headless setup with a private `XDG_RUNTIME_DIR`. The harness now also
+runs `menus_and_text` (branch verify/a11y-linux2). The original 27 steps all still pass, and the tree has 0 unnamed interactive nodes.
+
+**Menus (roles PASS; states FAIL in the Linux adapter)**
+- AT-SPI tree: one `menu bar` with 11 `menu item`s (File … Help). No File/Edit push buttons are left. The roles counted are
+  menu bar 1, menu item 11, document frame 1, push button 32 (down from 43).
+- Opening File through its AT-SPI action produces a `menu` named "File" containing `menu item` "Save" and a `check menu item`
+  (Power Save Mode).
+- FAIL: the expanded state and keyboard shortcuts do not reach AT-SPI. File's states are the same before and after opening, and
+  Save's action key binding is `''`. The cause is the vendored `accesskit_atspi_common` (0.18.1): `actions()` hardcodes
+  `key_binding: ""`, and the adapter maps neither `expanded` nor `has_popup` to AT-SPI states (EXPANDABLE/EXPANDED). The
+  AccessKit nodes do carry them; the rustphp-ui tree tests assert both. Fix: patch the vendored adapter.
+- FAIL: menus are not keyboard-navigable. With File open, Down went to the editor ("Line 2 … const VALUE = 42;"); an
+  earlier probe with Tab inserted indentation into the editor. egui popups do not take keyboard focus, so Orca says nothing
+  about menu items. Opening and reading menus needs the pointer or an AT action.
+
+**Editor text (AT-SPI Text PASS; flat review FAIL)**
+- `document frame` "Text of util.php, lines 1 to 3 of 3":
+  - Text = `<?php\nconst VALUE = 42;\n`, and the caret offset is 24 (line 3, column 1, the real caret).
+  - LINE granularity gives `<?php\n`, `const VALUE = 42;\n`.
+  - WORD granularity gives `<?`, `php`, `const`, `VALUE =`, `42;`. Operators stay with the preceding word because word starts
+    are only marked at identifier characters. (The run's check expected a bare `VALUE` and was relaxed afterwards.)
+- FAIL: Orca flat review (KP_Up/KP_Prior/KP_Home) speaks the document name, then "blank" and the editor status line, not the
+  source lines. The text runs have no bounds, so flat review's screen-geometry model cannot place them. Fix: give each run
+  its line rectangle (and optionally character positions/widths).
+- Caret-driven reading is unchanged: the focused editor still speaks "Line N, column M … Line context: <line>" on every move,
+  without double speech.
+
+Next fixes, by impact: (1) vendored adapter: EXPANDABLE/EXPANDED from `expanded`/`has_popup`, and the action key binding from
+`keyboard_shortcut`; (2) bounds on the editor's text runs for flat review; (3) keyboard navigation inside menus (focus into the
+popup, arrows, Escape back to the opener); (4) word starts at operator/punctuation runs.
