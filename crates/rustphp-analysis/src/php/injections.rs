@@ -1065,8 +1065,8 @@ mod tests {
 
     #[test]
     fn sql_regex_json_xpath_html_and_directives_are_injected() {
-        let source = r#"<?php
-use reference-vendor\reference-ide\Language;
+        let source = &rustphp_index::php::stubs::expand_stub_names(r#"<?php
+use @STUBNS@\Language;
 $pdo->query('SELECT id FROM users');
 $pdo->query('not sql');
 $db->prepare("UPDATE users SET name = ? WHERE id = $id");
@@ -1089,7 +1089,7 @@ $nowdoc = <<<'JSON'
 JSON;
 function run(#[Language('SQL')] string $query) {}
 run('SELECT 1');
-"#;
+"#);
         let found = found(source);
         let expected: Vec<(&str, &str)> = vec![
             ("sql", "SELECT id FROM users"),
@@ -1117,17 +1117,17 @@ run('SELECT 1');
 
     #[test]
     fn language_attribute_resolves_imports_and_ignores_unrelated_namesakes() {
-        let source = r#"<?php
+        let source = &rustphp_index::php::stubs::expand_stub_names(r#"<?php
 namespace Demo;
-use reference-vendor\reference-ide\Language as Embedded;
+use @STUBNS@\Language as Embedded;
 class Language {}
 function annotated(#[Embedded(languageName: 'JSON')] string $body) {}
-function fullyQualified(#[\reference-vendor\reference-ide\Language('XML')] string $body) {}
+function fullyQualified(#[\@STUBNS@\Language('XML')] string $body) {}
 function impostor(#[Language('CSS')] string $body) {}
 annotated('{"ok":true}');
 fullyQualified('xml body');
 impostor('ordinary string');
-"#;
+"#);
         assert_eq!(
             found(source),
             [

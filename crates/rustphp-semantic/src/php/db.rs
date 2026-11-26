@@ -2506,7 +2506,7 @@ mod tests {
     #[test]
     fn untrusted_sources_hide_rustphp_meta_files() {
         let source = MemorySource::new();
-        source.insert("/p/.reference-ide.meta.php", "<?php\nnamespace reference-ide_META;\n");
+        source.insert("/p/.rustphp.meta.php", "<?php\nnamespace RUSTPHP_META;\n");
         source.insert("/p/A.php", "<?php\nclass A {}\n");
         let source: Arc<dyn PhpSource> = Arc::new(source);
         assert_eq!(source.meta_files().len(), 1);

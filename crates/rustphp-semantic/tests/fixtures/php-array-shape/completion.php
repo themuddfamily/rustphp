@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use reference-vendor\reference-ide\ArrayShape as Layout;
+use @STUBNS@\ArrayShape as Layout;
 
 function configure(#[Layout(['id' => 'int', 'enabled?' => 'bool'])] array $values): void {}
 function uncertain(#[Layout(['guessed' => resolveType()])] array $values): void {}

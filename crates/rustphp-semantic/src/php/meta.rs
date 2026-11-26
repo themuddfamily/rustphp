@@ -839,11 +839,11 @@ pub fn shape_metadata_on_node(
 /// Whether `path` is a metadata file (`.reference-ide.meta.php`, or inside a
 /// `.reference-ide.meta.php` directory).
 pub fn is_meta_file(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n == ".reference-ide.meta.php")
+    path.file_name().is_some_and(|n| n == ".rustphp.meta.php")
         || path
             .ancestors()
             .skip(1)
-            .any(|a| a.file_name().is_some_and(|n| n == ".reference-ide.meta.php"))
+            .any(|a| a.file_name().is_some_and(|n| n == ".rustphp.meta.php"))
 }
 
 #[cfg(test)]
@@ -853,7 +853,7 @@ mod tests {
     use std::sync::Arc;
 
     const META: &str = r#"<?php
-namespace reference-ide_META {
+namespace RUSTPHP_META {
     override(\Psr\Container\ContainerInterface::get(0), map([
         '' => '@',
         'logger' => \Psr\Log\LoggerInterface::class,
@@ -957,9 +957,9 @@ namespace reference-ide_META {
         );
         let abort = Called::Method(PhpType::named("Demo\\Runner"), "abort".into());
         assert!(meta.is_exit_point(&db, &abort));
-        assert!(is_meta_file(Path::new("/p/.reference-ide.meta.php")));
+        assert!(is_meta_file(Path::new("/p/.rustphp.meta.php")));
         assert!(is_meta_file(Path::new(
-            "/p/.reference-ide.meta.php/laravel.meta.php"
+            "/p/.rustphp.meta.php/laravel.meta.php"
         )));
         assert!(!is_meta_file(Path::new("/p/meta.php")));
     }
@@ -967,7 +967,7 @@ namespace reference-ide_META {
     #[test]
     fn array_shape_attributes_refine_calls_properties_and_parameters() {
         const DECLARATIONS: &str =
-            include_str!("../../tests/fixtures/php-array-shape/attributes.php");
+            &rustphp_index::php::stubs::expand_stub_names(include_str!("../../tests/fixtures/php-array-shape/attributes.php"));
         let source = MemorySource::new();
         source.insert("/p/attributes.php", DECLARATIONS);
         let code = "<?php\n$s = new \\Fixture\\Store();\n$v = \\Fixture\\fetch();\n$row = $s->row;\n$static = \\Fixture\\Store::$staticRow;\n$method = $s->get();\n$documented = \\Fixture\\documented();\n$unknown = \\Fixture\\unknownShape();\n$unrelated = \\Fixture\\unrelatedAttribute();\n$v; $row; $static; $method; $documented; $unknown; $unrelated;\n$v[''];\n$row[''];\n";
@@ -1035,7 +1035,7 @@ namespace reference-ide_META {
     #[test]
     fn container_get_is_typed_through_the_metadata() {
         let source = MemorySource::new();
-        source.insert("/p/.reference-ide.meta.php", META);
+        source.insert("/p/.rustphp.meta.php", META);
         source.insert(
             "/p/Container.php",
             "<?php namespace Psr\\Container; interface ContainerInterface { public function get(string $id); }",
@@ -1067,7 +1067,7 @@ namespace reference-ide_META {
     #[test]
     fn parameter_attributes_offer_resolved_constants_and_flag_choices() {
         let source = MemorySource::new();
-        source.insert("/p/declarations.php", "<?php namespace Demo; use reference-vendor\\reference-ide\\ExpectedValues as Choices; const RED = 'red'; class Flags { const A = 1; const B = 2; public static function set(#[Choices(flags: [self::A, self::B])] $flags) {} } function choose(#[Choices(values: [RED, 'blue'])] $color) {} ");
+        source.insert("/p/declarations.php", &rustphp_index::php::stubs::expand_stub_names("<?php namespace Demo; use @STUBNS@\\ExpectedValues as Choices; const RED = 'red'; class Flags { const A = 1; const B = 2; public static function set(#[Choices(flags: [self::A, self::B])] $flags) {} } function choose(#[Choices(values: [RED, 'blue'])] $color) {} "));
         let db = PhpDb::new(Arc::new(source));
         let meta = db.meta();
         let choose = Called::Function("Demo\\choose".into());
@@ -1117,7 +1117,7 @@ namespace reference-ide_META {
     #[test]
     fn expected_arguments_are_completed_first() {
         let source = MemorySource::new();
-        source.insert("/p/.reference-ide.meta.php", META);
+        source.insert("/p/.rustphp.meta.php", META);
         source.insert(
             "/p/Runner.php",
             "<?php namespace Demo; class Runner { public function run($mode) {} } class Mode { const FAST = 1; const SLOW = 2; }",

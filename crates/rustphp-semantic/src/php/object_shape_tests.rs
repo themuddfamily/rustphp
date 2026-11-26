@@ -5,10 +5,14 @@ use crate::php::{completion, members_of, resolve_at, type_at, MemberKind, Memory
 use rustphp_core::TextSize;
 use std::{path::Path, sync::Arc};
 
-const DECLARATIONS: &str = include_str!("../../tests/fixtures/php-object-shape/attributes.php");
+static DECLARATIONS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    rustphp_index::php::stubs::expand_stub_names(include_str!(
+        "../../tests/fixtures/php-object-shape/attributes.php"
+    ))
+});
 fn database(code: &str) -> PhpDb {
     let source = MemorySource::new();
-    source.insert("/p/shapes.php", DECLARATIONS);
+    source.insert("/p/shapes.php", DECLARATIONS.as_str());
     source.insert("/p/use.php", code);
     PhpDb::new(Arc::new(source))
 }

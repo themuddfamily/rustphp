@@ -131,6 +131,30 @@ pub fn extensions() -> Vec<String> {
     out
 }
 
+/// The short name of the stubs' version-availability attribute
+/// (`#[…(from: '8.0', to: '8.3')]`), read from the stub declarations.
+pub fn availability_attribute() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        files().ok()?.into_iter().find_map(|(path, _)| {
+            let name = path
+                .strip_prefix("meta/attributes/internal/")?
+                .strip_suffix(".php")?;
+            rustphp_core::php_names::is_availability_attribute(name).then(|| name.to_owned())
+        })
+    })
+    .as_deref()
+}
+
+/// Test sources name the stub attributes through placeholders: `@STUBNS@`
+/// becomes [`attribute_namespace`] and `@AVAILABLE@` [`availability_attribute`].
+#[doc(hidden)]
+pub fn expand_stub_names(source: &str) -> String {
+    source
+        .replace("@STUBNS@", attribute_namespace().expect("stub attribute namespace"))
+        .replace("@AVAILABLE@", availability_attribute().expect("stub availability attribute"))
+}
+
 /// Unpacks the stubs into `<cache>/php-runtime-stubs-<commit>` (once; a marker
 /// file records completion) and returns that directory.
 pub fn materialize(cache: &Path) -> std::io::Result<PathBuf> {

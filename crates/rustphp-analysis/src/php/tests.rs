@@ -168,10 +168,10 @@ fn directives(text: &str) -> (Options, Vec<String>) {
 
 #[test]
 fn metadata_insights_use_indexed_files_and_resolved_attributes() {
-    let code = include_str!("../../tests/fixtures/php-metadata-insights/metadata_insights.php");
+    let code = &rustphp_index::php::stubs::expand_stub_names(include_str!("../../tests/fixtures/php-metadata-insights/metadata_insights.php"));
     let path = PathBuf::from("/project/metadata_insights.php");
-    let meta = PathBuf::from("/project/.reference-ide.meta.php");
-    let metadata = "<?php namespace reference-ide_META { expectedReturnValues(\\Fixture\\status(), 'ok', 'error'); exitPoint(\\Fixture\\abort()); }";
+    let meta = PathBuf::from("/project/.rustphp.meta.php");
+    let metadata = "<?php namespace RUSTPHP_META { expectedReturnValues(\\Fixture\\status(), 'ok', 'error'); exitPoint(\\Fixture\\abort()); }";
     let db = db_with(&[(path.clone(), code.into()), (meta, metadata.into())]);
     let problems = inspect(&db, &path);
     let matching = |id| problems.iter().filter(|p| p.diagnostic.code == id).count();
@@ -206,10 +206,10 @@ fn metadata_insights_use_indexed_files_and_resolved_attributes() {
 fn metadata_insights_ignore_unknown_values_and_unresolved_calls() {
     let path = PathBuf::from("/project/unknown.php");
     let code = "<?php namespace Fixture; function status() {} if (status() === 'other') {} missing(); echo 1;";
-    let meta = "<?php namespace reference-ide_META { expectedReturnValues(\\Fixture\\status(), SOME_DYNAMIC_CONSTANT); exitPoint(\\Fixture\\missing()); }";
+    let meta = "<?php namespace RUSTPHP_META { expectedReturnValues(\\Fixture\\status(), SOME_DYNAMIC_CONSTANT); exitPoint(\\Fixture\\missing()); }";
     let db = db_with(&[
         (path.clone(), code.into()),
-        (PathBuf::from("/project/.reference-ide.meta.php"), meta.into()),
+        (PathBuf::from("/project/.rustphp.meta.php"), meta.into()),
     ]);
     let problems = inspect(&db, &path);
     assert!(!problems.iter().any(|p| matches!(
@@ -220,7 +220,7 @@ fn metadata_insights_ignore_unknown_values_and_unresolved_calls() {
 
 #[test]
 fn expected_parameter_values_and_flag_masks() {
-    let code = include_str!("../../tests/fixtures/php-metadata-insights/expected_parameters.php");
+    let code = &rustphp_index::php::stubs::expand_stub_names(include_str!("../../tests/fixtures/php-metadata-insights/expected_parameters.php"));
     let path = PathBuf::from("/project/expected_parameters.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
@@ -242,7 +242,7 @@ fn expected_parameter_values_and_flag_masks() {
 
 #[test]
 fn pure_attribute_reports_only_discarded_resolved_results() {
-    let code = include_str!("../../tests/fixtures/php-metadata-insights/pure_calls.php");
+    let code = &rustphp_index::php::stubs::expand_stub_names(include_str!("../../tests/fixtures/php-metadata-insights/pure_calls.php"));
     let path = PathBuf::from("/project/pure_calls.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
@@ -264,7 +264,7 @@ fn pure_attribute_reports_only_discarded_resolved_results() {
 
 #[test]
 fn immutable_property_writes_match_golden_and_respect_write_scope() {
-    let code = include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.php");
+    let code = &rustphp_index::php::stubs::expand_stub_names(include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.php"));
     let expected =
         include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.expected");
     let path = PathBuf::from("/project/immutable_property.php");
@@ -280,7 +280,7 @@ fn immutable_property_writes_match_golden_and_respect_write_scope() {
 #[test]
 fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
     let path = PathBuf::from("/project/uncertain.php");
-    let code = "<?php namespace Fixture; use reference-vendor\\reference-ide\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);";
+    let code = &rustphp_index::php::stubs::expand_stub_names("<?php namespace Fixture; use @STUBNS@\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     assert!(!problems
@@ -369,7 +369,7 @@ fn golden_fixtures() {
     let update = std::env::var_os("RUSTPHP_UPDATE_GOLDEN").is_some();
     let mut failures = Vec::new();
     for path in names {
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = rustphp_index::php::stubs::expand_stub_names(&std::fs::read_to_string(&path).unwrap());
         let virtual_path = PathBuf::from(format!(
             "/project/{}",
             path.file_name().unwrap().to_string_lossy()
@@ -1508,8 +1508,8 @@ fn custom_compact_extract_functions_do_not_get_builtin_variable_privileges() {
 
 #[test]
 fn immutable_class_scopes_and_storage_mutations() {
-    let code = r#"<?php
-use reference-vendor\reference-ide\Immutable as Frozen;
+    let code = &rustphp_index::php::stubs::expand_stub_names(r#"<?php
+use @STUBNS@\Immutable as Frozen;
 #[Frozen]
 class FrozenDto {
     public int $id = 0;
@@ -1549,7 +1549,7 @@ function outside(PrivateDto $private, ProtectedDto $protected) {
     $private->own = 1;
     $protected->protectedValue = 1;
 }
-"#;
+"#);
     let path = PathBuf::from("/project/immutable_scopes.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
@@ -1585,8 +1585,8 @@ function outside(PrivateDto $private, ProtectedDto $protected) {
 
 #[test]
 fn immutable_property_policy_overrides_class_and_ignores_unresolved_contracts() {
-    let code = r#"<?php
-use reference-vendor\reference-ide\Immutable as Frozen;
+    let code = &rustphp_index::php::stubs::expand_stub_names(r#"<?php
+use @STUBNS@\Immutable as Frozen;
 #[Frozen]
 class Dto {
     #[Frozen('private')]
@@ -1618,7 +1618,7 @@ class Promoted {
     public function __construct(public int $promoted = 0) { $this->promoted = 1; }
     public function change() { $this->promoted++; }
 }
-"#;
+"#);
     let path = PathBuf::from("/project/immutable_policies.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
@@ -1640,8 +1640,8 @@ class Promoted {
 
 #[test]
 fn immutable_static_storage_and_reference_arguments() {
-    let code = r#"<?php
-use reference-vendor\reference-ide\Immutable;
+    let code = &rustphp_index::php::stubs::expand_stub_names(r#"<?php
+use @STUBNS@\Immutable;
 #[Immutable(Immutable::PRIVATE_WRITE_SCOPE)]
 class Shared {
     public static int $counter = 0;
@@ -1655,7 +1655,7 @@ function mutateStatic() {
     $alias =& Shared::$counter;
 }
 function reference(&$value) {}
-"#;
+"#);
     let path = PathBuf::from("/project/immutable_static.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);

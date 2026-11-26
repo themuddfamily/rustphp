@@ -1308,7 +1308,7 @@ mod tests {
             d.contents
         );
         // Bundled-stub availability.
-        let stub = "<?php\n#[reference-ideStubsElementAvailable(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n";
+        let stub = &rustphp_index::php::stubs::expand_stub_names("<?php\n#[@AVAILABLE@(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n");
         db.set_overlay("/p/stubs/standard.php", stub);
         let loc = Location {
             path: "/p/stubs/standard.php".into(),

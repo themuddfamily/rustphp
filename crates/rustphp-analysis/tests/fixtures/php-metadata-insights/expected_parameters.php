@@ -1,6 +1,6 @@
 <?php
 namespace Fixture;
-use reference-vendor\reference-ide\ExpectedValues as Allowed;
+use @STUBNS@\ExpectedValues as Allowed;
 const RED = 'red';
 const GREEN = 'green';
 function choose(#[Allowed(values: [RED, 'blue'])] string $color): void {}

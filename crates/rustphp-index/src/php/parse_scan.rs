@@ -591,7 +591,7 @@ mod tests {
     use super::super::extract::scan;
     use super::*;
 
-    const SRC: &str = r#"<?php
+    const SRC: &str = &crate::php::stubs::expand_stub_names(r#"<?php
 namespace App\Http;
 
 use Illuminate\Foundation\Http\FormRequest as Base;
@@ -625,13 +625,13 @@ enum Suit: string implements Contract {
  * @since 8.0
  * @deprecated
  */
-#[reference-ideStubsElementAvailable(from: '8.0', to: '8.3')]
+#[@AVAILABLE@(from: '8.0', to: '8.3')]
 function helper(): void {}
 if (!function_exists('polyfill')) { function polyfill() {} }
 $anonymous = new class extends Base { public function inner() {} };
 echo Request::class;
 namespace Other { class X {} }
-"#;
+"#);
 
     #[test]
     fn mentions_and_todos() {

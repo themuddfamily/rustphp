@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn runtime_stubs_do_not_disable_builtin_symbol_effects() {
         let files = MemorySource::new();
-        files.insert("/cache/reference-ide-stubs-12345/standard.php","<?php function extract(array &$array, int $flags=0, string $prefix=''): int {} function compact(...$var_names): array {}");
+        files.insert("/cache/php-runtime-stubs-12345/standard.php","<?php function extract(array &$array, int $flags=0, string $prefix=''): int {} function compact(...$var_names): array {}");
         let path = Path::new("/project/symbols.php");
         let text = "<?php function f() {extract(['x'=>1]); $result=compact('x'); return $result;}";
         files.insert(path, text);

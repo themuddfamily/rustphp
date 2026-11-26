@@ -980,7 +980,7 @@ mod tests {
             PathBuf::from("stubs/standard/a.php"),
             PhpOrigin::Stub("standard".into()),
             super::super::extract::scan(
-                "<?php\n#[reference-ideStubsElementAvailable(from: '8.0')]\nfunction str_contains() {}\n#[reference-ideStubsElementAvailable(to: '7.4')]\nfunction each() {}\n",
+                &crate::php::stubs::expand_stub_names("<?php\n#[@AVAILABLE@(from: '8.0')]\nfunction str_contains() {}\n#[@AVAILABLE@(to: '7.4')]\nfunction each() {}\n"),
             ),
         );
         index.insert(

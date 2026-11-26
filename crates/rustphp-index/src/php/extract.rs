@@ -1021,17 +1021,17 @@ echo Request::class;
 
     #[test]
     fn rustphp_stubs_availability_attributes_apply_to_the_next_declaration() {
-        let src = r#"<?php
-#[reference-ideStubsElementAvailable(from: '8.0')]
+        let src = &crate::php::stubs::expand_stub_names(r#"<?php
+#[@AVAILABLE@(from: '8.0')]
 function str_contains(string $haystack, string $needle): bool {}
-#[reference-ideStubsElementAvailable('5.3', '7.4')]
+#[@AVAILABLE@('5.3', '7.4')]
 function each(array &$array) {}
 class ArrayObject {
-    #[reference-ideStubsElementAvailable(to: '7.4')]
-    public function method(#[reference-ideStubsElementAvailable(from: '8.0')] $arg) {}
+    #[@AVAILABLE@(to: '7.4')]
+    public function method(#[@AVAILABLE@(from: '8.0')] $arg) {}
     public function plain() {}
 }
-"#;
+"#);
         let symbols = scan(src).symbols;
         let get = |name: &str| symbols.iter().find(|s| s.name == name).unwrap();
         assert_eq!(get("str_contains").available_from.as_deref(), Some("8.0"));
