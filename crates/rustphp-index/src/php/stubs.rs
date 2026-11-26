@@ -49,6 +49,19 @@ pub fn license_text() -> std::io::Result<String> {
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }
 
+/// The provenance of the bundled stubs (upstream commit, date, licence),
+/// shipped as the archive's `THIRD_PARTY_REVISION` member.
+pub fn provenance_text() -> std::io::Result<String> {
+    let (_, data) = members()?
+        .into_iter()
+        .find(|(path, _)| path == "THIRD_PARTY_REVISION")
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "stubs archive has no provenance")
+        })?;
+    String::from_utf8(data)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
 /// The namespace the bundled stubs declare their PHP attributes in
 /// (`#[Deprecated]`, `#[Pure]`, `#[ArrayShape]`, …), read from the stub
 /// declarations themselves (`meta/attributes/*.php`), for code that has to
@@ -342,6 +355,7 @@ mod tests {
             .lines()
             .any(|line| line.trim_start().starts_with("Copyright 20")));
         assert!(!extensions().iter().any(|name| name == "LICENSE"));
+        assert!(provenance_text().unwrap().contains(STUBS_COMMIT));
         assert!(files()
             .unwrap()
             .iter()
