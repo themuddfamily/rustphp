@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: UI localization (embedded JSON catalogs for zh-CN, ja, ko, de, fr, es, pt-BR, ru), CLDR plural rules, system locale detection and CJK fallback font discovery"
+autotests = false
 
 [dependencies]
 chrono.workspace = true
@@ -17,3 +18,7 @@ walkdir.workspace = true
 [dev-dependencies]
 serde.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "i18n"
+path = "tests/i18n/main.rs"

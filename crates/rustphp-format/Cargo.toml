@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Black / PEP 8 style Python code formatter"
+autotests = false
 
 [features]
 default = []
@@ -53,3 +54,7 @@ required-features = ["dev-examples"]
 [[example]]
 name = "php_format_files"
 required-features = ["dev-examples"]
+
+[[test]]
+name = "format"
+path = "tests/format/main.rs"

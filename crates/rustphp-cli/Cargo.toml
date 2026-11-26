@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: command-line launcher, single-instance IPC and headless modes (format, inspect)"
+autotests = false
 
 [features]
 default = []
@@ -49,3 +50,7 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[[test]]
+name = "cli"
+path = "tests/cli/main.rs"

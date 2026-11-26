@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: deployment to remote servers (local/mounted folders, SFTP via ssh/scp, rsync, FTP via curl), path mappings and sync planning"
+autotests = false
 
 [features]
 default = []
@@ -25,5 +26,5 @@ serde_json.workspace = true
 rustphp-packages.workspace = true
 
 [[test]]
-name = "configured_remote_interpreters"
-required-features = ["python"]
+name = "deploy"
+path = "tests/deploy/main.rs"

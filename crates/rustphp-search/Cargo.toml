@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: find in files, file finder, structural search and fuzzy matching"
+autotests = false
 
 [features]
 default = []
@@ -25,3 +26,7 @@ rayon = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "search"
+path = "tests/search/main.rs"

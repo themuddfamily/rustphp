@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: highlight"
+autotests = false
 
 [features]
 default = []
@@ -18,3 +19,7 @@ rustc-hash.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[test]]
+name = "highlight"
+path = "tests/highlight/main.rs"

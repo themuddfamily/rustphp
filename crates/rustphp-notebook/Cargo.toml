@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Jupyter notebook support (.ipynb model, .py conversion, cell execution through the console backend)"
+autotests = false
 
 [features]
 # The crate is Python-only (Jupyter kernels, debugpy). Without `python` it is
@@ -30,3 +31,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 rustphp-debug.workspace = true
 which.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "notebook"
+path = "tests/notebook/main.rs"

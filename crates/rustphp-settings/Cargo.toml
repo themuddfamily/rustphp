@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: settings"
+autotests = false
 
 [dependencies]
 rustphp-core.workspace = true
@@ -23,3 +24,7 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+[[test]]
+name = "settings"
+path = "tests/settings/main.rs"

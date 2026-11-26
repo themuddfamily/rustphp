@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: ui"
+autotests = false
 
 [features]
 default = []
@@ -161,3 +162,13 @@ required-features = ["dev-examples"]
 [[example]]
 name = "windows_platform_acceptance"
 required-features = ["dev-examples"]
+
+[[test]]
+name = "ui"
+path = "tests/ui/main.rs"
+
+# Switches the process-wide UI language: its own process, so no other test sees
+# a non-English locale.
+[[test]]
+name = "i18n"
+path = "tests/i18n.rs"

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: project model, interpreter discovery and run configurations"
+autotests = false
 
 [features]
 default = []
@@ -54,3 +55,7 @@ required-features = ["dev-examples"]
 [[example]]
 name = "windows_php_acceptance"
 required-features = ["dev-examples"]
+
+[[test]]
+name = "project"
+path = "tests/project/main.rs"
