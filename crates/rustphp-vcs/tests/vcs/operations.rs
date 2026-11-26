@@ -143,7 +143,7 @@ fn configured_git_is_used_by_legacy_fetch_workflow_update_and_console() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "configured_git_is_used_by_legacy_fetch_workflow_update_and_console",
+                "operations::configured_git_is_used_by_legacy_fetch_workflow_update_and_console",
             ])
             .env(CHILD, "1")
             .status()

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Git integration"
+autotests = false
 
 [dependencies]
 rustphp-core.workspace = true
@@ -28,3 +29,7 @@ sha1 = "=0.10.7"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "vcs"
+path = "tests/vcs/main.rs"
