@@ -78,7 +78,7 @@ impl IdeApp {
             ui.add(egui::Slider::new(&mut e.line_spacing, 1.0..=2.0));
             ui.end_row();
             ui.label("Enable ligatures");
-            ui.checkbox(&mut e.enable_ligatures, "").on_hover_text("Draw sequences such as -> != >= as one symbol, in fonts that have ligatures (DejaVu Sans Mono, Fira Code, Cascadia Code, …)");
+            ui.checkbox(&mut e.enable_ligatures, "").on_hover_text("Draw sequences such as -> != >= as one symbol, in fonts that have ligatures (Fira Code, Cascadia Code, …; the bundled DejaVu Sans Mono has none)");
             ui.end_row();
         });
         ui.label(
