@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: inspections, quick fixes and code intentions"
+autotests = false
 
 [[example]]
 name = "corpus_probe"
@@ -53,3 +54,12 @@ rustphp-index.workspace = true
 pretty_assertions.workspace = true
 rustphp-index.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "analysis"
+path = "tests/analysis/main.rs"
+
+[[test]]
+name = "thread_pools"
+path = "tests/thread_pools.rs"
+required-features = ["python"]
