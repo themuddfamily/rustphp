@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: text"
+autotests = false
 
 [dependencies]
 rustphp-core.workspace = true
@@ -18,3 +19,7 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
+
+[[test]]
+name = "text"
+path = "tests/text/main.rs"
