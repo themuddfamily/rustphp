@@ -333,6 +333,11 @@ pub fn menu_item(ui: &egui::Ui, resp: &egui::Response, shortcut: Option<&str>) {
             }
             None => node.clear_keyboard_shortcut(),
         }
+        // Spoken names never end in the space egui leaves for an empty shortcut.
+        if let Some(label) = node.label().filter(|l| l.trim() != *l) {
+            let label = label.trim().to_owned();
+            node.set_label(label);
+        }
     });
 }
 

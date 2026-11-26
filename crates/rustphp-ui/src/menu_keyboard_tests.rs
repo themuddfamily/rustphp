@@ -13,6 +13,7 @@ struct Ids {
     other: Option<Id>,
     exit: Option<Id>,
     undo: Option<Id>,
+    behind: Option<Id>,
 }
 
 struct Harness {
@@ -72,7 +73,7 @@ impl Harness {
                     ids.edit = Some(edit.response.id);
                 });
                 // Something focusable behind the menus, like the editor.
-                let _ = ui.button("behind");
+                ids.behind = Some(ui.button("behind").id);
             },
         );
         let focus = output
@@ -256,4 +257,43 @@ fn a_pointer_opened_menu_leaves_the_focus_alone() {
         !entries.contains(&h.focused()),
         "focus not moved into the menu"
     );
+}
+
+fn focus_behind(h: &mut Harness) -> Id {
+    let behind = h.frame(vec![]).0.behind.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(behind));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.focused(), Some(behind));
+    behind
+}
+
+#[test]
+fn escape_from_the_menu_bar_returns_the_focus_to_where_it_was() {
+    let mut h = Harness::new();
+    let behind = focus_behind(&mut h);
+    let s = h.press(Key::F10);
+    assert_focus(&h, &s, s.0.save, "Save");
+    h.press(Key::ArrowDown);
+    let s = h.press(Key::Escape);
+    assert_focus(&h, &s, s.0.file, "File after closing its menu");
+    let s = h.press(Key::Escape);
+    assert_focus(&h, &s, Some(behind), "the widget focused before the menu");
+}
+
+#[test]
+fn activating_an_entry_returns_the_focus_to_where_it_was() {
+    let mut h = Harness::new();
+    let behind = focus_behind(&mut h);
+    h.press(Key::F10);
+    h.press(Key::Enter);
+    assert_eq!(h.saved, 1, "Enter activated Save");
+    let s = h.frame(vec![]);
+    let s = if h.focused() == Some(behind) {
+        s
+    } else {
+        h.frame(vec![])
+    };
+    assert!(s.0.save.is_none(), "menu closed");
+    assert_focus(&h, &s, Some(behind), "the widget focused before the menu");
 }

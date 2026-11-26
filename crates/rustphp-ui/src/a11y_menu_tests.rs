@@ -22,6 +22,8 @@ fn run(
                     let save = ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S"));
                     super::menu_item(ui, &save, Some("Ctrl+S"));
                     ui.checkbox(checked, "Power Save Mode");
+                    let exit = ui.add(egui::Button::new("Exit").shortcut_text(""));
+                    super::menu_item(ui, &exit, Some(""));
                     ui.menu_button("Recent Projects", |ui| {
                         ui.button("demo");
                     });
@@ -132,6 +134,12 @@ fn open_menu_is_expanded_controls_a_named_menu_of_items_with_shortcuts() {
     let save = find(&update, Role::MenuItem, "Save").expect("Save item");
     assert_eq!(save.keyboard_shortcut(), Some("Ctrl+S"));
     assert!(find(&update, Role::MenuItemCheckBox, "Power Save Mode").is_some());
+    // No trailing space where an empty shortcut would go.
+    assert!(find(&update, Role::MenuItem, "Exit").is_some());
+    assert!(!update
+        .nodes
+        .iter()
+        .any(|(_, n)| n.role() == Role::MenuItem && n.label().is_some_and(|l| l != l.trim())));
     let recent = find(&update, Role::MenuItem, "Recent Projects").expect("submenu opener");
     assert_eq!(recent.has_popup(), Some(HasPopup::Menu));
     assert_eq!(recent.is_expanded(), Some(false));
