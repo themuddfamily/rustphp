@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme::{self, MONO_REGULAR};
 
 /// The editor font that is always there: the bundled DejaVu Sans Mono.
-pub const BUNDLED_EDITOR_FONT: &str = "DejaVu Sans Mono";
+pub const BUNDLED_EDITOR_FONT: &str = rustphp_settings::font_names::BUNDLED_MONO_FAMILY;
 
 const BUNDLED_EMOJI: &str = "NotoEmoji-Outline";
 
@@ -522,7 +522,10 @@ impl FontChoice {
 
 /// Whether `family` means the bundled editor font.
 pub fn is_bundled_editor_font(family: &str) -> bool {
-    family.trim().is_empty() || family.trim().eq_ignore_ascii_case(BUNDLED_EDITOR_FONT)
+    family.trim().is_empty()
+        || family.trim().eq_ignore_ascii_case(BUNDLED_EDITOR_FONT)
+        // A name saved, imported or synced while another font was bundled.
+        || rustphp_settings::font_names::is_retired_bundled_family(family)
 }
 
 /// The font definitions for `choice`: the bundled fonts, the chosen editor
