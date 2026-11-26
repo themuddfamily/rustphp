@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP: a PHP IDE written in Rust"
 default-run = "rustphp"
+autotests = false
 
 [[bin]]
 name = "rustphp"
@@ -110,3 +111,6 @@ composer = "*"
 rustphp-run.workspace = true
 tempfile.workspace = true
 which.workspace = true
+[[test]]
+name = "binary"
+path = "tests/binary/main.rs"
