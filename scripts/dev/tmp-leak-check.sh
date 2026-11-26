@@ -7,7 +7,8 @@
 # Builds the test executables first (CARGO, default `cargo`; on the shared
 # RustPHP PC use CARGO=/tmp/rustpy-work/cargo.sh), then runs each executable
 # directly with TMPDIR pointing at a fresh directory, so the build itself never
-# writes there. After the run it waits LEAK_SETTLE seconds (default 3) for
+# writes there (LEAK_CARGO_ARGS adds cargo options, e.g. "--features python").
+# After the run it waits LEAK_SETTLE seconds (default 3) for
 # detached threads, then lists every leftover top-level entry with its size.
 # Exit status 1 when anything is left (other than the shared caches named in
 # LEAK_ALLOW, default `rustphp-php-stubs`). The isolated directory is created under
@@ -23,7 +24,8 @@ settle="${LEAK_SETTLE:-3}"
 root="${LEAK_ROOT:-${TMPDIR:-/tmp}}"
 
 mapfile -t executables < <(
-    $cargo_cmd test -p "$crate" --no-run --message-format=json 2>/dev/null \
+    # shellcheck disable=SC2086 # LEAK_CARGO_ARGS is a list of cargo options.
+    $cargo_cmd test -p "$crate" ${LEAK_CARGO_ARGS:-} --no-run --message-format=json 2>/dev/null \
         | python3 -c '
 import json, sys
 for line in sys.stdin:
