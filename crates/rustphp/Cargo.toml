@@ -111,6 +111,7 @@ composer = "*"
 rustphp-run.workspace = true
 tempfile.workspace = true
 which.workspace = true
+
 [[test]]
 name = "binary"
 path = "tests/binary/main.rs"
