@@ -13,7 +13,7 @@
 //! lacks), and `cargo test -p rustphp-i18n -- --ignored` runs the strict
 //! completeness checks.
 
-mod support;
+use crate::support;
 
 use std::collections::{HashMap, HashSet};
 
@@ -1137,7 +1137,7 @@ fn php_pages_and_dynamic_style_options_have_complete_catalogs() {
 #[test]
 fn formerly_raw_php_labels_are_localized_and_preserve_runtime_tokens() {
     let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/php_raw_ui_keys.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/php_raw_ui_keys.json")).unwrap();
     let mut keys = Vec::new();
     for (path, labels) in fixture["sources"].as_object().unwrap() {
         let source =
@@ -1243,7 +1243,7 @@ fn formerly_raw_php_labels_are_localized_and_preserve_runtime_tokens() {
 #[test]
 fn profiler_and_native_debug_controls_have_complete_localized_captions() {
     let keys: Vec<String> =
-        serde_json::from_str(include_str!("fixtures/profile_debug_ui_keys.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/profile_debug_ui_keys.json")).unwrap();
     for path in [
         "profiler_panel.rs",
         "profiler_panel/views.rs",
