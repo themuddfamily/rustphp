@@ -1,5 +1,5 @@
 //! PHP highlighter (roadmap §1.1 / §2.3, lexical part): colors the tokens of
-//! the native PHP lexer (`rustphp_syntax::php`) with reference-ide's PHP
+//! the native PHP lexer (`rustphp_syntax::php`) with the reference IDE's PHP
 //! attributes. Identifiers are classified from their neighbouring tokens
 //! (declarations, calls, members, constants, named arguments, type hints);
 //! strings get escape sequences, heredocs and interpolation; PHPDoc comments

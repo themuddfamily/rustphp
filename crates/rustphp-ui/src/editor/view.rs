@@ -1198,7 +1198,7 @@ pub fn show(
 
         // ---- token backgrounds (e.g. PHP code background) --------------------
         // Reserved first: syntax backgrounds are a region layer under the caret
-        // row, selection, usage and search highlights (as in reference-ide); the
+        // row, selection, usage and search highlights (as in the reference IDE); the
         // rectangles are filled in once the lines are laid out.
         let token_background_slot = painter.add(egui::Shape::Noop);
 

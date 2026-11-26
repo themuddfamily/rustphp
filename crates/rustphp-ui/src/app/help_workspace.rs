@@ -76,7 +76,7 @@ RustPHP is a rustphp-style PHP IDE. It uses the PHP interpreter, Composer and de
 4. Create a run configuration, or use a file's Run gutter. Run and Debug keep their output in separate tool windows.
 5. Save with **File → Save**. Git changes stay visible in the Commit and Git tools.
 
-From a terminal, `rustphp` (or `pstorm`, reference-ide's launcher name) opens files and folders: **Tools → Create Command-line Launcher** installs both.
+From a terminal, `rustphp` (or `pstorm`, the conventional PHP IDE launcher name) opens files and folders: **Tools → Create Command-line Launcher** installs both.
 
 Use **Start interactive tour** for real UI highlights, or **Learn IDE Features** for checked practice lessons. Nothing in the guide starts a program automatically.
 "#;

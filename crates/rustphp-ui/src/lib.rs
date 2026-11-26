@@ -156,3 +156,5 @@ mod data_archive;
 mod shared_index_download;
 
 mod web_language_protocol;
+#[cfg(test)]
+mod stub_names;

@@ -720,7 +720,7 @@ impl IdeApp {
     }
 }
 
-/// The usage group of an occurrence (reference-ide's Find Usages grouping).
+/// The usage group of an occurrence (the reference IDE's Find Usages grouping).
 fn usage_group(
     root: &rustphp_syntax::php::PhpSyntaxNode,
     text: &str,

@@ -730,7 +730,7 @@ mod tests {
         .unwrap()
         .contains("injection"));
         assert_eq!(
-            php_config_kind(Some(Path::new("/p/.reference-ide.meta.php")), Language::Php),
+            php_config_kind(Some(Path::new("/p/.rustphp.meta.php")), Language::Php),
             Some(PhpConfig::PhpFile(php_files::Kind::RustphpMeta))
         );
         assert_eq!(

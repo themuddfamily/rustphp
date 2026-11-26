@@ -90,7 +90,7 @@ pub struct PhpOption {
 }
 
 impl PhpOption {
-    /// The `.editorconfig` key as reference-ide exports it
+    /// The `.editorconfig` key as the reference IDE exports it
     /// (`ij_php_space_before_if_parentheses`; common options whose
     /// rustphp key differs from their option name are mapped in
     /// [`EDITORCONFIG_KEYS`]; generic IDE options use `ij_*`).
@@ -104,7 +104,7 @@ impl PhpOption {
         format!("ij_php_{}", self.name.to_ascii_lowercase())
     }
 
-    /// The legacy key RustPHP exported before matching reference-ide's names
+    /// The legacy key RustPHP exported before matching the reference IDE's names
     /// (`ij_php_` + the lower-cased option name); still accepted on import.
     pub fn legacy_editorconfig_key(&self) -> String {
         format!("ij_php_{}", self.name.to_ascii_lowercase())
@@ -159,7 +159,7 @@ impl PhpOption {
 }
 
 /// Options whose rustphp `.editorconfig` key is not `ij_php_` + the
-/// lower-cased option name (from a reference-ide 2024 export).
+/// lower-cased option name (from a reference-IDE 2024 export).
 pub const EDITORCONFIG_KEYS: &[(&str, &str)] = &[
     ("USE_TAB_CHARACTER", "indent_style"),
     ("INDENT_SIZE", "indent_size"),
@@ -724,7 +724,7 @@ impl PhpStyle {
     /// the php-cs-fixer `@Symfony` rule set, Laravel Pint's `laravel`
     /// preset, the Drupal / WordPress / Joomla / Magento 2 / Zend / CakePHP
     /// / PEAR coding standards). Where a standard is silent the value stays
-    /// at RustPHP's default; reference-ide's bundled presets are not available
+    /// at RustPHP's default; the reference IDE's bundled presets are not available
     /// for comparison, so some of those remaining values are informed
     /// guesses (marked below).
     pub fn preset(name: &str) -> Option<PhpStyle> {
@@ -746,7 +746,7 @@ impl PhpStyle {
             ("LAMBDA_BRACE_STYLE", "end_of_line"),
             ("SPACE_AFTER_TYPE_CAST", "true"),
             ("SPACE_BEFORE_CLOSURE_LEFT_PARENTHESIS", "true"),
-            // PSR-12 does not cover arrow functions; reference-ide writes `fn (`
+            // PSR-12 does not cover arrow functions; the reference IDE writes `fn (`
             // (guess).
             ("SPACE_BEFORE_SHORT_CLOSURE_LEFT_PARENTHESIS", "true"),
             ("SPACE_AROUND_UNARY_OPERATOR", "false"),
@@ -950,7 +950,7 @@ impl PhpStyle {
                     ("VARIABLE_NAMING_STYLE", "snake_case"),
                     ("LOWER_CASE_BOOLEAN_CONST", "true"),
                     ("LOWER_CASE_NULL_CONST", "true"),
-                    // WordPress sets no hard limit; reference-ide keeps 120
+                    // WordPress sets no hard limit; the reference IDE keeps 120
                     // (guess).
                     ("RIGHT_MARGIN", "120"),
                 ],
@@ -1122,7 +1122,7 @@ impl PhpStyle {
     }
 
     /// IntelliJ code-style XML (`<code_scheme>` with `PHPCodeStyleSettings`
-    /// and `codeStyleSettings language="PHP"`), as reference-ide exports it.
+    /// and `codeStyleSettings language="PHP"`), as the reference IDE exports it.
     pub fn to_intellij_xml(&self, scheme_name: &str) -> String {
         let value = |option: &PhpOption| -> String {
             let v = self.get(option.name);
@@ -1325,7 +1325,7 @@ mod tests {
 
     #[test]
     fn editorconfig_reads_rustphp_exports() {
-        // Keys as reference-ide 2024 writes them (a Laravel-Lang/lang export).
+        // Keys as reference-IDE 2024 writes them (a Laravel-Lang/lang export).
         let export = "[*.php]\nij_php_align_assignments = true\nij_php_blank_lines_before_return_statement = 1\nij_php_block_brace_style = end_of_line\nij_php_call_parameters_new_line_after_left_paren = true\nij_php_do_while_brace_force = always\nij_php_import_sorting = alphabetic\nij_php_keep_blank_lines_before_right_brace = 0\nij_php_namespace_brace_style = 2\nij_php_space_before_class_left_brace = true\nij_php_spaces_around_null_coalesce_operator = true\nij_php_spaces_within_parentheses = true\nij_php_multiline_chained_calls_semicolon_on_new_line = true\nij_php_blank_lines_between_imports = 2\nij_php_see_weight = 6\nij_continuation_indent_size = 8\n";
         let mut style = PhpStyle::default();
         assert_eq!(style.import_editorconfig(export), 14);

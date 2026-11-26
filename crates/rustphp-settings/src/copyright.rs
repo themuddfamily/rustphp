@@ -459,7 +459,7 @@ pub fn plan_update(
             insertion += 1;
         }
     }
-    // PHP: the notice goes after a leading `<?php` open tag (reference-ide places it
+    // PHP: the notice goes after a leading `<?php` open tag (the reference IDE places it
     // on the line below the tag), never before it.
     let php = path
         .extension()

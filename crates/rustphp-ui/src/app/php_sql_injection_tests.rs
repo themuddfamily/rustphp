@@ -186,14 +186,19 @@ fn php_function_rule_from_settings_persists_and_injects_the_parameter() {
 #[test]
 fn xpath_json_and_language_attribute_call_sites_are_injected_in_the_editor() {
     let source = r#"<?php
-use reference-vendor\reference-ide\Language;
+use VENDOR_LANGUAGE;
 function render(#[Language('JSON')] string $payload, string $plain) {}
 class Finder { public function find(#[Language('XPath')] string $path) {} }
 render('{"x": 1}', 'plain');
 (new Finder())->find('//item[@id="7"]');
 $nodes = $xpath->query('//book/title');
 $data = json_decode('[true, null]');
-"#;
+"#
+    .replace(
+        "VENDOR_LANGUAGE",
+        &crate::stub_names::attribute("Language"),
+    );
+    let source = source.as_str();
     let mut app = IdeApp::new(Settings::default(), None);
     let mut state = EditorState::from_text(source, Language::Php);
     state.path = Some("/project/x.php".into());

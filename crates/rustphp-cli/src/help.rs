@@ -205,7 +205,7 @@ Runs the code inspections over a project without opening a window.
   -d <dir>           Inspect only this folder of the project.
   -changes           Inspect only files with uncommitted Git changes.
   -format <format>   xml (default; one <Inspection>.xml per inspection plus
-                     .descriptions.xml, like reference-vendor IDEs), json (the same as .json),
+                     .descriptions.xml, like other IDEs), json (the same as .json),
                      plain (printed, and saved as inspections.txt) or sarif (one
                      SARIF 2.1.0 log, results.sarif).
   -v0, -v1, -v2      Quiet, summary (default), or every file and problem.
@@ -263,9 +263,9 @@ Command-line Launcher… does the same). The default is ~/.local/bin/rustphp on 
 and macOS and %LOCALAPPDATA%\\Programs\\RustPHP\\bin\\rustphp.cmd on Windows. An
 existing directory, or a path ending in a separator, receives a 'rustphp' script;
 any other path is the script itself. A file that is not a RustPHP launcher is only
-replaced with --force. A 'rustphp' launcher gets a 'pstorm' shim (reference-ide's
-launcher name, pstorm.cmd on Windows) next to it, unless another program owns
-that name.
+replaced with --force. A 'rustphp' launcher gets a 'pstorm' shim (the
+conventional PHP IDE launcher name, pstorm.cmd on Windows) next to it, unless
+another program owns that name.
 ";
 
 const HTTP: &str = "\

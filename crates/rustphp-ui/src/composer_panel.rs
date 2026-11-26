@@ -1,4 +1,4 @@
-//! Composer tool window (reference-ide's Composer support and the packages view
+//! Composer tool window (the reference IDE's Composer support and the packages view
 //! built like the Python Packages tool window): the project's packages from
 //! `composer.lock` / `vendor/composer/installed.json` (direct, dev and
 //! transitive) with available updates (`composer outdated`) and known

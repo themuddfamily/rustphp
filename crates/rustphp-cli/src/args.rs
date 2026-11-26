@@ -1,5 +1,5 @@
 //! Command-line parsing for the `rustphp` launcher (roadmap §8 "Command-line
-//! launcher"), modelled on the reference-ide launchers (reference-ide's `pstorm`):
+//! launcher"), modelled on the conventional PHP IDE launcher (`pstorm`):
 //! `pstorm [--line N] [--column M] [--wait] path…`, `pstorm diff`, `pstorm merge`,
 //! `pstorm format` and `pstorm inspect`.
 //!

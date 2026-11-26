@@ -1,4 +1,4 @@
-//! Effective defaults resolved from reference-vendor PyHighlighter, DefaultLanguageHighlighterColors,
+//! Effective defaults resolved from the reference IDE's PyHighlighter, DefaultLanguageHighlighterColors,
 //! DefaultColorSchemesManager.xml and themes/highContrastScheme.xml.
 use crate::{ColorScheme, HighlightTag as T, Rgb, TextStyle};
 pub(crate) fn apply(scheme: &mut ColorScheme, profile: &str) {
