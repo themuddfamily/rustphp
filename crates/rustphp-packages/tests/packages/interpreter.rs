@@ -155,7 +155,7 @@ fn stop_terminates_a_task() {
     assert!(task.was_stopped());
 }
 
-/// Needs `uv` and network access: `cargo test -p rustphp-packages --test interpreter -- --ignored uv_`.
+/// Needs `uv` and network access: `cargo test -p rustphp-packages --test packages -- --ignored interpreter::uv_`.
 #[test]
 #[ignore]
 fn uv_venv_without_pip_installs_and_lists_packages() {

@@ -2,7 +2,7 @@
 //!
 //! The local-server tests run offline. The real-registry acceptance test is
 //! opt-in: `RUSTPHP_NPM_REGISTRY_ACCEPTANCE=1 cargo test -p rustphp-packages
-//! --test npm_registry -- --ignored`.
+//! --test packages -- --ignored npm_registry::`.
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;

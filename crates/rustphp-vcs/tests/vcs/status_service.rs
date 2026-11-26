@@ -264,7 +264,7 @@ fn frame_side_calls_are_fast_on_a_large_repository() {
 }
 
 /// Before/after on a real checkout (not run by default):
-/// `RUSTPHP_STATUS_TIMING_REPO=<work tree> cargo test -p rustphp-vcs --test status_service -- --ignored --nocapture`
+/// `RUSTPHP_STATUS_TIMING_REPO=<work tree> cargo test -p rustphp-vcs --test vcs -- --ignored --nocapture status_service::`
 #[test]
 #[ignore]
 fn status_timing_on_an_external_repository() {

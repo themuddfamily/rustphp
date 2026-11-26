@@ -14,7 +14,7 @@
 //! ```text
 //! RUSTPHP_DEV_ENV_DOCKER_DIR=<dir the Docker daemon can bind> \
 //! RUSTPHP_BIN=<target>/debug/rustphp [RUSTPHP_DEVCONTAINER_CLI=<devcontainer>] \
-//! cargo test -p rustphp-project --test dev_environment_docker -- --ignored --nocapture
+//! cargo test -p rustphp-project --test project -- --ignored --nocapture dev_environment_docker::
 //! ```
 //! Needs the `php:8.3-cli` image locally.
 use rustphp_project::php::dev_environment_runtime::{discover, DockerInspector};
