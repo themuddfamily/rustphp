@@ -1287,8 +1287,9 @@ fn json_object(value: &str) -> Result<Value, String> {
 mod configured_tests {
     use super::*;
     use crate::db_panel::properties::ui_fixture::Fixture;
+    #[cfg(feature = "native-db-acceptance")]
+    use std::io::Read;
     use std::{
-        io::Read,
         process::{Child, Command, Stdio},
         sync::Arc,
         time::Instant,
@@ -1543,6 +1544,7 @@ mod configured_tests {
             "no SQL/ODBC owner substitutes for native transport"
         );
     }
+    #[cfg(feature = "native-db-acceptance")]
     fn load_key(f: &mut Fixture, key: &[u8]) {
         f.replace("Key bytes (hex)", &hex(key));
         f.activate("Load key");
