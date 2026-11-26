@@ -60,7 +60,7 @@ fn grandchild_dies_when_helper_gets(signal: i32) {
     let mut helper = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "orphan_helper_process",
+            "orphan_cleanup::orphan_helper_process",
             "--nocapture",
             "--test-threads=1",
         ])

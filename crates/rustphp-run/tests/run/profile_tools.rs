@@ -99,7 +99,7 @@ fn saved_standard_pstats_roundtrip_through_selected_interpreter() {
 fn xhprof_json_import_is_native_and_old_reports_remain_compatible() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("snapshot.tideways.json");
-    std::fs::write(&path, include_str!("fixtures/php-xhprof.json")).unwrap();
+    std::fs::write(&path, include_str!("../fixtures/php-xhprof.json")).unwrap();
     let missing_python = root.path().join("nonexistent-python");
     let report = profile_tools::import_report(&path, &missing_python, root.path()).unwrap();
     assert_eq!(report.engine, "xhprof");
@@ -142,7 +142,7 @@ fn xhprof_json_rejects_oversized_input_without_running_python() {
 #[test]
 fn serialized_xhprof_import_is_native_and_preserves_json_roundtrip() {
     let root = tempfile::tempdir().unwrap();
-    let input = include_bytes!("fixtures/php-xhprof-serialized.txt");
+    let input = include_bytes!("../fixtures/php-xhprof-serialized.txt");
     let missing_python = root.path().join("nonexistent-python");
     for suffix in ["xhprof", "tideways.ser"] {
         let path = root.path().join(format!("snapshot.{suffix}"));

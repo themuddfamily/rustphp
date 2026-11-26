@@ -13,7 +13,7 @@ use rustphp_run::php::quality::{
 };
 use rustphp_run::php::PathInterpreter;
 
-const SAMPLE: &str = include_str!("fixtures/php_quality/Sample.php");
+const SAMPLE: &str = include_str!("../fixtures/php_quality/Sample.php");
 
 fn project() -> Option<(tempfile::TempDir, PathBuf)> {
     let fixture = std::env::var_os("RUSTPHP_PHP_QUALITY_PROJECT")
