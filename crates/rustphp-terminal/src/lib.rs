@@ -258,6 +258,9 @@ struct Retirement {
     stop: AtomicBool,
     complete: AtomicBool,
     stamp: Mutex<String>,
+    /// Who waits for this terminal's retirement (see [`new_retirement_owner`]);
+    /// 0: nobody in particular.
+    owner: std::sync::atomic::AtomicU64,
 }
 struct RetainedWaiter {
     state: Arc<Retirement>,
@@ -265,8 +268,25 @@ struct RetainedWaiter {
 }
 static RETIRING: Mutex<Vec<RetainedWaiter>> = Mutex::new(Vec::new());
 
+/// A new owner identity for [`Terminal::set_retirement_owner`]: one per window
+/// (terminal panel), so a window waits only for the terminals it dropped.
+pub fn new_retirement_owner() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Poll dropped terminal owners, including hidden tabs. Never joins a live worker.
 pub fn poll_retiring_terminals() -> Vec<String> {
+    poll_retiring(None)
+}
+
+/// Like [`poll_retiring_terminals`] (every finished terminal is still reaped),
+/// but reports only the terminals dropped by `owner`.
+pub fn poll_retiring_terminals_of(owner: u64) -> Vec<String> {
+    poll_retiring(Some(owner))
+}
+
+fn poll_retiring(owner: Option<u64>) -> Vec<String> {
     let mut owners = RETIRING.lock();
     let mut pending = Vec::new();
     let mut index = 0;
@@ -275,6 +295,10 @@ pub fn poll_retiring_terminals() -> Vec<String> {
             && owners[index].thread.is_finished()
         {
             let _ = owners.swap_remove(index).thread.join();
+        } else if owner
+            .is_some_and(|owner| owners[index].state.owner.load(Ordering::Acquire) != owner)
+        {
+            index += 1;
         } else {
             pending.push(format!(
                 "{}:stop-requested={}:complete={}",
@@ -410,6 +434,7 @@ impl Terminal {
             stop: AtomicBool::new(false),
             complete: AtomicBool::new(false),
             stamp: Mutex::new(owner.stamp()),
+            owner: std::sync::atomic::AtomicU64::new(0),
         });
         let waiter = {
             let state = retirement.clone();
@@ -618,6 +643,12 @@ impl Terminal {
         self.parser.lock().screen_mut().set_scrollback(0);
     }
 
+    /// Marks who waits for this terminal's retirement once it is dropped
+    /// (see [`poll_retiring_terminals_of`]).
+    pub fn set_retirement_owner(&self, owner: u64) {
+        self.retirement.owner.store(owner, Ordering::Release);
+    }
+
     pub fn is_alive(&mut self) -> bool {
         !self.retirement.complete.load(Ordering::Acquire)
     }
@@ -793,6 +824,41 @@ mod workspace_regressions {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retirement_is_reported_to_its_owner_only() {
+        let (mine, other) = (super::new_retirement_owner(), super::new_retirement_owner());
+        assert_ne!(mine, other);
+        let state = std::sync::Arc::new(super::Retirement {
+            stop: std::sync::atomic::AtomicBool::new(true),
+            complete: std::sync::atomic::AtomicBool::new(false),
+            stamp: parking_lot::Mutex::new("fixture-retirement".into()),
+            owner: std::sync::atomic::AtomicU64::new(mine),
+        });
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        super::RETIRING.lock().push(super::RetainedWaiter {
+            state: state.clone(),
+            thread,
+        });
+        let ours = |list: Vec<String>| list.iter().any(|s| s.starts_with("fixture-retirement"));
+        assert!(ours(super::poll_retiring_terminals_of(mine)));
+        assert!(!ours(super::poll_retiring_terminals_of(other)));
+        assert!(ours(super::poll_retiring_terminals()));
+        // Once retired it is reaped for everybody.
+        state
+            .complete
+            .store(true, std::sync::atomic::Ordering::Release);
+        drop(release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ours(super::poll_retiring_terminals()) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!ours(super::poll_retiring_terminals_of(mine)));
+    }
+
     use super::*;
 
     #[test]
