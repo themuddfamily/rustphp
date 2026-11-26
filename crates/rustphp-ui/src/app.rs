@@ -14165,7 +14165,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
         self.poll_terminal_workspace(&ctx);
-        if !rustphp_terminal::poll_retiring_terminals().is_empty() {
+        if !self.terminal_panel.retiring_terminals().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
         if self.terminal_panel.poll() {

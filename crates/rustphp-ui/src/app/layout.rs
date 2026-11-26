@@ -983,7 +983,8 @@ impl IdeApp {
             out.push("Directory comparison".into());
         }
         out.extend(
-            rustphp_terminal::poll_retiring_terminals()
+            self.terminal_panel
+                .retiring_terminals()
                 .into_iter()
                 .map(|stamp| format!("Terminal cleanup: {stamp}")),
         );

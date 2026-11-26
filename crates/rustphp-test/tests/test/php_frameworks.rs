@@ -423,7 +423,33 @@ fn infection_reports_escaped_mutants_and_msi() {
     let Some(root) = project("infection", "infection") else {
         return;
     };
-    let (results, summary, events, command) = run(Framework::Infection, &root, &[], None);
+    // A private configuration: the fixture's `tmpDir` is shared by every run
+    // on the machine (concurrent runs overwrote each other's mutants and
+    // coverage), and Infection's default per-mutant timeout turned a mutant
+    // that was merely slow on a loaded machine into a timed-out one. Paths are
+    // absolute because Infection resolves them against the configuration file.
+    let private = tempfile::tempdir().unwrap();
+    let configuration = private.path().join("infection.json5");
+    std::fs::write(
+        &configuration,
+        serde_json::json!({
+            "source": { "directories": [root.join("src")] },
+            "logs": { "text": "/dev/null" },
+            "mutators": { "@default": true },
+            "tmpDir": private.path().join("infection-tmp"),
+            "timeout": 300,
+            "phpUnit": { "configDir": root },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let options = PhpTestOptions {
+        configuration: Some(configuration),
+        ..Default::default()
+    };
+    let (results, summary, events, command) =
+        run(Framework::Infection, &root, &[], Some(options));
+    assert!(command.contains("--configuration="), "{command}");
     assert_eq!(
         results,
         [(

@@ -169,6 +169,10 @@ impl TerminalTab {
 }
 
 pub struct TerminalPanel {
+    /// This window's identity for terminal retirement: closing or quitting it
+    /// waits only for the terminals it dropped, not for other windows' (or, in
+    /// tests, other apps') terminals still retiring in the same process.
+    retirement_owner: u64,
     pub preferences: rustphp_settings::terminal::Preferences,
     pub detached: bool,
     pub events: Vec<TerminalEvent>,
@@ -205,6 +209,7 @@ pub struct TerminalPanel {
 impl Default for TerminalPanel {
     fn default() -> Self {
         Self {
+            retirement_owner: rustphp_terminal::new_retirement_owner(),
             preferences: Default::default(),
             detached: false,
             events: Vec::new(),
@@ -423,7 +428,13 @@ impl TerminalPanel {
         Ok(())
     }
 
+    /// This window's dropped terminals whose reader or child has not retired yet.
+    pub fn retiring_terminals(&self) -> Vec<String> {
+        rustphp_terminal::poll_retiring_terminals_of(self.retirement_owner)
+    }
+
     fn push_tab(&mut self, t: Terminal, title: String) {
+        t.set_retirement_owner(self.retirement_owner);
         self.next_id += 1;
         self.tabs.push(TerminalTab {
             last_bells: 0,

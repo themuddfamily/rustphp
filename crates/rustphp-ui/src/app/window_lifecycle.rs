@@ -510,7 +510,7 @@ impl IdeApp {
             .tabs
             .iter_mut()
             .any(|tab| tab.terminal.is_alive());
-        let retained = !rustphp_terminal::poll_retiring_terminals().is_empty();
+        let retained = !self.terminal_panel.retiring_terminals().is_empty();
         if live || retained {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
@@ -762,7 +762,8 @@ impl IdeApp {
             .map(|session| format!("Run '{}'", session.name))
             .collect();
         labels.extend(
-            rustphp_terminal::poll_retiring_terminals()
+            self.terminal_panel
+                .retiring_terminals()
                 .into_iter()
                 .map(|stamp| format!("Terminal cleanup: {stamp}")),
         );
@@ -944,7 +945,7 @@ impl IdeApp {
                         .iter()
                         .map(|tab| (tab.id, tab.terminal.lifecycle_stamp()))
                         .collect::<Vec<_>>(),
-                    rustphp_terminal::poll_retiring_terminals()
+                    self.terminal_panel.retiring_terminals()
                 ),
                 self.pending_venv
                     .as_ref()
