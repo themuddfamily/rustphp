@@ -2,7 +2,7 @@ use crate::*;
 use std::collections::HashSet;
 #[test]
 fn authoritative_reference_keys_and_labels_are_distinct_in_exact_descriptor_order() {
-    let expected = include_str!("../tests/fixtures/reference-ide-263.7307.117-attributes.tsv")
+    let expected = include_str!("../tests/fixtures/reference-263.7307.117-attributes.tsv")
         .lines()
         .filter(|line| !line.starts_with('#'))
         .map(|line| {
@@ -159,7 +159,7 @@ fn all_authoritative_canonical_defaults_match_pinned_scheme_and_fallback_resolut
     fn color(text: &str) -> Option<Rgb> {
         (text != "-").then(|| Rgb::hex(u32::from_str_radix(text, 16).unwrap()))
     }
-    let reference = include_str!("../tests/fixtures/reference-ide-263.7307.117-defaults.tsv");
+    let reference = include_str!("../tests/fixtures/reference-263.7307.117-defaults.tsv");
     let mut count = 0;
     for line in reference.lines().filter(|line| !line.starts_with('#')) {
         let values = line.split('\t').collect::<Vec<_>>();

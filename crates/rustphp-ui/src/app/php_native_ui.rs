@@ -162,7 +162,7 @@ impl IdeApp {
         self.sync_eloquent_cached_schema();
         self.sync_symfony_semantic_snapshot();
         // The trust state is part of the key: an untrusted project's
-        // `.reference-ide.meta.php` does not reach code insight.
+        // `.rustphp.meta.php` does not reach code insight.
         let trusted = !self.project_safe_mode();
         let project_root = self.project.as_ref().map(|project| project.root.clone());
         let current = self.php_index.current_for(project_root.as_deref());
@@ -186,7 +186,7 @@ impl IdeApp {
                     Arc::new(rustphp_semantic::php::WithoutMeta(source))
                 };
                 let db = Arc::new(PhpDb::new(source));
-                // Eloquent, Doctrine, container and `.reference-ide.meta.php` typing.
+                // Eloquent, Doctrine, container and `.rustphp.meta.php` typing.
                 for extension in self.php_framework_extensions() {
                     db.add_extension(extension);
                 }

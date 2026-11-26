@@ -1198,7 +1198,7 @@ pub fn show(
 
         // ---- token backgrounds (e.g. PHP code background) --------------------
         // Reserved first: syntax backgrounds are a region layer under the caret
-        // row, selection, usage and search highlights (as in reference-ide); the
+        // row, selection, usage and search highlights (as in the reference IDE); the
         // rectangles are filled in once the lines are laid out.
         let token_background_slot = painter.add(egui::Shape::Noop);
 
@@ -2848,8 +2848,11 @@ pub fn show(
             ui.ctx().request_repaint();
         }
     }
-    let top_row =
-        (((offset - 2.0) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
+    // Half a pixel of tolerance, as for the restore check above: egui may
+    // settle an offset of `row * line_h + 2.0` just below it, and line heights
+    // are fractional, so a plain floor would report the row above.
+    let top_row = (((offset - 2.0 + 0.5) / line_h).floor().max(0.0) as usize)
+        .min(rows.len().saturating_sub(1));
     view.top_line = rows
         .get(top_row)
         .copied()

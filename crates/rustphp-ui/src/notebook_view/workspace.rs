@@ -1216,7 +1216,7 @@ impl NotebookData {
                 std::thread::spawn(move || {
                     let mut fonts = resvg::usvg::fontdb::Database::new();
                     fonts.load_font_data(
-                        include_bytes!("../../assets/fonts/reference-vendorMono-Regular.ttf").to_vec(),
+                        include_bytes!("../../assets/fonts/DejaVuSansMono.ttf").to_vec(),
                     );
                     let result = crate::editor::svg_preview::rasterize_cancellable(
                         &source,

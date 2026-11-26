@@ -283,7 +283,7 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
         .or_else(|| {
             match base {
                 "Default" => ColorScheme::by_name("IntelliJ Light"),
-                // The new UI's default dark scheme (reference-ide 2023.3+) extends Darcula.
+                // The new UI's default dark scheme (2023.3+) extends Darcula.
                 "Dark" => ColorScheme::by_name("Darcula"),
                 _ => None,
             }
@@ -354,7 +354,7 @@ fn import_icls(source: &str) -> Result<ColorScheme, String> {
             scheme.set_php_attribute_style(key, style);
         }
     }
-    // reference-ide's fallback chain: a PHP, PHPDoc or Twig key the scheme leaves
+    // the reference IDE's fallback chain: a PHP, PHPDoc or Twig key the scheme leaves
     // unset inherits its `DEFAULT_*` base, unless the parent scheme gives the
     // key its own style (the PHP plugin's scheme overlays).
     let set_by_scheme = |tag: rustphp_highlight::HighlightTag| {
@@ -601,7 +601,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Defaults.icls");
         // Only the language defaults change: PHP and Twig keywords and
-        // strings follow, like reference-ide's PHP_KEYWORD → DEFAULT_KEYWORD.
+        // strings follow, like the reference IDE's PHP_KEYWORD → DEFAULT_KEYWORD.
         std::fs::write(
             &path,
             r#"<scheme name="Defaults" version="142" parent_scheme="Darcula"><colors><option name="CARET_ROW_COLOR" value="323232"/></colors><attributes><option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0088"/><option name="FONT_TYPE" value="1"/></value></option><option name="DEFAULT_STRING"><value><option name="FOREGROUND" value="00aa44"/></value></option><option name="DEFAULT_CONSTANT"><value><option name="FOREGROUND" value="112233"/></value></option></attributes></scheme>"#,
@@ -752,7 +752,7 @@ mod tests {
         ] {
             assert_eq!(restored.style(tag), scheme.style(tag), "{tag:?}");
         }
-        // Untouched schemes still export reference-ide's strike-through default.
+        // Untouched schemes still export the reference IDE's strike-through default.
         let darcula = ColorScheme::by_name("Darcula").unwrap();
         assert!(export_icls(&darcula).contains(
             r#"<option name="DEPRECATED_ATTRIBUTES"><value><option name="FONT_TYPE" value="0"/><option name="EFFECT_TYPE" value="3"/>"#

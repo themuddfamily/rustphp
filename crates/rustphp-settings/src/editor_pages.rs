@@ -418,7 +418,7 @@ impl Default for SchemeFont {
     fn default() -> Self {
         Self {
             enabled: false,
-            family: "reference-vendor Mono".into(),
+            family: crate::font_names::BUNDLED_MONO_FAMILY.into(),
             size: 13.0,
         }
     }

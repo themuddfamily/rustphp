@@ -9,7 +9,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// reference-ide's default external documentation URL for core functions.
+/// the reference IDE's default external documentation URL for core functions.
 pub(super) const DEFAULT_FUNCTION_DOC_URL: &str = "https://www.php.net/manual/en/function.%s.php";
 
 /// The php.net page of `function` for a URL pattern (`%s` is the function

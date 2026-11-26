@@ -1,5 +1,5 @@
 //! Settings › PHP › CLI Interpreters and Settings › PHP › Language Level
-//! (reference-ide's PHP page): the named interpreter list (shared and project),
+//! (the reference IDE's PHP page): the named interpreter list (shared and project),
 //! local discovery, adding local and remote (Docker, Docker Compose, WSL, SSH,
 //! Vagrant) interpreters, probe results with "Open php.ini" and
 //! "Show phpinfo", and the project language level with composer.json sync.
@@ -1219,10 +1219,10 @@ impl IdeApp {
                 if let Some(autoload) = ComposerAutoload::load(&root) {
                     detected.extend(autoload.required_extensions);
                 }
-                ui.label(egui::RichText::new(tr_static("Extensions code insight knows. As in reference-ide, every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.")).color(dim));
+                ui.label(egui::RichText::new(tr_static("Extensions code insight knows. Every bundled stub extension is enabled by default; untick one to hide its classes and functions. Extensions detected from the project interpreter or composer.json ext-* requirements are listed too.")).color(dim));
                 let bundled = crate::php_index::stub_extensions();
                 let effective = page.project.effective_extensions(bundled, &detected);
-                // Every extension with bundled reference-ide-stubs, plus detected ones.
+                // Every extension with bundled PHP stubs, plus detected ones.
                 let mut names: Vec<String> =
                     KNOWN_EXTENSIONS.iter().map(|e| e.to_string()).collect();
                 names.extend(crate::php_index::stub_extensions().iter().cloned());
@@ -1253,7 +1253,7 @@ impl IdeApp {
                         });
                     });
                 ui.separator();
-                ui.label(egui::RichText::new(tr_static("Custom stub directories: indexed like the bundled reference-ide-stubs and always enabled.")).color(dim));
+                ui.label(egui::RichText::new(tr_static("Custom stub directories: indexed like the bundled PHP stubs and always enabled.")).color(dim));
                 let mut remove = None;
                 for (i, entry) in page.project.stub_dirs.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -1296,7 +1296,7 @@ impl IdeApp {
                 ui.label(
                     egui::RichText::new(format!(
                         "{} {}",
-                        tr_static("Bundled stubs: reference-vendor reference-ide-stubs"),
+                        tr_static("Bundled stubs: PHP core and extension stubs (Apache-2.0)"),
                         &rustphp_index::php::stubs::STUBS_COMMIT[..12]
                     ))
                     .color(dim),

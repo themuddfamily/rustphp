@@ -311,7 +311,7 @@ impl ColorScheme {
                 ..Default::default()
             },
             // Schemes saved before the inspection-driven tags existed keep
-            // reference-ide's defaults for them.
+            // the reference IDE's defaults for them.
             None if tag == HighlightTag::Deprecated => TextStyle::strikeout(),
             None if tag == HighlightTag::UnknownSymbol => {
                 TextStyle::fg(if self.dark { 0xBC3F3C } else { 0xFF0000 })
@@ -748,7 +748,7 @@ mod tests {
             let warning = s.style(HighlightTag::Warning);
             assert!(warning.bg.is_some() && warning.fg.is_none(), "{name}");
         }
-        // Schemes saved before the tags existed fall back to reference-ide's defaults.
+        // Schemes saved before the tags existed fall back to the reference IDE's defaults.
         let mut dark = ColorScheme::darcula();
         let mut light = ColorScheme::intellij_light();
         for s in [&mut dark, &mut light] {

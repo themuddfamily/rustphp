@@ -10,7 +10,7 @@ use rustphp_highlight::{
 };
 use std::{collections::BTreeMap, sync::OnceLock};
 
-/// Inspection-driven attributes shown on the PHP page below reference-ide's
+/// Inspection-driven attributes shown on the PHP page below the reference IDE's
 /// pinned lexical catalogue: a native sample re-tagged the way the editor
 /// paints unused, deprecated, unresolved and `@internal` symbols.
 const SEMANTIC_DEMO: &str = "<?php\nuse App\\Unused;\nuse Acme\\Lib\\Thing;\n\n$x = 1;\nlegacy();\nnew Thing();\nmissing_fn();\n";
@@ -79,7 +79,7 @@ fn semantic_demo() -> &'static RenderedDemo {
 
 const PHP_MARKUP: &str = include_str!("scheme_php_pages/reference/php-combined.markup.php");
 pub(super) const PHP_DEMO: &str = include_str!("scheme_php_pages/reference/php-combined.plain.php");
-// reference-ide registers one combined PHP/PHPDoc page. RustPHP's additional
+// the reference IDE registers one combined PHP/PHPDoc page. RustPHP's additional
 // PHPDoc page reuses that exact reference text, never a fabricated sample.
 pub(super) const PHPDOC_DEMO: &str = PHP_DEMO;
 const BLADE_DEMO: &str = include_str!("scheme_php_pages/reference/blade.demo.blade.php");
@@ -385,10 +385,12 @@ mod tests {
     fn newest_confirmed_reference_resources_match_one_pinned_artifact() {
         let manifest = reference_manifest();
         assert_eq!(manifest["build"], "PS-263.7307.117");
-        assert!(manifest["download_url"]
+        let checksum = manifest["archive_sha256"].as_str().unwrap();
+        assert!(checksum.len() == 64 && checksum.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(manifest["archive"]
             .as_str()
             .unwrap()
-            .ends_with("reference-ide-263.7307.117.win.zip"));
+            .ends_with("build 263.7307.117"));
         for plugin in ["PHP", "Blade", "Twig"] {
             assert_eq!(manifest["bundled_plugins"][plugin], "263.7307.117");
         }

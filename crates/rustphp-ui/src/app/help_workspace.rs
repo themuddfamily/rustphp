@@ -68,7 +68,7 @@ const TOUR:&[TourStep]=&[
 ];
 const WELCOME: &str = r#"# Welcome to RustPHP
 
-RustPHP is a rustphp-style PHP IDE. It uses the PHP interpreter, Composer and developer tools installed on your computer.
+RustPHP is a PHP IDE written in Rust. It uses the PHP interpreter, Composer and developer tools installed on your computer.
 
 1. Open a project with **File → Open**, or create one with **File → New Project**: an empty PHP project, a Composer project, or a Laravel, Symfony, WordPress or Drupal project.
 2. Choose the PHP interpreter and Composer executable in **Settings → PHP**.
@@ -76,7 +76,7 @@ RustPHP is a rustphp-style PHP IDE. It uses the PHP interpreter, Composer and de
 4. Create a run configuration, or use a file's Run gutter. Run and Debug keep their output in separate tool windows.
 5. Save with **File → Save**. Git changes stay visible in the Commit and Git tools.
 
-From a terminal, `rustphp` (or `pstorm`, reference-ide's launcher name) opens files and folders: **Tools → Create Command-line Launcher** installs both.
+From a terminal, `rustphp` (or `pstorm`, the conventional PHP IDE launcher name) opens files and folders: **Tools → Create Command-line Launcher** installs both.
 
 Use **Start interactive tour** for real UI highlights, or **Learn IDE Features** for checked practice lessons. Nothing in the guide starts a program automatically.
 "#;
@@ -118,6 +118,30 @@ fn guide_text(guide: Guide) -> &'static str {
         Guide::Accessibility => ACCESSIBILITY,
         Guide::Topics => HELP_TEXT,
     }
+}
+/// Help › About › Third-party licences: the bundled assets whose licences
+/// travel with the binary, as `(title, licence text)`.
+pub(super) fn third_party_licences() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
+    let mut licences = vec![
+        (
+            "DejaVu Sans Mono (editor font)",
+            include_str!("../../assets/fonts/LICENSE-DejaVu.txt").into(),
+        ),
+        (
+            "Noto Emoji (SIL Open Font License 1.1)",
+            include_str!("../../assets/fonts/OFL-NotoEmoji.txt").into(),
+        ),
+    ];
+    // The bundled PHP runtime stubs (Apache-2.0): licence and provenance
+    // travel inside their archive.
+    if let Ok(licence) = rustphp_index::php::stubs::license_text() {
+        let provenance = rustphp_index::php::stubs::provenance_text().unwrap_or_default();
+        licences.push((
+            "PHP runtime stubs (Apache License 2.0)",
+            format!("{provenance}\n{licence}").into(),
+        ));
+    }
+    licences
 }
 pub(super) fn about_info() -> String {
     format!("RustPHP {}\nBuild: {} ({})\nTarget: {}\nRuntime: native Rust; egui/eframe UI\nOS: {} / {}\nEmbedded web preview: {}\nBuild timestamp (SOURCE_DATE_EPOCH): {}\n",env!("CARGO_PKG_VERSION"),option_env!("RUSTPHP_BUILD_REVISION").unwrap_or("development; revision not embedded"),option_env!("RUSTPHP_BUILD_PROFILE").unwrap_or("unknown profile"),option_env!("RUSTPHP_BUILD_TARGET").unwrap_or(std::env::consts::ARCH),std::env::consts::OS,std::env::consts::ARCH,if cfg!(feature="native-web-preview"){"enabled"}else{"not included"},option_env!("RUSTPHP_BUILD_EPOCH").unwrap_or("not embedded"))
@@ -445,6 +469,18 @@ if ui.button(if index+1==TOUR.len(){"Finish"}else{"Next"}).clicked(){self.help_w
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn third_party_licences_carry_the_bundled_font_notices() {
+        let licences = super::third_party_licences();
+        let dejavu = &licences[0].1;
+        assert!(dejavu.contains("Copyright (c) 2003 by Bitstream, Inc."));
+        assert!(dejavu.contains("DejaVu changes are in public domain"));
+        assert!(licences[1].1.contains("SIL Open Font License"));
+        assert!(
+            licences[2].1.contains("Apache License"),
+            "the stubs licence"
+        );
+    }
     #[test]
     fn startup_tips_leave_an_owned_dialog_unchanged_in_headless_runs() {
         let mut app = IdeApp::new(

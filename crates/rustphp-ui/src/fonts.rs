@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::{self, MONO_REGULAR};
 
-/// The editor font that is always there: the bundled reference-vendor Mono.
-pub const BUNDLED_EDITOR_FONT: &str = "reference-vendor Mono";
+/// The editor font that is always there: the bundled DejaVu Sans Mono.
+pub const BUNDLED_EDITOR_FONT: &str = rustphp_settings::font_names::BUNDLED_MONO_FAMILY;
 
 const BUNDLED_EMOJI: &str = "NotoEmoji-Outline";
 
@@ -490,7 +490,7 @@ fn face_data(face: &Face, bold: bool, ligatures: bool) -> Option<FontData> {
 /// What the fonts depend on in the settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FontChoice {
-    /// Editor font family (empty or `reference-vendor Mono`: the bundled font).
+    /// Editor font family (empty or `DejaVu Sans Mono`: the bundled font).
     pub editor_family: String,
     pub editor_fallbacks: Vec<String>,
     pub console_family: String,
@@ -522,7 +522,10 @@ impl FontChoice {
 
 /// Whether `family` means the bundled editor font.
 pub fn is_bundled_editor_font(family: &str) -> bool {
-    family.trim().is_empty() || family.trim().eq_ignore_ascii_case(BUNDLED_EDITOR_FONT)
+    family.trim().is_empty()
+        || family.trim().eq_ignore_ascii_case(BUNDLED_EDITOR_FONT)
+        // A name saved, imported or synced while another font was bundled.
+        || rustphp_settings::font_names::is_retired_bundled_family(family)
 }
 
 /// The font definitions for `choice`: the bundled fonts, the chosen editor
@@ -556,7 +559,7 @@ pub fn definitions(
             defs.font_data
                 .insert(format!("reader:{slot}"), Arc::new(data));
         }
-        // The chosen font first; reference-vendor Mono stays for the characters it lacks.
+        // The chosen font first; DejaVu Sans Mono stays for the characters it lacks.
         let key = format!("editor: {slot}");
         defs.font_data.insert(key.clone(), Arc::new(data));
         if let Some(list) = defs.families.get_mut(&FontFamily::Name(slot.into())) {
@@ -995,8 +998,8 @@ mod tests {
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
         let before = gsub_features(regular, 0);
         assert!(
-            before.iter().any(|t| t == "calt"),
-            "reference-vendor Mono has its ligatures in calt: {before:?}"
+            before.iter().any(|t| t == "liga") && before.iter().any(|t| t == "dlig"),
+            "DejaVu Sans Mono has liga and dlig ligatures: {before:?}"
         );
         let patched = without_ligatures(regular, 0).expect("has ligatures");
         let after = gsub_features(&patched, 0);
@@ -1068,20 +1071,31 @@ mod tests {
 
     #[test]
     fn without_ligatures_the_shaper_draws_plain_glyphs() {
+        // The bundled font's `liga` joins lam (U+FEDF) and alef with hamza
+        // below (U+FE88) into the lam-alef ligature (U+FEF9).
+        const LAM: &str = "\u{FEDF}";
+        const ALEF: &str = "\u{FE88}";
+        const PAIR: &str = "\u{FEDF}\u{FE88}";
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
-        let g = glyphs(regular, &["-", ">", "->"]);
+        // Drawn glyphs only (zero-width marks have an empty atlas place), in order.
+        let sorted = |mut v: Vec<([u16; 2], [u16; 2])>| {
+            v.retain(|(min, max)| min != max);
+            v.sort();
+            v
+        };
+        let g = glyphs(regular, &[LAM, ALEF, PAIR]);
         assert_ne!(
-            (g[2][0], g[2][1]),
-            (g[0][0], g[1][0]),
-            "with ligatures, '->' is drawn as an arrow"
+            sorted(g[2].clone()),
+            sorted(vec![g[0][0], g[1][0]]),
+            "with ligatures the pair is drawn as one lam-alef glyph"
         );
         let patched: &'static [u8] =
             Box::leak(without_ligatures(regular, 0).unwrap().into_boxed_slice());
-        let g = glyphs(patched, &["-", ">", "->"]);
+        let g = glyphs(patched, &[LAM, ALEF, PAIR]);
         assert_eq!(
-            (g[2][0], g[2][1]),
-            (g[0][0], g[1][0]),
-            "without them it is a plain '-' and '>'"
+            sorted(g[2].clone()),
+            sorted(vec![g[0][0], g[1][0]]),
+            "without them it is the plain lam and alef"
         );
     }
 
@@ -1178,7 +1192,7 @@ mod tests {
 
     #[test]
     fn definitions_add_the_chosen_families_and_fallbacks() {
-        // Fonts on disk: the bundled reference-vendor Mono files stand in for installed fonts.
+        // Fonts on disk: the bundled DejaVu Sans Mono files stand in for installed fonts.
         let dir = std::env::temp_dir().join(format!("rustphp-fonts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut faces = Vec::new();
@@ -1245,15 +1259,15 @@ mod tests {
         assert_eq!(
             family(FontFamily::Name(MONO_REGULAR.into()))[..2],
             [
-                "editor: reference-vendorMono".to_string(),
+                "editor: DejaVuSansMono".to_string(),
                 MONO_REGULAR.to_string()
             ]
         );
         assert_eq!(
             family(FontFamily::Name(theme::MONO_BOLD.into()))[0],
-            "editor: reference-vendorMono-Bold"
+            "editor: DejaVuSansMono-Bold"
         );
-        assert_eq!(family(FontFamily::Monospace)[0], "editor: reference-vendorMono");
+        assert_eq!(family(FontFamily::Monospace)[0], "editor: DejaVuSansMono");
         assert_eq!(family(FontFamily::Proportional)[0], "ui");
         // Fallbacks come last in every family; an unreadable font is left out.
         for list in defs.families.values() {

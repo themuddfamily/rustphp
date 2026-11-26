@@ -22,6 +22,7 @@ pub mod editor_pages;
 pub mod editorconfig;
 pub mod external_tools;
 pub mod file_watchers;
+pub mod font_names;
 pub mod github;
 pub mod help;
 pub mod inspection_profiles;
@@ -463,7 +464,7 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             preferences: Default::default(),
-            font_family: "reference-vendor Mono".into(),
+            font_family: font_names::BUNDLED_MONO_FAMILY.into(),
             font_size: 13.0,
             line_spacing: 1.2,
             enable_ligatures: false,
@@ -1246,7 +1247,8 @@ impl Settings {
     /// A file that cannot be parsed is first copied to `settings.json.invalid-<time>`;
     /// [`Settings::take_load_error`] then reports it so the UI can tell the user.
     pub fn load() -> Settings {
-        let settings: Settings = persist::load_global(&Self::settings_path());
+        let mut settings: Settings = persist::load_global(&Self::settings_path());
+        settings.migrate_font_names();
         path_variables::install(&settings.path_variables);
         settings
     }

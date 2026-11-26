@@ -58,7 +58,7 @@ impl PhpLanguageServer {
     }
 }
 
-/// PHP language levels offered by the page (reference-ide's list from 7.0).
+/// PHP language levels offered by the page (the reference IDE's list from 7.0).
 pub const LANGUAGE_LEVELS: &[&str] = &[
     "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4",
 ];

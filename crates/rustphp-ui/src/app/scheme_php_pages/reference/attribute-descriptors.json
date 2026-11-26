@@ -3,378 +3,378 @@
     {
       "bundle_key": "color.settings.php.scripting",
       "english_label": "PHP Code//Background",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PHP_SCRIPTING",
       "external_name": "PHP_SCRIPTING_BACKGROUND"
     },
     {
       "bundle_key": "color.settings.php.tags",
       "english_label": "PHP Code//Tags",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PHP_TAG",
       "external_name": "PHP_TAG"
     },
     {
       "bundle_key": "color.settings.keyword",
       "english_label": "Keywords",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "KEYWORD",
       "external_name": "PHP_KEYWORD"
     },
     {
       "bundle_key": "color.settings.comment",
       "english_label": "Comments",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "COMMENT",
       "external_name": "PHP_COMMENT"
     },
     {
       "bundle_key": "color.settings.number",
       "english_label": "Numbers",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "NUMBER",
       "external_name": "PHP_NUMBER"
     },
     {
       "bundle_key": "color.settings.string",
       "english_label": "Strings//Characters",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "STRING",
       "external_name": "PHP_STRING"
     },
     {
       "bundle_key": "color.settings.exec_command",
       "english_label": "Shell command",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "EXEC_COMMAND",
       "external_name": "PHP_EXEC_COMMAND_ID"
     },
     {
       "bundle_key": "color.settings.concatenation",
       "english_label": "Strings//Concatenation",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PHP_CONCATENATION",
       "external_name": "PHP_CONCATENATION"
     },
     {
       "bundle_key": "color.settings.escape_sequence",
       "english_label": "Strings//Escape sequences",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "ESCAPE_SEQUENCE",
       "external_name": "PHP_ESCAPE_SEQUENCE"
     },
     {
       "bundle_key": "color.settings.operation",
       "english_label": "Braces and Operators//Operators",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "OPERATION_SIGN",
       "external_name": "PHP_OPERATION_SIGN"
     },
     {
       "bundle_key": "color.settings.brackets",
       "english_label": "Braces and Operators//Brackets",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "BRACKETS",
       "external_name": "PHP_BRACKETS"
     },
     {
       "bundle_key": "color.settings.braces",
       "english_label": "Braces and Operators//Braces",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "BRACES",
       "external_name": "PHP_BRACES"
     },
     {
       "bundle_key": "color.settings.parentheses",
       "english_label": "Braces and Operators//Parentheses",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PARENTHESES",
       "external_name": "PHP_PARENTHESES"
     },
     {
       "bundle_key": "color.settings.predefined.symbols",
       "english_label": "Identifiers//Predefined symbols",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PREDEFINED_SYMBOL",
       "external_name": "PHP_PREDEFINED SYMBOL"
     },
     {
       "bundle_key": "color.settings.bad_character",
       "english_label": "Unknown character",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "BAD_CHARACTER",
       "external_name": "PHP_BAD_CHARACTER"
     },
     {
       "bundle_key": "color.settings.comma",
       "english_label": "Braces and Operators//Comma",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "COMMA",
       "external_name": "PHP_COMMA"
     },
     {
       "bundle_key": "color.settings.semicolon",
       "english_label": "Braces and Operators//Semicolon",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "SEMICOLON",
       "external_name": "PHP_SEMICOLON"
     },
     {
       "bundle_key": "color.settings.heredoc_id",
       "english_label": "Heredoc//Heredoc ID",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "HEREDOC_ID",
       "external_name": "PHP_HEREDOC_ID"
     },
     {
       "bundle_key": "color.settings.heredoc_content",
       "english_label": "Heredoc//Heredoc content",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "HEREDOC_CONTENT",
       "external_name": "PHP_HEREDOC_CONTENT"
     },
     {
       "bundle_key": "color.settings.identifier",
       "english_label": "Identifiers//Default",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "IDENTIFIER",
       "external_name": "PHP_IDENTIFIER"
     },
     {
       "bundle_key": "color.settings.var",
       "english_label": "Identifiers//Variable",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "VAR",
       "external_name": "PHP_VAR"
     },
     {
       "bundle_key": "color.settings.var_var",
       "english_label": "Identifiers//Variable variable",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "VAR_VAR",
       "external_name": "PHP_VAR_VAR"
     },
     {
       "bundle_key": "color.settings.this.var",
       "english_label": "Identifiers//'$this' variable",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "THIS_VAR",
       "external_name": "PHP_THIS_VAR"
     },
     {
       "bundle_key": "color.settings.constant",
       "english_label": "Identifiers//Constant",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "CONSTANT",
       "external_name": "PHP_CONSTANT"
     },
     {
       "bundle_key": "color.settings.function",
       "english_label": "Functions and Methods//Declaration",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "FUNCTION",
       "external_name": "PHP_FUNCTION"
     },
     {
       "bundle_key": "color.settings.parameter",
       "english_label": "Functions and Methods//Parameter",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PARAMETER",
       "external_name": "PHP_PARAMETER"
     },
     {
       "bundle_key": "color.settings.function.call",
       "english_label": "Functions and Methods//Function Call",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "FUNCTION_CALL",
       "external_name": "PHP_FUNCTION_CALL"
     },
     {
       "bundle_key": "color.settings.instance.method",
       "english_label": "Functions and Methods//Instance Method Call",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "INSTANCE_METHOD_CALL",
       "external_name": "PHP_INSTANCE_METHOD"
     },
     {
       "bundle_key": "color.settings.instance.protected.method",
       "english_label": "Functions and Methods//Protected Instance Method Call",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PROTECTED_INSTANCE_METHOD_CALL",
       "external_name": "PHP_PROTECTED_INSTANCE_METHOD"
     },
     {
       "bundle_key": "color.settings.instance.private.method",
       "english_label": "Functions and Methods//Private Instance Method Call",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PRIVATE_INSTANCE_METHOD_CALL",
       "external_name": "PHP_PRIVATE_INSTANCE_METHOD"
     },
     {
       "bundle_key": "color.settings.static.method",
       "english_label": "Functions and Methods//Static Method Call",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "STATIC_METHOD_CALL",
       "external_name": "PHP_STATIC_METHOD"
     },
     {
       "bundle_key": "color.settings.magic.member",
       "english_label": "Identifiers//Magic Member Access",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "MAGIC_MEMBER_ACCESS",
       "external_name": "MAGIC_MEMBER_ACCESS"
     },
     {
       "bundle_key": "color.settings.class",
       "english_label": "Classes and Properties//Class",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "CLASS",
       "external_name": "PHP_CLASS"
     },
     {
       "bundle_key": "color.settings.interface",
       "english_label": "Classes and Properties//Interface",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "INTERFACE",
       "external_name": "PHP_INTERFACE"
     },
     {
       "bundle_key": "color.settings.instance.field",
       "english_label": "Classes and Properties//Instance Property",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "INSTANCE_FIELD",
       "external_name": "PHP_INSTANCE_FIELD"
     },
     {
       "bundle_key": "color.settings.instance.protected.field",
       "english_label": "Classes and Properties//Protected Instance Property",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PROTECTED_INSTANCE_FIELD",
       "external_name": "PHP_PROTECTED_INSTANCE_FIELD"
     },
     {
       "bundle_key": "color.settings.instance.private.field",
       "english_label": "Classes and Properties//Private Instance Property",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PRIVATE_INSTANCE_FIELD",
       "external_name": "PHP_PRIVATE_INSTANCE_FIELD"
     },
     {
       "bundle_key": "color.settings.static.field",
       "english_label": "Classes and Properties//Static Property",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "STATIC_FIELD",
       "external_name": "PHP_STATIC_FIELD"
     },
     {
       "bundle_key": "color.settings.doccomment",
       "english_label": "PHPDoc//Text",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_COMMENT",
       "external_name": "PHP_DOC_COMMENT_ID"
     },
     {
       "bundle_key": "color.settings.doctag",
       "english_label": "PHPDoc//Tag",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_TAG",
       "external_name": "PHP_DOC_TAG"
     },
     {
       "bundle_key": "color.settings.docmarkup",
       "english_label": "PHPDoc//Markup",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_MARKUP",
       "external_name": "PHP_MARKUP_ID"
     },
     {
       "bundle_key": "color.settings.doc.identifier",
       "english_label": "PHPDoc//Identifier",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_IDENTIFIER",
       "external_name": "PHP_DOC_IDENTIFIER"
     },
     {
       "bundle_key": "color.settings.doc.parameter",
       "english_label": "PHPDoc//Parameter",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_PARAMETER",
       "external_name": "PHP_DOC_PARAMETER"
     },
     {
       "bundle_key": "color.settings.doc.var",
       "english_label": "PHPDoc//Variable",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_VAR",
       "external_name": "PHP_DOC_VAR"
     },
     {
       "bundle_key": "color.settings.doc.property.identifier",
       "english_label": "PHPDoc//Property",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_PROPERTY_IDENTIFIER",
       "external_name": "PHP_DOC_PROPERTY_IDENTIFIER"
     },
     {
       "bundle_key": "color.settings.doc.template.type",
       "english_label": "PHPDoc//Template Type",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_TEMPLATE_PARAMETER",
       "external_name": "DOC_TEMPLATE_PARAMETER"
     },
     {
       "bundle_key": "color.settings.doc.method.identifier",
       "english_label": "PHPDoc//Method Declaration",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DOC_METHOD_IDENTIFIER",
       "external_name": "DOC_METHOD_IDENTIFIER"
     },
     {
       "bundle_key": "color.settings.alias.reference",
       "english_label": "Identifiers//Alias reference",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "ALIAS_REFERENCE",
       "external_name": "PHP_ALIAS_REFERENCE"
     },
     {
       "bundle_key": "color.settings.alias.primitive.type.hint",
       "english_label": "Identifiers//Primitive Type Hint",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "PRIMITIVE_TYPE_HINT",
       "external_name": "PHP_PRIMITIVE_TYPE_HINT"
     },
     {
       "bundle_key": "color.settings.named.arguments",
       "english_label": "Named Arguments",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "NAMED_ARGUMENT",
       "external_name": "PHP_NAMED_ARGUMENT"
     },
     {
       "bundle_key": "color.settings.attributes",
       "english_label": "Attributes",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "ATTRIBUTE",
       "external_name": "PHP_ATTRIBUTE"
     },
     {
       "bundle_key": "color.settings.goto.label",
       "english_label": "Identifiers//Goto label",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "GOTO_LABEL",
       "external_name": "GOTO_LABEL"
     },
     {
       "bundle_key": "color.settings.dql.builder.expr",
       "english_label": "DQL Builder//Expression",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DQL_EXPR",
       "external_name": "DQL_EXPR"
     },
     {
       "bundle_key": "color.settings.dql.builder.placeholder",
       "english_label": "DQL Builder//Placeholder",
-      "owner": "com/reference-vendor/php/lang/highlighter/PhpHighlightingData",
+      "owner": "php/lang/highlighter/PhpHighlightingData",
       "field": "DQL_PLACEHOLDER",
       "external_name": "DQL_PLACEHOLDER"
     }
@@ -383,63 +383,63 @@
     {
       "bundle_key": "colors.bad.character",
       "english_label": "Bad character",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "BAD_CHARACTER",
       "external_name": "TWIG_BAD_CHARACTER"
     },
     {
       "bundle_key": "colors.brackets",
       "english_label": "Brackets",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "BRACKETS",
       "external_name": "TWIG_BRACKETS"
     },
     {
       "bundle_key": "colors.comment",
       "english_label": "Comment",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "COMMENT",
       "external_name": "TWIG_COMMENT"
     },
     {
       "bundle_key": "colors.identifier",
       "english_label": "Identifier",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "IDENTIFIER",
       "external_name": "TWIG_IDENTIFIER"
     },
     {
       "bundle_key": "colors.keyword",
       "english_label": "Keyword",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "KEYWORD",
       "external_name": "TWIG_KEYWORD"
     },
     {
       "bundle_key": "colors.number",
       "english_label": "Number",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "NUMBER",
       "external_name": "TWIG_NUMBER"
     },
     {
       "bundle_key": "colors.operator",
       "english_label": "Operator",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "OPERATION_SIGN",
       "external_name": "TWIG_OPERATION_SIGN"
     },
     {
       "bundle_key": "colors.twig",
       "english_label": "Twig code",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "TWIG_TEMPLATE",
       "external_name": "TWIG_BACKGROUND"
     },
     {
       "bundle_key": "colors.string",
       "english_label": "String",
-      "owner": "com/reference-vendor/twig/TwigHighlighterData",
+      "owner": "twig/TwigHighlighterData",
       "field": "STRING",
       "external_name": "TWIG_STRING"
     }
@@ -448,42 +448,42 @@
     {
       "bundle_key": "colors.page.displayName.directive",
       "english_label": "Directive",
-      "owner": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
+      "owner": "php/blade/highlighter/BladeHighlighter",
       "field": "DIRECTIVE",
       "external_name": "BLADE_DIRECTIVE"
     },
     {
       "bundle_key": "colors.page.displayName.comment",
       "english_label": "Comment",
-      "owner": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
+      "owner": "php/blade/highlighter/BladeHighlighter",
       "field": "COMMENT",
       "external_name": "BLADE_COMMENT"
     },
     {
       "bundle_key": "colors.page.displayName.text.block.delimiter",
       "english_label": "Text block delimiter",
-      "owner": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
+      "owner": "php/blade/highlighter/BladeHighlighter",
       "field": "TEXT_BLOCK_BOUNDARY",
       "external_name": "BLADE_TEXT_BLOCK_BOUNDARY"
     },
     {
       "bundle_key": "colors.page.displayName.bad.character",
       "english_label": "Illegal character",
-      "owner": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
+      "owner": "php/blade/highlighter/BladeHighlighter",
       "field": "BAD_CHARACTER",
       "external_name": "BLADE_BAD_CHARACTER"
     },
     {
       "bundle_key": "colors.page.displayName.background",
       "english_label": "Background",
-      "owner": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
+      "owner": "php/blade/highlighter/BladeHighlighter",
       "field": "BACKGROUND",
       "external_name": "BLADE_BACKGROUND"
     },
     {
       "bundle_key": "colors.page.displayName.no.highlighting",
       "english_label": "No highlighting",
-      "owner": "com/reference-vendor/php/blade/highlighter/BladeHighlighter",
+      "owner": "php/blade/highlighter/BladeHighlighter",
       "field": "NO_HIGHLIGHTING",
       "external_name": "BLADE_NO_HIGHLIGHTING"
     }

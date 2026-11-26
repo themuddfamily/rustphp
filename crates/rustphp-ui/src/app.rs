@@ -13444,11 +13444,20 @@ impl IdeApp {
                             rustphp_core::identity::REPOSITORY_URL,
                         );
                         ui.label(crate::i18n::tr_static(
-                            "Built with egui. Fonts: reference-vendor Mono (OFL).",
+                            "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).",
                         ));
-                        ui.label(crate::i18n::tr_static(
-                            "reference-ide is a trademark of reference-vendor s.r.o. RustPHP is not affiliated with reference-vendor.",
-                        ));
+                        egui::CollapsingHeader::new(crate::i18n::tr_static(
+                            "Third-party licences",
+                        ))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                for (title, text) in help_workspace::third_party_licences() {
+                                    ui.strong(title);
+                                    ui.monospace(text.as_ref());
+                                    ui.separator();
+                                }
+                            });
+                        });
                     });
                 if open {
                     self.dialog = Dialog::About;
@@ -14855,7 +14864,7 @@ fn file_template(kind: &str, file_name: &str) -> String {
 
 const HELP_TEXT: &str = r#"# RustPHP Help
 
-RustPHP is a rustphp-style IDE written in Rust. The workspace is organized as in rustphp:
+RustPHP is a PHP IDE written in Rust. The workspace is organized as follows:
 
 - **Project tool window** (left): files, Structure, Bookmarks. Right-click a file or folder for New / Run / Rename / Delete.
 - **Editor** (center): syntax highlighting, completion (`Ctrl+Space`), parameter info (`Ctrl+P`), quick documentation (`Ctrl+Q`), intentions and quick fixes (`Alt+Enter`), refactorings (`Ctrl+Alt+Shift+T`), live templates (`Tab`), inlay hints, sticky lines, soft wrap, splits.

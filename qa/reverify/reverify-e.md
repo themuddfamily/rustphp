@@ -96,3 +96,15 @@ All via `scripts/smoke.sh` on Xvfb, no cargo build; every screenshot inspected.
 - Note: when the PHP index is still building, Show Diagram reports "The PHP index is being built; try again" and the
   empty panel hint still says "open a Python file and use Navigate → Show Diagram" (Python leftover, not fixed here:
   no builds in this pass).
+
+## Vendor-name scrub of UI/i18n/settings/highlight/CLI (branch scrub/ui, 2026-11-26)
+- Bundled editor font is now DejaVu Sans Mono (regular/bold/oblique/bold-oblique, Bitstream Vera licence in
+  `assets/fonts/LICENSE-DejaVu.txt`); saved/imported names of the previously bundled font are recognised by hash
+  (`rustphp_settings::font_names`) and migrated on load.
+- About: trademark notice removed; new Third-party licences section (DejaVu, Noto Emoji, PHP runtime stubs licence +
+  provenance from the stubs archive). All 7 locales updated.
+- Tests name stub attributes via `rustphp_index::php::stubs::expand_stub_names`; UI uses `php_names::{BUNDLED_STUBS,
+  is_stubs_dir}`; scheme reference data and highlight fixtures (`reference-263.7307.117-*`) re-pinned.
+- Editor top line now tolerates half-pixel scroll rounding (exposed by the new font's fractional line height).
+- Checks: rustphp-ui 2225 + integration, i18n 20, settings/highlight/cli suites pass (`--no-default-features`);
+  `cargo check -p rustphp-ui --features python --tests` clean. Repo-wide grep for the vendor names: 0 in content and paths.

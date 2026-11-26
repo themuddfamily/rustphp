@@ -1,6 +1,6 @@
 //! CJK fallback fonts (roadmap §8, "fallback fonts").
 //!
-//! The bundled fonts (egui's and reference-vendor Mono) have no Chinese, Japanese or Korean glyphs.
+//! The bundled fonts (egui's and DejaVu Sans Mono) have no Chinese, Japanese or Korean glyphs.
 //! [`CjkFonts`], an egui plugin, appends system fonts found by `rustphp-i18n` to every font
 //! family (proportional, monospace and the editor's named families) as the last fallbacks:
 //!
@@ -607,7 +607,7 @@ pub(crate) struct CjkFonts {
     wanted: [Vec<char>; 3],
     /// The CJK characters egui draws with its fonts other than the fallbacks, by font name,
     /// with the font data they were read from: no fallback is needed for them (egui's emoji
-    /// fonts have ㊙ and 〽, reference-vendor Mono ｛ and ｝).
+    /// fonts have ㊙ and 〽).
     own_chars: FxHashMap<String, (FontIdentity, Arc<CharSet>)>,
     /// Painted characters that none of the fonts found for their script has: they show as
     /// boxes and are not looked up again (the other characters of the script still are).
@@ -1047,12 +1047,14 @@ mod tests {
     use std::time::Duration;
 
     /// A font egui can parse (it has no CJK glyphs, `fake_font` claims some).
-    const MONO: &[u8] = include_bytes!("../../assets/fonts/reference-vendorMono-Regular.ttf");
+    const MONO: &[u8] = include_bytes!("../../assets/fonts/DejaVuSansMono.ttf");
+    /// A bundled font egui can load that maps a few CJK-block symbols (㊙, 〽).
+    const EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji-Variable.ttf");
 
     /// [`vertical_center`] of Yu Gothic (ascent 0.88, descent -0.222, line gap 0.5 em).
     const YU_GOTHIC_CENTER: f32 = 0.079;
 
-    /// A font egui can load (reference-vendor Mono's data) claiming `chars`, with Yu Gothic's metrics.
+    /// A font egui can load (DejaVu Sans Mono's data) claiming `chars`, with Yu Gothic's metrics.
     fn fake_font(file: &str, locale: &str, chars: &str) -> LoadedFont {
         LoadedFont {
             path: PathBuf::from(file),
@@ -1257,7 +1259,7 @@ mod tests {
         let defs = with_fallbacks(base.clone(), &[Arc::clone(&a), Arc::clone(&b)]);
         assert!(
             defs.families.len() >= 4,
-            "proportional, monospace and the editor's reference-vendor Mono faces"
+            "proportional, monospace and the editor's DejaVu Sans Mono faces"
         );
         for (family, names) in &defs.families {
             let original = &base.families[family];
@@ -1292,8 +1294,8 @@ mod tests {
 
     #[test]
     fn fallbacks_sit_on_the_baseline_of_each_familys_first_font() {
-        // reference-vendor Mono: ascent 1.02, descent -0.3, no line gap.
-        assert!((vertical_center(MONO, 0).unwrap() - 0.36).abs() < 1e-3);
+        // DejaVu Sans Mono: ascent 0.928, descent -0.236, no line gap.
+        assert!((vertical_center(MONO, 0).unwrap() - 0.346).abs() < 1e-3);
         let yu = Arc::new(fake_font("/fonts/YuGothR.ttc", "ja", "あ"));
         let defs = with_fallbacks(crate::theme::font_definitions(), &[yu]);
         for (family, names) in &defs.families {
@@ -1327,11 +1329,14 @@ mod tests {
 
     #[test]
     fn fonts_are_read_with_their_cjk_characters() {
-        let (chars, center) = LoadedFont::inspect(MONO, 0).unwrap();
-        // reference-vendor Mono's only characters in the CJK blocks are two fullwidth braces.
-        assert_eq!(chars.len(), 2);
-        assert!(chars.contains('｛') && chars.contains('｝') && !chars.contains('中'));
-        assert!((center - 0.36).abs() < 1e-3);
+        // DejaVu Sans Mono has no characters in the CJK blocks: no fallback.
+        assert_eq!(
+            LoadedFont::inspect(MONO, 0).err().as_deref(),
+            Some("no Chinese, Japanese or Korean characters")
+        );
+        let (chars, center) = LoadedFont::inspect(EMOJI, 0).unwrap();
+        assert!(chars.contains('㊙') && chars.contains('〽') && !chars.contains('中'));
+        assert_eq!(Some(center), vertical_center(EMOJI, 0));
         assert!(
             LoadedFont::inspect(b"not a font", 0).is_err(),
             "egui would panic on it"
@@ -1341,13 +1346,13 @@ mod tests {
             PathBuf::from("/fonts/mono.ttf"),
             0,
             "ja",
-            MONO,
+            EMOJI,
             chars,
             center,
         );
         assert_eq!(
             (font.key(), font.data.len()),
-            ((PathBuf::from("/fonts/mono.ttf"), 0), MONO.len())
+            ((PathBuf::from("/fonts/mono.ttf"), 0), EMOJI.len())
         );
     }
 
@@ -1593,9 +1598,8 @@ mod tests {
                 .contains(c)
         };
         assert!(
-            has("NotoEmoji-Regular", '㊙')
-                && has("NotoEmoji-Regular", '〽')
-                && has(crate::theme::MONO_REGULAR, '｛')
+            has("NotoEmoji-Regular", '㊙') && has("NotoEmoji-Regular", '〽'),
+            "the emoji font draws the CJK symbols"
         );
         for (family, names) in &defs.families {
             for symbol in ['㊙', '〽'] {
@@ -1612,7 +1616,6 @@ mod tests {
         let source = "SECRET = \"㊙\u{FE0F}\"  # 〽";
         h.settle(source);
         h.settle_in(source, &editor);
-        h.settle_in("braces = \"｛｝\"", &editor);
         assert!(h.calls().is_empty(), "no lookup: {:?}", h.calls());
         // So Chinese text gets the Chinese face rather than a Japanese one loaded for ㊙.
         h.settle_in("这们设", &editor);
@@ -1696,9 +1699,9 @@ mod tests {
             h.ctx.set_fonts(defs.clone());
             h.frame("x");
         };
-        set(Arc::new(FontData::from_static(MONO)));
+        set(Arc::new(FontData::from_static(EMOJI)));
         let own = h.with(|p| p.own_fonts(&h.ctx, vec![family.clone()]));
-        assert!(own[0].1[0].contains('｛'), "reference-vendor Mono has ｛");
+        assert!(own[0].1[0].contains('㊙'), "Noto Emoji has ㊙");
         set(hack);
         let own = h.with(|p| p.own_fonts(&h.ctx, vec![family.clone()]));
         assert!(own[0].1[0].is_empty(), "Hack has no CJK characters");
@@ -1710,7 +1713,7 @@ mod tests {
         fn read(path: &Path) -> std::io::Result<Vec<u8>> {
             READS.fetch_add(1, Ordering::SeqCst);
             assert_eq!(path, Path::new("/fonts/NotoSansCJK-Regular.ttc"));
-            Ok(collection(MONO, 3))
+            Ok(collection(EMOJI, 3))
         }
         let files = FontFiles::new(read);
         // Noto Sans CJK on Linux: one file with a face per language.
@@ -1769,7 +1772,7 @@ mod tests {
         fn read(path: &Path) -> std::io::Result<Vec<u8>> {
             READS.fetch_add(1, Ordering::SeqCst);
             match path.to_str() {
-                Some("/fonts/mono.ttf") => Ok(MONO.to_vec()),
+                Some("/fonts/mono.ttf") => Ok(EMOJI.to_vec()),
                 Some("/fonts/broken.ttf") => Ok(b"not a font".to_vec()),
                 _ => Err(std::io::ErrorKind::NotFound.into()),
             }
@@ -1787,7 +1790,7 @@ mod tests {
             skip,
             chars: chars.chars().collect(),
         };
-        // reference-vendor Mono's only CJK characters are ｛ and ｝; the other face is no font.
+        // Noto Emoji has a few CJK symbols but no 中; the other face is no font.
         let outcome = load_font(&han("中", Vec::new()), &find, &files);
         assert!(matches!(outcome.found, Found::Nothing));
         let read_faces: Vec<(&str, usize)> = outcome
@@ -1797,7 +1800,10 @@ mod tests {
             .collect();
         assert_eq!(
             read_faces,
-            [("/fonts/mono.ttf", 2), ("/fonts/broken.ttf", 0)]
+            [
+                ("/fonts/mono.ttf", cjk_chars(EMOJI, 0).unwrap().len()),
+                ("/fonts/broken.ttf", 0)
+            ]
         );
         assert_eq!(READS.load(Ordering::SeqCst), 2);
         // Skipped faces are not read.
@@ -1806,8 +1812,8 @@ mod tests {
         assert!(matches!(outcome.found, Found::Nothing) && outcome.inspected.is_empty());
         assert_eq!(READS.load(Ordering::SeqCst), 2);
         // A face with one of the characters is taken.
-        let Found::New(font) = load_font(&han("中｝", Vec::new()), &find, &files).found else {
-            panic!("reference-vendor Mono has ｝")
+        let Found::New(font) = load_font(&han("中㊙", Vec::new()), &find, &files).found else {
+            panic!("Noto Emoji has ㊙")
         };
         assert_eq!(font.key(), (PathBuf::from("/fonts/mono.ttf"), 0));
         let none = |_: &str| None;

@@ -1,16 +1,12 @@
 {
   "build": "PS-263.7307.117",
-  "version": "rustphp 2026.3 RC",
+  "version": "reference IDE 2026.3 RC",
   "locale": "bundled English default (no language pack)",
   "retrieved_utc": "2026-10-30T15:10:05.243005+00:00",
-  "release_query": "https://data.services.reference-vendor.com/products/releases?code=PS&latest=true&type=release,eap,rc",
-  "download_url": "https://download.reference-vendor.com/webide/reference-ide-263.7307.117.win.zip",
+  "archive": "reference IDE Windows ZIP distribution, build 263.7307.117",
   "archive_bytes": 1203736418,
-  "official_archive_checksum": {
-    "url": "https://download.reference-vendor.com/webide/reference-ide-263.7307.117.win.zip.sha256",
-    "text": "1836fff625ee6c23709e204498be6a9d64edb64c481cb59aed334556beabf901 *reference-ide-263.7307.117.win.zip",
-    "note": "Official checksum text retained; full1.2GBarchive not downloaded or independently hashed."
-  },
+  "archive_sha256": "1836fff625ee6c23709e204498be6a9d64edb64c481cb59aed334556beabf901",
+  "archive_checksum_note": "Publisher checksum retained; the full 1.2 GB archive was not downloaded or independently hashed.",
   "bundled_plugins": {
     "PHP": "263.7307.117",
     "Twig": "263.7307.117",
@@ -76,12 +72,12 @@
       "utf8_bytes": 149
     },
     "php-marker-map.json": {
-      "sha256": "e02e0b63e261e7f07cfe997219a7b49d1e6885aba9f07d5d948a1e4830b98784",
-      "utf8_bytes": 3507
+      "sha256": "ab940bcf7633ce35ec8a7ded29a5c775addcd88778d3f022258c57f5c824934d",
+      "utf8_bytes": 3227
     },
     "attribute-descriptors.json": {
-      "sha256": "53447b17b9761e7f92a9841b12ccfbdb889238d9b74fea913387f8325385d8cf",
-      "utf8_bytes": 17762
+      "sha256": "b9b762428aceaaaec4d27d996b58bb5ea6ae6b7b346302e18b8556891b896684",
+      "utf8_bytes": 16796
     }
   },
   "phpdoc": "uses same combined PHP sample; no separate color-page registration",
@@ -103,9 +99,9 @@
   "marker_strip": "Only exact opening/closing names in php-marker-map.json removed; HTML a/p and PHP open tag retained.",
   "extraction": "Static data extraction and independent text substitution; no JVM/plugin/GUI execution.",
   "content_scope": "Short functional color-settings example data, English attribute descriptors and provenance only; no product binaries or decompiled implementation.",
-  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as rustphp palette-output parity.",
+  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as reference-IDE palette-output parity.",
   "blade_attribute_key_construction": {
-    "class_entry": "plugins/blade/lib/blade.jar!/com/reference-vendor/php/blade/highlighter/BladeHighlighter.class",
+    "class_entry": "plugins/blade/lib/blade.jar!/php/blade/highlighter/BladeHighlighter.class",
     "class_sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009",
     "prefix": "BLADE_",
     "note": "BladeHighlighter.create constructs canonical external names by prefixing the descriptor field suffix with BLADE_. Raw field suffixes remain compatibility aliases, not canonical keys. No product implementation is distributed."

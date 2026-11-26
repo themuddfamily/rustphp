@@ -1382,7 +1382,7 @@ mod tests {
         };
         assert!(at("Chain::start()", " Chain"), "{hints:?}");
         assert!(at("'ok'", "label:") || hints.iter().any(|hint| hint.label == "label:"));
-        // Arithmetic on an unbounded `int` stays `int` (as in reference-ide and
+        // Arithmetic on an unbounded `int` stays `int` (as in the reference IDE and
         // PHPStan). This typed operand is known; do not confuse it with the
         // unresolved chain.
         assert!(at("fn(int $n)", ": int"), "{hints:?}");

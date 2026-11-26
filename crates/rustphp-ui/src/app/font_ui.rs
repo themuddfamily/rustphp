@@ -65,7 +65,7 @@ impl IdeApp {
         egui::Grid::new("font_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             let font_label = ui.label("Font");
             ui.horizontal(|ui| {
-                family_combo(ui, "editor_font_family", &mut e.font_family, names.as_deref(), (BUNDLED_EDITOR_FONT, "reference-vendor Mono (bundled)"), &font_label);
+                family_combo(ui, "editor_font_family", &mut e.font_family, names.as_deref(), (BUNDLED_EDITOR_FONT, "DejaVu Sans Mono (bundled)"), &font_label);
                 if ui.checkbox(&mut show_all, "Show non-monospaced fonts").changed() {
                     ui.data_mut(|d| d.insert_temp(show_all_id, show_all));
                 }
@@ -78,7 +78,7 @@ impl IdeApp {
             ui.add(egui::Slider::new(&mut e.line_spacing, 1.0..=2.0));
             ui.end_row();
             ui.label("Enable ligatures");
-            ui.checkbox(&mut e.enable_ligatures, "").on_hover_text("Draw sequences such as -> != >= as one symbol, in fonts that have ligatures (reference-vendor Mono, Fira Code, Cascadia Code, …)");
+            ui.checkbox(&mut e.enable_ligatures, "").on_hover_text("Draw sequences such as -> != >= as one symbol, in fonts that have ligatures (Fira Code, Cascadia Code, …; the bundled DejaVu Sans Mono has none)");
             ui.end_row();
         });
         ui.label(
@@ -101,7 +101,7 @@ impl IdeApp {
         match fonts::is_installed(&family) {
             Some(false) => note(
                 ui,
-                format!("\"{family}\" is not installed: the bundled reference-vendor Mono is used."),
+                format!("\"{family}\" is not installed: the bundled DejaVu Sans Mono is used."),
                 theme.warning,
             ),
             None => note(ui, "Looking for installed fonts…".into(), theme.text_dim),
