@@ -1,12 +1,12 @@
 <?php
 namespace Fixture;
-use reference-vendor\reference-ide\Pure as SideEffectFree;
+use @STUBNS@\Pure as SideEffectFree;
 
 #[SideEffectFree]
 function calculate(): int { return 42; }
 
 class Calculator {
-    #[\reference-vendor\reference-ide\Pure]
+    #[\@STUBNS@\Pure]
     public static function compute(): int { return 1; }
 }
 

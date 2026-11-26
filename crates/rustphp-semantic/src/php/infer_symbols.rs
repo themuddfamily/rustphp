@@ -14,9 +14,9 @@ const LIMIT: usize = 256;
 
 pub(super) fn runtime(path: &std::path::Path) -> bool {
     path.components().any(|p| {
-        p.as_os_str().to_str().is_some_and(|name| {
-            name == "stubs" || name == "reference-ide-stubs" || name.starts_with("reference-ide-stubs-")
-        })
+        p.as_os_str()
+            .to_str()
+            .is_some_and(rustphp_core::php_names::is_stubs_dir)
     })
 }
 
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn runtime_stubs_do_not_disable_builtin_symbol_effects() {
         let files = MemorySource::new();
-        files.insert("/cache/reference-ide-stubs-12345/standard.php","<?php function extract(array &$array, int $flags=0, string $prefix=''): int {} function compact(...$var_names): array {}");
+        files.insert("/cache/php-runtime-stubs-12345/standard.php","<?php function extract(array &$array, int $flags=0, string $prefix=''): int {} function compact(...$var_names): array {}");
         let path = Path::new("/project/symbols.php");
         let text = "<?php function f() {extract(['x'=>1]); $result=compact('x'); return $result;}";
         files.insert(path, text);

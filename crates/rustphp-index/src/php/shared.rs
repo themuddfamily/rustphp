@@ -31,7 +31,7 @@ pub struct SharedEntry {
 /// One bundle: a package (or the stubs) at one version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhpSharedIndex {
-    /// `laravel/framework`, `reference-ide-stubs`.
+    /// `laravel/framework`, `php-runtime-stubs` (`rustphp_core::php_names::BUNDLED_STUBS`).
     pub name: String,
     /// `v11.3.1`, a stubs commit.
     pub version: String,
@@ -178,7 +178,7 @@ impl PhpSharedIndex {
     }
 
     /// `laravel+framework@v11.3.1.php-shared.json.gz`,
-    /// `reference-ide-stubs@912ae721-php8.3.php-shared.json.gz`.
+    /// `php-runtime-stubs@912ae721-php8.3.php-shared.json.gz`.
     pub fn file_name(&self) -> String {
         let name = self.name.replace('/', "+");
         let version: String = self
@@ -371,14 +371,14 @@ mod tests {
         )
         .unwrap();
         let php74 = PhpSharedIndex::export(
-            "reference-ide-stubs",
+            rustphp_core::php_names::BUNDLED_STUBS,
             "abc",
             Some("7.4"),
             &dir.path().join("stubs"),
             &TokenScanner,
         );
         let php83 = PhpSharedIndex::export(
-            "reference-ide-stubs",
+            rustphp_core::php_names::BUNDLED_STUBS,
             "abc",
             Some("8.3"),
             &dir.path().join("stubs"),
@@ -395,10 +395,19 @@ mod tests {
         assert_eq!(names(&php83), ["str_contains"]);
         assert_eq!(
             php83.file_name(),
-            "reference-ide-stubs@abc-php8.3.php-shared.json.gz"
+            format!(
+                "{}@abc-php8.3.php-shared.json.gz",
+                rustphp_core::php_names::BUNDLED_STUBS
+            )
         );
         let set = PhpSharedSet::new(vec![php74, php83], Some("8.3"));
-        assert_eq!(set.names, ["reference-ide-stubs@abc (PHP 8.3)"]);
+        assert_eq!(
+            set.names,
+            [format!(
+                "{}@abc (PHP 8.3)",
+                rustphp_core::php_names::BUNDLED_STUBS
+            )]
+        );
     }
 
     #[test]

@@ -1166,7 +1166,7 @@ fn literal_pack(node: &PhpSyntaxNode, depth: usize) -> Option<Vec<(PackKey, PhpS
 mod nullable_contract_tests;
 
 /// `int + int` infers `int<…>|float` because the sum may overflow to a float.
-/// reference-ide types integer arithmetic as `int`, so a range clamped at an `i64`
+/// The reference IDE types integer arithmetic as `int`, so a range clamped at an `i64`
 /// bound with the overflow `float` beside it is checked as its integer part:
 /// `substr($s, $pos + 1)` is not an `int|float` argument.
 fn drop_overflow_float(ty: PhpType) -> PhpType {

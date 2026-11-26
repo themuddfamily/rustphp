@@ -6,7 +6,7 @@ Sources
 * ``words_alpha.txt`` from https://github.com/dwyl/english-words (Unlicense):
   kept are the words of length 2..=20 that consist of lowercase ASCII letters
   only, minus a short list of well-known misspellings that the list contains.
-* Identifier parts harvested from reference-vendor/reference-ide-stubs (Apache-2.0), the
+* Identifier parts harvested from the upstream PHP stubs (Apache-2.0), the
   declarations of PHP's core and extension API: the names of functions,
   classes, interfaces, traits, enums, methods and constants are split like
   ``rustphp_spell::split_identifier`` does and the lowercase parts that are not
@@ -24,7 +24,7 @@ is the rest of the word. Words only contain lowercase ASCII letters, so the
 prefix-length character is unambiguous. ``Dictionary::bundled()`` decodes this
 at first use.
 
-Usage: ``python3 tools/build_words.py --stubs reference-ide-stubs [--words words_alpha.txt] [--typeshed DIR] [--out FILE]``
+Usage: ``python3 tools/build_words.py --stubs <stubs checkout> [--words words_alpha.txt] [--typeshed DIR] [--out FILE]``
 
 The stubs revision used for the bundled list is recorded in ``NOTICE.md``.
 """
@@ -68,7 +68,7 @@ succesful succesfully suprise tabel tatoo tigger tommorow underate unforseen
 untill wich wierd withing
 """.split()
 ) | set(
-    # Identifier parts in reference-ide-stubs that read as misspellings of common
+    # Identifier parts in PHP runtime stubs that read as misspellings of common
     # words (from abbreviations or glued suffixes such as `contextj`).
     """
 contextj coverager displayp excludeos greates headeri producev senfile
@@ -78,7 +78,7 @@ spliti strcut teh timedout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(HERE)
-# Top-level reference-ide-stubs directories that are not PHP API declarations.
+# Top-level PHP runtime stubs directories that are not PHP API declarations.
 STUBS_SKIP = {".git", ".github", "tests", "meta"}
 DECL_RE = re.compile(
     r"\b(?:function\s*&?\s*|(?:class|interface|trait|enum)\s+|const\s+(?:[A-Za-z_\\|?]+\s+)?)"
@@ -142,10 +142,10 @@ def harvest_typeshed(root: str) -> set[str]:
 
 
 def harvest_stubs(root: str) -> set[str]:
-    """Identifier parts of the declarations in reference-ide-stubs."""
+    """Identifier parts of the declarations in PHP runtime stubs."""
     names: set[str] = set()
     if not os.path.isdir(root):
-        sys.exit(f"reference-ide-stubs directory {root} not found")
+        sys.exit(f"stubs directory {root} not found")
     for dirpath, dirs, files in os.walk(root):
         if dirpath == root:
             dirs[:] = [d for d in dirs if d not in STUBS_SKIP]
@@ -186,7 +186,7 @@ def front_code(words: list[str]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--words", help="local copy of words_alpha.txt (downloaded when omitted)")
-    ap.add_argument("--stubs", required=True, help="reference-vendor/reference-ide-stubs checkout to harvest")
+    ap.add_argument("--stubs", required=True, help="upstream PHP stubs checkout to harvest")
     ap.add_argument("--typeshed", help="also harvest a typeshed stdlib directory (Python names)")
     ap.add_argument("--out", default=os.path.join(CRATE, "src", "words.txt"))
     args = ap.parse_args()

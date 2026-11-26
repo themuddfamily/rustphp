@@ -1,6 +1,6 @@
 //! Container typing: `app('cache')` / `resolve()` / `App::make()` /
 //! `app()->make()` typed by the container bindings, and global facade
-//! aliases (`\Route::get()` without an import). `.reference-ide.meta.php`
+//! aliases (`\Route::get()` without an import). `.rustphp.meta.php`
 //! overrides are read by `crate::php::meta` for every project.
 
 use std::path::Path;

@@ -20,9 +20,10 @@ fn policy(decl: &PhpSyntaxNode, names: &NameContext) -> Option<Option<WriteScope
     for group in ast::children::<ast::AttributeGroup>(decl) {
         for attr in group.attributes() {
             if !attr.name().is_some_and(|name| {
-                names
-                    .resolve_class_name(&name_text(name.syntax()))
-                    .eq_ignore_ascii_case("reference-vendor\\reference-ide\\Immutable")
+                rustphp_core::php_names::is_stub_attribute(
+                    &names.resolve_class_name(&name_text(name.syntax())),
+                    "Immutable",
+                )
             }) {
                 continue;
             }
@@ -46,10 +47,10 @@ fn policy(decl: &PhpSyntaxNode, names: &NameContext) -> Option<Option<WriteScope
             };
             let scope = if let Some(fetch) = ast::ClassConstFetch::cast(value.syntax().clone()) {
                 let class = fetch.class()?;
-                if !names
-                    .resolve_class_name(&name_text(&class))
-                    .eq_ignore_ascii_case("reference-vendor\\reference-ide\\Immutable")
-                {
+                if !rustphp_core::php_names::is_stub_attribute(
+                    &names.resolve_class_name(&name_text(&class)),
+                    "Immutable",
+                ) {
                     return Some(None);
                 }
                 match fetch.name()?.name().as_str() {

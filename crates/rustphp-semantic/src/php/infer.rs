@@ -2889,7 +2889,7 @@ impl<'a> Analyzer<'a> {
         self.inferred_function_return(&func.location, None, None)
     }
 
-    /// The return type `.reference-ide.meta.php` `override()` gives `call`.
+    /// The return type `.rustphp.meta.php` `override()` gives `call`.
     fn meta_override(
         &mut self,
         node: &PhpSyntaxNode,

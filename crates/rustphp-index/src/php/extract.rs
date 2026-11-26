@@ -75,7 +75,7 @@ pub struct PhpSymbol {
     /// abstract and interface methods).
     #[serde(default)]
     pub body_end: u32,
-    /// reference-ide-stubs `#[reference-ideStubsElementAvailable]`: first PHP version
+    /// PHP runtime stubs `#[…StubsElementAvailable]`: first PHP version
     /// (`8.0`) and last PHP version (`7.4`) that have this declaration.
     pub available_from: Option<String>,
     pub available_to: Option<String>,
@@ -209,7 +209,7 @@ struct Scanner<'a> {
     depth: usize,
     parens: usize,
     classes: Vec<OpenClass>,
-    /// Pending `#[reference-ideStubsElementAvailable]` for the next declaration.
+    /// Pending `#[…StubsElementAvailable]` for the next declaration.
     available: Option<(Option<String>, Option<String>)>,
     /// Pending PHPDoc of the next declaration.
     doc: Option<&'a str>,
@@ -525,7 +525,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// `#[…]`: records `reference-ideStubsElementAvailable(from:, to:)` and skips the rest.
+    /// `#[…]`: records `…StubsElementAvailable(from:, to:)` and skips the rest.
     fn attribute(&mut self) {
         self.at += 1;
         let mut nesting = 1usize;
@@ -551,8 +551,7 @@ impl<'a> Scanner<'a> {
                     if name.rsplit('\\').next() == Some("Deprecated") && self.parens == 0 {
                         self.deprecated = true;
                     }
-                    in_available =
-                        name.rsplit('\\').next() == Some("reference-ideStubsElementAvailable");
+                    in_available = rustphp_core::php_names::is_availability_attribute(name);
                     if in_available {
                         available = Some((None, None));
                         argument = 0;
@@ -1022,17 +1021,19 @@ echo Request::class;
 
     #[test]
     fn rustphp_stubs_availability_attributes_apply_to_the_next_declaration() {
-        let src = r#"<?php
-#[reference-ideStubsElementAvailable(from: '8.0')]
+        let src = &crate::php::stubs::expand_stub_names(
+            r#"<?php
+#[@AVAILABLE@(from: '8.0')]
 function str_contains(string $haystack, string $needle): bool {}
-#[reference-ideStubsElementAvailable('5.3', '7.4')]
+#[@AVAILABLE@('5.3', '7.4')]
 function each(array &$array) {}
 class ArrayObject {
-    #[reference-ideStubsElementAvailable(to: '7.4')]
-    public function method(#[reference-ideStubsElementAvailable(from: '8.0')] $arg) {}
+    #[@AVAILABLE@(to: '7.4')]
+    public function method(#[@AVAILABLE@(from: '8.0')] $arg) {}
     public function plain() {}
 }
-"#;
+"#,
+        );
         let symbols = scan(src).symbols;
         let get = |name: &str| symbols.iter().find(|s| s.name == name).unwrap();
         assert_eq!(get("str_contains").available_from.as_deref(), Some("8.0"));

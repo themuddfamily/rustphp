@@ -1,4 +1,4 @@
-//! reference-ide's bundled PHP live templates (`fore`, `forek`, `pubf`, `__con`,
+//! The reference IDE's bundled PHP live templates (`fore`, `forek`, `pubf`, `__con`,
 //! …). PHP variables are written `$$$NAME$`: `$$` is the literal `$`, then
 //! the template variable.
 

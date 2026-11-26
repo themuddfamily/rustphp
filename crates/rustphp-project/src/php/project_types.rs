@@ -457,7 +457,7 @@ pub fn plan(
 }
 
 /// The web server questions of "PHP Project from Existing Files"
-/// (reference-ide's five scenarios).
+/// (the reference IDE's five scenarios).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ExistingFilesServer {
     /// Source files are in a local directory, no web server is configured yet.

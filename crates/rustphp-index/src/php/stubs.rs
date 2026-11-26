@@ -1,6 +1,7 @@
-//! The bundled reference-vendor reference-ide-stubs (Apache-2.0; provenance in
-//! `reference-ide-stubs/THIRD_PARTY_REVISION`): declarations of PHP's core and
-//! extension functions, classes and constants, one directory per extension.
+//! The bundled PHP runtime stubs (Apache-2.0; provenance in `php-stubs/REVISION`,
+//! the upstream licence is the archive's `LICENSE` member, see [`license_text`]):
+//! declarations of PHP's core and extension functions, classes and constants,
+//! one directory per extension.
 //!
 //! The stubs ship as one gzip-compressed tar (about 1.5 MB for 10 MB of
 //! sources). [`materialize`] unpacks them once into a versioned cache
@@ -12,19 +13,85 @@ use super::index::{PhpOrigin, PhpRoot};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// reference-ide-stubs commit the bundle was made from.
+/// Upstream stubs commit the bundle was made from.
 pub const STUBS_COMMIT: &str = "d6bffbcc3afad4eb789240915e3690eefcc3e279";
 
-static BUNDLE: &[u8] = include_bytes!("../../reference-ide-stubs/reference-ide-stubs.tar.gz");
+static BUNDLE: &[u8] = include_bytes!("../../php-stubs/php-stubs.tar.gz");
 
 /// Stub directories that are part of every PHP (always enabled).
 pub const ALWAYS_ENABLED: &[&str] = &["Core", "standard", "superglobals", "meta"];
 
-/// `(relative path, contents)` of every bundled stub file.
+/// `(relative path, contents)` of every bundled stub file (`.php` only).
 pub fn files() -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    Ok(members()?
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".php"))
+        .collect())
+}
+
+fn members() -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let mut tar = Vec::new();
     flate2::read::GzDecoder::new(BUNDLE).read_to_end(&mut tar)?;
     untar(&tar)
+}
+
+/// The upstream licence of the bundled stubs (Apache License 2.0 with the
+/// copyright notice), shipped as the archive's `LICENSE` member. For
+/// About › Third-party licences and generated notices.
+pub fn license_text() -> std::io::Result<String> {
+    let (_, data) = members()?
+        .into_iter()
+        .find(|(path, _)| path == "LICENSE")
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "stubs archive has no LICENSE")
+        })?;
+    String::from_utf8(data)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// The provenance of the bundled stubs (upstream commit, date, licence),
+/// shipped as the archive's `THIRD_PARTY_REVISION` member.
+pub fn provenance_text() -> std::io::Result<String> {
+    let (_, data) = members()?
+        .into_iter()
+        .find(|(path, _)| path == "THIRD_PARTY_REVISION")
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "stubs archive has no provenance",
+            )
+        })?;
+    String::from_utf8(data)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// The namespace the bundled stubs declare their PHP attributes in
+/// (`#[Deprecated]`, `#[Pure]`, `#[ArrayShape]`, …), read from the stub
+/// declarations themselves (`meta/attributes/*.php`), for code that has to
+/// write it (generated imports, test sources). Recognition uses
+/// [`rustphp_core::php_names::stub_attribute`].
+pub fn attribute_namespace() -> Option<&'static str> {
+    static NAMESPACE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAMESPACE
+        .get_or_init(|| {
+            files().ok()?.into_iter().find_map(|(path, data)| {
+                let rest = path.strip_prefix("meta/attributes/")?;
+                if rest.contains('/') {
+                    return None;
+                }
+                let text = String::from_utf8_lossy(&data);
+                let namespace = text
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("namespace "))?
+                    .trim_end_matches(';')
+                    .trim()
+                    .to_owned();
+                rustphp_core::php_names::stub_attribute(&format!("{namespace}\\X"))
+                    .is_some()
+                    .then_some(namespace)
+            })
+        })
+        .as_deref()
 }
 
 /// Minimal ustar reader (the bundle is written with `tar --format=ustar`).
@@ -80,10 +147,44 @@ pub fn extensions() -> Vec<String> {
     out
 }
 
-/// Unpacks the stubs into `<cache>/reference-ide-stubs-<commit>` (once; a marker
+/// The short name of the stubs' version-availability attribute
+/// (`#[…(from: '8.0', to: '8.3')]`), read from the stub declarations.
+pub fn availability_attribute() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        files().ok()?.into_iter().find_map(|(path, _)| {
+            let name = path
+                .strip_prefix("meta/attributes/internal/")?
+                .strip_suffix(".php")?;
+            rustphp_core::php_names::is_availability_attribute(name).then(|| name.to_owned())
+        })
+    })
+    .as_deref()
+}
+
+/// Test sources name the stub attributes through placeholders: `@STUBNS@`
+/// becomes [`attribute_namespace`] and `@AVAILABLE@` [`availability_attribute`].
+#[doc(hidden)]
+pub fn expand_stub_names(source: &str) -> String {
+    source
+        .replace(
+            "@STUBNS@",
+            attribute_namespace().expect("stub attribute namespace"),
+        )
+        .replace(
+            "@AVAILABLE@",
+            availability_attribute().expect("stub availability attribute"),
+        )
+}
+
+/// Unpacks the stubs into `<cache>/php-runtime-stubs-<commit>` (once; a marker
 /// file records completion) and returns that directory.
 pub fn materialize(cache: &Path) -> std::io::Result<PathBuf> {
-    let dir = cache.join(format!("reference-ide-stubs-{}", &STUBS_COMMIT[..12]));
+    let dir = cache.join(format!(
+        "{}-{}",
+        rustphp_core::php_names::BUNDLED_STUBS,
+        &STUBS_COMMIT[..12]
+    ));
     let marker = dir.join(".complete");
     if marker.is_file() {
         return Ok(dir);
@@ -93,7 +194,8 @@ pub fn materialize(cache: &Path) -> std::io::Result<PathBuf> {
     // delete, rename or interleave each other's partial trees.
     static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let staging = cache.join(format!(
-        ".reference-ide-stubs-{}-{}-{}",
+        ".{}-{}-{}-{}",
+        rustphp_core::php_names::BUNDLED_STUBS,
         &STUBS_COMMIT[..12],
         std::process::id(),
         CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -148,6 +250,121 @@ pub fn stub_roots(dir: &Path) -> Vec<PhpRoot> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The hashed vendor names in `rustphp_core::php_names` are exactly the
+    /// names the bundled stubs declare and ship (checked from the archive,
+    /// never spelled out here).
+    #[test]
+    fn hashed_vendor_names_match_the_bundled_stub_declarations() {
+        use rustphp_core::php_names::*;
+        let files = files().unwrap();
+        let declared = |path: &str| {
+            let text = String::from_utf8_lossy(
+                &files
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .unwrap_or_else(|| panic!("{path}"))
+                    .1,
+            )
+            .into_owned();
+            let namespace = text
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("namespace "))
+                .unwrap()
+                .trim_end_matches(';')
+                .trim()
+                .to_owned();
+            let class = path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".php")
+                .to_owned();
+            assert!(text.contains(&format!("class {class}")), "{path}");
+            format!("{namespace}\\{class}")
+        };
+        let namespace = attribute_namespace().expect("attribute namespace from the stubs");
+        for short in [
+            "Deprecated",
+            "Pure",
+            "Immutable",
+            "ExpectedValues",
+            "ArrayShape",
+            "ObjectShape",
+            "Language",
+            "NoReturn",
+        ] {
+            let fqn = declared(&format!("meta/attributes/{short}.php"));
+            assert!(is_stub_attribute(&fqn, short), "{fqn}");
+            assert!(is_stub_attribute(&format!("\\{fqn}"), short));
+            assert_eq!(fqn, format!("{namespace}\\{short}"));
+        }
+        let typed = declared("meta/attributes/internal/LanguageLevelTypeAware.php");
+        assert!(
+            is_stub_attribute(&typed, "Internal\\LanguageLevelTypeAware"),
+            "{typed}"
+        );
+        // The version-availability attribute: the one internal attribute whose
+        // short name matches the hash, declared in the same namespace.
+        let available: Vec<String> = files
+            .iter()
+            .filter_map(|(path, _)| path.strip_prefix("meta/attributes/internal/"))
+            .map(|name| declared(&format!("meta/attributes/internal/{name}")))
+            .filter(|fqn| is_availability_attribute(fqn))
+            .collect();
+        assert_eq!(available.len(), 1, "{available:?}");
+        assert!(stub_attribute(&available[0]).is_some_and(|rest| rest.starts_with("Internal\\")));
+        let short = available[0].rsplit('\\').next().unwrap();
+        assert!(files
+            .iter()
+            .any(|(_, data)| { mentions_availability_attribute(&String::from_utf8_lossy(data)) }));
+        assert!(mentions_availability_attribute(&format!(
+            "#[{short}(from: '8.0')]"
+        )));
+        // Metadata files: the stubs ship them under the vendor file name, and
+        // they declare the vendor metadata namespace.
+        let metas: Vec<&(String, Vec<u8>)> = files
+            .iter()
+            .filter(|(path, _)| is_meta_file_name(path.rsplit('/').next().unwrap()))
+            .collect();
+        assert!(metas.len() >= 5, "{}", metas.len());
+        // The upstream stubs directory name appears as a path segment in the
+        // stubs' own documentation links.
+        assert!(files.iter().any(|(_, data)| {
+            String::from_utf8_lossy(data)
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .flat_map(|token| token.split('/'))
+                .any(|segment| is_stubs_dir(segment) && fnv1a64(segment) == LEGACY_STUBS_DIR_HASH)
+        }));
+        for (path, data) in metas {
+            assert!(!path.ends_with(META_FILE), "{path}");
+            let text = String::from_utf8_lossy(data);
+            let namespace = text
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("namespace "))
+                .unwrap_or_else(|| panic!("{path}"))
+                .trim_end_matches(['{', ';', ' '])
+                .trim();
+            assert!(is_meta_namespace(namespace), "{path}: {namespace}");
+        }
+    }
+
+    #[test]
+    fn license_ships_inside_the_archive_and_is_not_a_stub_extension() {
+        let license = license_text().unwrap();
+        assert!(license.contains("Apache License"));
+        assert!(license.contains("Version 2.0, January 2004"));
+        assert!(license
+            .lines()
+            .any(|line| line.trim_start().starts_with("Copyright 20")));
+        assert!(!extensions().iter().any(|name| name == "LICENSE"));
+        assert!(provenance_text().unwrap().contains(STUBS_COMMIT));
+        assert!(files()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path.ends_with(".php")));
+        assert_eq!(files().unwrap().len(), 570);
+    }
     use super::super::extract::TokenScanner;
     use super::super::index::{PhpIndex, PhpIndexFilter, PhpIndexInput};
     use super::*;
