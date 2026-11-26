@@ -15,6 +15,31 @@ pub fn output_path(project_root: &Path) -> PathBuf {
     project_root.join(".rustphp").join("runtime_types.json")
 }
 
+/// Where the collector script lives: beside its output in the project's
+/// `.rustphp/` (one file per project, reused by every run; never a per-process
+/// temporary file).
+pub fn collector_path(project_root: &Path) -> PathBuf {
+    project_root.join(".rustphp").join("typecollect.py")
+}
+
+/// Writes the collector to [`collector_path`] unless it already holds this
+/// version, and returns its path.
+#[cfg(feature = "python")]
+fn install_collector(project_root: &Path) -> std::io::Result<PathBuf> {
+    let path = collector_path(project_root);
+    if std::fs::read(&path).is_ok_and(|bytes| bytes == COLLECTOR_SOURCE.as_bytes()) {
+        return Ok(path);
+    }
+    let dir = path.parent().expect("collector path has a parent");
+    std::fs::create_dir_all(dir)?;
+    // Write a sibling and rename it over: a run started concurrently never
+    // sees a partially written script.
+    let staging = tempfile::NamedTempFile::new_in(dir)?;
+    std::fs::write(staging.path(), COLLECTOR_SOURCE)?;
+    staging.persist(&path).map_err(|error| error.error)?;
+    Ok(path)
+}
+
 /// Whether a configuration can run under the collector (scripts and modules).
 /// Test configurations are collected by the Test Runner instead
 /// (`rustphp_test::TestRunOptions::collect_runtime_types`), which wraps its
@@ -80,11 +105,9 @@ pub fn spawn_collecting(
         return RunSession::spawn(id, cfg, interpreter, project_root);
     }
     let (program, args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);
-    let collector =
-        std::env::temp_dir().join(format!("rustphp-typecollect-{}.py", std::process::id()));
-    if std::fs::write(&collector, COLLECTOR_SOURCE).is_err() {
+    let Ok(collector) = install_collector(project_root) else {
         return RunSession::spawn(id, cfg, interpreter, project_root);
-    }
+    };
     let n = RunSession::interpreter_option_count(cfg);
     let args = wrap_args(
         &args,
@@ -132,6 +155,31 @@ pub fn spawn_collecting(
 mod tests {
     #[cfg(feature = "python")]
     use super::*;
+
+    #[test]
+    #[cfg(feature = "python")]
+    fn collector_is_installed_once_in_the_project_not_the_temp_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = install_collector(dir.path()).unwrap();
+        assert_eq!(first, dir.path().join(".rustphp/typecollect.py"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), COLLECTOR_SOURCE);
+        let modified = std::fs::metadata(&first).unwrap().modified().unwrap();
+        // Reused as is: same path, not rewritten.
+        assert_eq!(install_collector(dir.path()).unwrap(), first);
+        assert_eq!(
+            std::fs::metadata(&first).unwrap().modified().unwrap(),
+            modified
+        );
+        // A stale version is replaced; no staging file stays behind.
+        std::fs::write(&first, "# old collector\n").unwrap();
+        assert_eq!(install_collector(dir.path()).unwrap(), first);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), COLLECTOR_SOURCE);
+        let names: Vec<_> = std::fs::read_dir(dir.path().join(".rustphp"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["typecollect.py"]);
+    }
 
     #[test]
     #[cfg(feature = "python")]
