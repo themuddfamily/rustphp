@@ -5,5 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Emmet abbreviation expansion for HTML and CSS (abbreviation parser, snippets, lorem ipsum, CSS vocabulary, caret-side extraction)"
+autotests = false
 
 [dependencies]
+
+[[test]]
+name = "emmet"
+path = "tests/emmet/main.rs"
