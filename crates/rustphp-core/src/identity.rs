@@ -7,7 +7,7 @@ pub const PRODUCT_NAME: &str = "RustPHP";
 /// One-line description (About dialog, AppStream summary, installers).
 pub const TAGLINE: &str = "PHP IDE written in Rust";
 /// Longer description: what RustPHP is modelled on.
-pub const DESCRIPTION: &str = "A rustphp-style PHP IDE written in Rust";
+pub const DESCRIPTION: &str = "A PHP IDE written in Rust";
 /// Reverse-DNS application id: Flatpak app id, AppStream component id, macOS bundle id.
 pub const APP_ID: &str = "dev.rustphp.RustPHP";
 /// X11 `WM_CLASS` / Wayland `app_id` of every window; the desktop entry's

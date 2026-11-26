@@ -1,6 +1,6 @@
 # Fixtures whose PSR-12-preset output differs from `php-cs-fixer fix --rules=@PSR12`
 # (3.95, the `.expected.php` files). php-cs-fixer's @PSR12 set leaves many
-# things as written that the rustphp-style formatter normalizes; the other
+# things as written that the reference-IDE-style formatter normalizes; the other
 # differences are non-whitespace fixers the formatter does not perform.
 01_operators       spaces around '.' (CONCAT_SPACES); @PSR12 keeps '.' as written
 02_class           blank lines around methods (BLANK_LINES_AROUND_METHOD)
