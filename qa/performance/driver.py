@@ -129,7 +129,7 @@ def scaled_wait(seconds, scale):
     return f"wait {seconds*scale:g}"
 
 
-def input_commands(stage, scale=1.0):
+def input_commands(stage, scale=1.0, cancellation_edits=30):
     """The native input script, with `mark` steps recorded in the trace.
 
     Returns (commands, required marks). A mark that never appears in the trace
@@ -144,9 +144,13 @@ def input_commands(stage, scale=1.0):
         # (script steps add their own frame time), so many edits land while
         # the background analysis of the previous text is running and cancel
         # it mid-run (the "cancellation" samples).
+        # More edits (--cancellation-edits) sweep the interval in finer steps so
+        # that more of them land inside a short analysis run (>=10 samples).
         commands.append("mark cancellation")
-        for step in range(30):
-            commands += ["type x", scaled_wait(.28 + .02 * (step % 8), scale), "key Backspace", scaled_wait(.28 + .02 * ((step + 4) % 8), scale)]
+        sweep = 8 if cancellation_edits <= 30 else 16
+        step_s = .02 if sweep == 8 else .01
+        for step in range(cancellation_edits):
+            commands += ["type x", scaled_wait(.28 + step_s * (step % sweep), scale), "key Backspace", scaled_wait(.28 + step_s * ((step + sweep // 2) % sweep), scale)]
         for mark, action in (("power-save-on","Power Save Mode"), ("power-save-off","Power Save Mode"), ("invalidate-caches","Invalidate Caches")):
             commands += ["mark "+mark, "key A ctrl shift", scaled_wait(.2, scale), "typefast " + action, scaled_wait(.2, scale), "key Enter", scaled_wait(.5, scale)]
             if action == "Power Save Mode": commands += ["type x", "key Backspace", scaled_wait(1, scale)]
@@ -173,7 +177,7 @@ def active_document(stage):
     return "<?php\n" + "".join(f"$value_{i:04} = {i};\n" for i in range(4998)) + "$result = $value_4997;\n"
 
 
-def prepare(output, stage, scale=1.0):
+def prepare(output, stage, scale=1.0, cancellation_edits=30):
     """Bounded workload creation is an explicit part of --execute only."""
     project = output / "project"
     project.mkdir()
@@ -189,7 +193,7 @@ def prepare(output, stage, scale=1.0):
     text = active_document(stage)
     active.write_text(text)
     script = output / "input.txt"
-    commands, marks = input_commands(stage, scale)
+    commands, marks = input_commands(stage, scale, cancellation_edits)
     script.write_text("\n".join(commands)+"\n")
     inventory = dict(language="php", project_files=count+1, active_lines=len(text.splitlines()), active_bytes=len(text.encode()), generated_content_sha256=digest.hexdigest())
     (output/"inventory.json").write_text(json.dumps(inventory,indent=2))
@@ -396,7 +400,7 @@ def run_native(args, output, env, cpus, workers, profile):
     binary, binary_sha = measured_binary(requested, smoke_binary(profile))
     metadata = base_metadata(args, env, cpus, workers)
     env = dict(env)
-    project, active, script, inventory, marks = prepare(output,args.stage,args.step_scale)
+    project, active, script, inventory, marks = prepare(output,args.stage,args.step_scale,args.cancellation_edits)
     metadata.update(inventory=inventory, script_steps=marks, step_scale=args.step_scale)
     for key, directory in (("RUSTPHP_CONFIG_DIR","config"),("RUSTPHP_SYSTEM_DIR","system"),("RUSTPHP_LOG_DIR","logs")):
         (output/directory).mkdir()
@@ -497,6 +501,7 @@ def main():
     parser.add_argument("--workers",type=int,help="background analysis workers (RUSTPHP_BACKGROUND_THREADS); default cores-1")
     parser.add_argument("--memory-limit-bytes",type=int,default=1_000_000_000,help="whole-process-tree safety watchdog")
     parser.add_argument("--test-binary",type=Path,help="million: prebuilt native php_million_line_project test binary (skips the build)")
+    parser.add_argument("--cancellation-edits",type=int,default=30,help="type/delete pairs in the cancellation phase (default 30; more for >=10 cancellation samples)")
     parser.add_argument("--step-scale",type=float,default=1.0,help="multiplies every wait in the native input script")
     parser.add_argument("--capture-after",type=float,help="minimum seconds before the native capture (default min(seconds-20, 90))")
     parser.add_argument("--trace-max-rows",type=int,default=1_000_000)

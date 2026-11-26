@@ -4,6 +4,39 @@ Setup: release builds on WSL2, `nice -n 10`. GUI runs use `scripts/smoke.sh` (pr
 llvmpipe software rendering) via `driver.py --cores 2 --workers 2`; page cache warm.
 Not measured: hardware GPU, Windows, macOS.
 
+## Recheck 2026-11-26 at main e7ce87b7 (after footprint profiles, LSP overlay fix, a11y text runs)
+
+Release `cargo build --release -p rustphp` (PHP-only, 363 MB). `driver.py --profile release --renderer
+software --cores 2 --workers 2` under `taskset -c 10,11`, private Xvfb via `scripts/smoke.sh` (the IDE
+has no `WAYLAND_DISPLAY`, `DISPLAY` is the Xvfb). Three standard runs per stage (the unchanged script, 90/110 s).
+The first ran at load average ~10–18 from other agents' builds, the other two at load ~3–5.
+Cancellation comes from separate extended runs (`--cancellation-edits 300`).
+
+| Check (target) | native10k now | native10k 2026-11-10 | memory100k now | memory100k 2026-11-10 |
+|---|---|---|---|---|
+| Typing p95 (< 16 ms, 57 samples/run) | 5.2 / 7.5 / 8.8 ms ✔ | 7.1 ms | 8.5 / 12.1 / 13.4 ms ✔ | 8.5–13.3 ms |
+| Completion popup p95 (< 100 ms, 137 samples/run) | 54.0 / 56.1 / 85.3 ms ✔ | 55.7 ms | 62.2 / 65.5 / 71.2 ms ✔ | 65.9–71.7 ms |
+| Cancellation p95 (< 100 ms) | **15.4 ms, 19 samples** ✔ | 3.8 ms, 1–2 samples | **16.4 ms, 21 samples** ✔ | 4.2–10.1 ms, 1–2 samples |
+| Peak app memory (< 1 GB) | 350–361 MB ✔ | 344 MB | 793–814 MB ✔ | 739–752 MB |
+| Cold start (< 2 s) | 250 / 294 / 444 ms ✔ | 254 ms | 401 / 559 / 575 ms ✔ | 394–418 ms |
+
+The loaded first run gave the slowest native10k values and the slowest memory100k popup and
+cold start. memory100k typing varied 8.5–13.4 ms on the quiet machine too, the same spread as
+2026-11-10. Overall typing, popup and cold start match 2026-11-10. memory100k peak memory is ~50 MB (7%) higher than on
+2026-11-10, still 19% under the limit.
+
+Cancellation: with the standard script's 30 edits only 0–4 edits land while the previous
+background analysis is still running. Two of the six standard runs therefore report no sample
+and fail that check for lack of evidence, not latency. `--cancellation-edits 300` (finer
+interval sweep, new in `driver.py`) yields 19 (native10k) and 21 (memory100k) actual
+superseded-worker cancellations per run; all other checks pass in those runs too. Its extra
+typing also triggers automatic completion popups, so typing/popup statistics are taken from
+the standard runs only (extended runs: popup p95 9.4–10.4 ms over ~676 mostly-auto samples,
+not comparable). Use the extended run for cancellation evidence.
+
+Not run: the million-line gate and largefile (unchanged code paths). Not measured: hardware
+GPU, Windows, macOS.
+
 ## Indexing (roadmap: Performance)
 
 | Project | Engine cold / warm | IDE (2 cores) cold / warm | Peak memory |
