@@ -300,7 +300,11 @@ mod fixtures {
         install();
         assert!(rustphp_net::pac::has_engine());
         assert_eq!(
-            rustphp_net::pac::evaluate("function FindProxyForURL(){return 'DIRECT'}", "http://a.test/").unwrap(),
+            rustphp_net::pac::evaluate(
+                "function FindProxyForURL(){return 'DIRECT'}",
+                "http://a.test/"
+            )
+            .unwrap(),
             "DIRECT"
         );
     }

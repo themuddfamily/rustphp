@@ -1,11 +1,10 @@
-//! PAC loading, ECMAScript evaluation and ordered proxy transport failover.
+//! PAC loading, evaluation through the registered engine (`rustphp-pac`, see [`set_engine`])
+//! and ordered proxy transport failover.
 //! Standard helper semantics: Mozilla's Proxy Auto-Configuration PAC reference.
 use crate::{NetConfig, ProxyChoice, ProxyMode, ProxyServer, SocksVersion};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::rc::Rc;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -151,7 +150,9 @@ pub fn has_engine() -> bool {
 pub fn evaluate(script: &str, target: &str) -> Result<String, String> {
     match ENGINE.get() {
         Some(engine) => engine(script, target),
-        None => Err("PAC scripts need the JavaScript engine, which this program does not include".into()),
+        None => Err(
+            "PAC scripts need the JavaScript engine, which this program does not include".into(),
+        ),
     }
 }
 

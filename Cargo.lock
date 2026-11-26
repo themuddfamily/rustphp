@@ -5648,6 +5648,7 @@ dependencies = [
  "rustphp-lsp",
  "rustphp-pac",
  "rustphp-run",
+ "rustphp-secrets-dbus",
  "rustphp-settings",
  "rustphp-ui",
  "tempfile",
@@ -6195,6 +6196,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustphp-secrets-dbus"
+version = "0.1.0"
+dependencies = [
+ "rustphp-secrets",
+ "tempfile",
  "zbus",
 ]
 
