@@ -23,10 +23,6 @@
 pub mod file;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod keychain;
-#[cfg(all(unix, not(target_os = "macos")))]
-mod kwallet;
-#[cfg(all(unix, not(target_os = "macos")))]
-mod secret_service;
 #[cfg(windows)]
 mod wincred;
 
@@ -173,6 +169,20 @@ impl NativeKeyring {
     }
 }
 
+/// Connects one keyring.
+pub type KeyringConnect = fn() -> Result<Arc<dyn Backend>, String>;
+
+/// The D-Bus keyrings (Secret Service, then KWallet's native interface) of Linux and the
+/// BSDs, registered by `rustphp-secrets-dbus` (the `rustphp` binary installs it at start-up).
+/// Kept out of this crate so that libraries and tests using the safe do not link D-Bus.
+static DBUS_KEYRINGS: std::sync::OnceLock<(KeyringConnect, KeyringConnect)> =
+    std::sync::OnceLock::new();
+
+/// Registers the Secret Service and KWallet connectors used by [`NativeKeyring::platform`].
+pub fn set_dbus_keyrings(secret_service: KeyringConnect, kwallet: KeyringConnect) {
+    let _ = DBUS_KEYRINGS.set((secret_service, kwallet));
+}
+
 #[allow(unreachable_code)]
 fn platform_keyring() -> Result<Arc<dyn Backend>, String> {
     #[cfg(windows)]
@@ -180,10 +190,10 @@ fn platform_keyring() -> Result<Arc<dyn Backend>, String> {
     #[cfg(target_os = "macos")]
     return keychain::Keychain::detect().map(|k| Arc::new(k) as Arc<dyn Backend>);
     #[cfg(all(unix, not(target_os = "macos")))]
-    return unix_keyring(
-        || secret_service::SecretService::connect().map(|s| Arc::new(s) as Arc<dyn Backend>),
-        kwallet::KWallet::connect,
-    );
+    return match DBUS_KEYRINGS.get() {
+        Some((secret_service, kwallet)) => unix_keyring(secret_service, kwallet),
+        None => Err("the D-Bus keyrings are not included in this program".into()),
+    };
     Err("no keyring support on this platform".into())
 }
 

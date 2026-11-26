@@ -1,0 +1,15 @@
+[package]
+name = "rustphp-pac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPHP IDE: JavaScript engine for proxy auto-configuration (PAC) scripts, registered with rustphp-net by the rustphp binary"
+
+[dependencies]
+rustphp-net.workspace = true
+serde_json.workspace = true
+url = "2"
+# Boa 0.22 replaces the unmaintained paste dependency with pastey.
+# Keep optional runtime/Web APIs disabled; PAC only gets the native helpers.
+boa_engine = { version = "=0.22.0", default-features = false }

@@ -10,9 +10,8 @@ description = "RustPHP IDE: shared HTTP(S) agent setup — proxy settings (none 
 rustphp-settings.workspace = true
 log.workspace = true
 serde_json.workspace = true
-# Boa 0.22 replaces the unmaintained paste dependency with pastey.
-# Keep optional runtime/Web APIs disabled; PAC only gets the native helpers below.
-boa_engine = { version = "=0.22.0", default-features = false }
+# PAC scripts are evaluated by rustphp-pac (Boa), registered at run time by the rustphp
+# binary (pac::set_engine): crates that only make HTTP requests do not link Boa.
 # Same declaration as the other crates; rustls is used through `ureq::rustls`
 # so its version always matches the one ureq is built with.
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
