@@ -106,3 +106,31 @@ popup, arrows, Escape back to the opener); (4) word starts at operator/punctuati
   and single punctuation characters (`(`, `,`, `;`) are separate words, and whitespace only separates.
   Test: `php_text_runs_split_words_at_operators_and_punctuation` (`const`, `VALUE`, `=`, `42`, `;`).
 - Not re-run under Orca yet (needs a binary build from main).
+
+## Follow-up 2026-11-26: full Orca re-run on main 94b1380f (menus, text bounds/words, graceful AT-SPI)
+Headless setup as before: Xvfb, `dbus-run-session`, a private `XDG_RUNTIME_DIR`, and Orca 46.1 speaking into a null sink.
+The harness enables `menus.appearance.menu_mnemonics` in its private config so Alt+F can be tested. One attempt timed out
+before Orca registered (load average 45 from other builds); the retry is reported below. The AT-SPI tree has 104 nodes and
+0 unnamed interactive nodes.
+
+| Item | Result | Evidence |
+|---|---|---|
+| Original 27 steps (editor caret, typing echo, tree, tabs, Settings, notification, combo name/value, Go to Line trap) | PASS | All pass on the retry. In the first, loaded attempt the Language combo was correct in AT-SPI (focused, named "Language", value "System default (English)"), but Orca only spoke "tab" within the timeout. |
+| Menu bar / menu item roles | PASS | 1 menu bar, 11 menu items. |
+| EXPANDABLE / EXPANDED | PASS | File is EXPANDABLE and not EXPANDED while closed, EXPANDED when open. Orca says "File expanded Alt+F" and "Emacs collapsed". |
+| Shortcuts as key bindings, spoken | PASS | Save's key binding contains `<Control>s`. Orca says "New File… Ctrl+Alt+Insert." and speaks Save with Ctrl+S. |
+| F10 | PASS | "File menu", "New Project…": focus is on the first entry. |
+| Alt+F (mnemonics on) | PASS | "File menu", "New Project…". |
+| Up/Down | PASS | Down gives "New File… Ctrl+Alt+Insert.", Up goes back to "New Project…". |
+| Right/Left between top-level menus | PASS | Right on an item gives "Edit menu, Emacs collapsed" (Edit EXPANDED, File not). Left reopens File. |
+| Submenu Right/Left | PASS | Right on "Manage IDE Settings" gives "expanded, Manage IDE Settings menu, Settings for New Projects…". Left returns to the opener ("collapsed"). |
+| Escape innermost, then menu | PASS | In the submenu, Escape returns to "Manage IDE Settings" with File still EXPANDED. Escape again closes File with the focus on File ("File collapsed Alt+F"). |
+| Second Escape returns to the editor | FAIL | With the focus on the File opener after the menu closed, Escape leaves the focus on the window frame; the editor gets nothing. Fix: remember the focus that was active before a keyboard-opened menu and restore it on Escape from the bar (or when the menu closes). |
+| Editor Document text and lines | PASS | `<?php\n`, `const VALUE = 42;\n`; caret offset reported. |
+| Word navigation, operators split | PASS | WORD granularity: `<?`, `php`, `const`, `VALUE`, `=`, `42`, `;`. |
+| Flat review reads the source | FAIL | Orca does find the document zone, but the debug log shows `Range 6-24 ... has rect (x:-1, y:-1, width:-1, height:-1)`, so it speaks "blank". Cause: the editor text runs set bounds and character positions/widths but no `text_direction`. accesskit_consumer `Range::bounding_boxes` returns nothing without it, so `GetRangeExtents` is INVALID. Fix (editor text owner): set `TextDirection::LeftToRight` on the runs (or the Document). |
+| Missing session bus does not panic | PASS | `DBUS_SESSION_BUS_ADDRESS` set to a nonexistent socket in a private runtime dir: one warning, "Accessibility (AT-SPI) unavailable, continuing without it: no D-Bus session bus: …No such file or directory". No panic, and the IDE rendered (screenshot checked). |
+| Stale AT-SPI bus (GUID mismatch) does not panic | PASS | In a private `dbus-run-session` with ScreenReaderEnabled on, `AT_SPI_BUS_ADDRESS` pointed at the live private socket with a wrong guid: one warning, "connecting to the AT-SPI bus: D-Bus handshake failed: Server GUID mismatch …". No panic, and the IDE rendered normally (screenshot checked). The user's session bus and `/run/user/0/at-spi` were not touched. |
+
+Nit: menu items without a shortcut keep a trailing space in their name ("New Project… "). `a11y::menu_item` strips the
+shortcut but does not trim when there is none.
