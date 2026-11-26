@@ -1,7 +1,7 @@
 //! Declared (native) signatures and availability metadata of functions,
 //! methods and classes, read from their declaration's syntax: the native
 //! parameter and return types (PHPDoc types are hints, not contracts), the
-//! reference-ide stubs' `@since` / `@removed` / `#[reference-ideStubsElementAvailable]`
+//! The bundled stubs' `@since` / `@removed` / `#[…StubsElementAvailable]`
 //! / `#[Deprecated]` / `#[LanguageLevelTypeAware]` metadata, `@deprecated`
 //! and `@internal`.
 //!
@@ -40,9 +40,9 @@ pub(super) struct DeclParam {
 /// Availability and deprecation of a declaration.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Meta {
-    /// `@since 8.0` / `#[reference-ideStubsElementAvailable(from: '8.0')]`.
+    /// `@since 8.0` / `#[…StubsElementAvailable(from: '8.0')]`.
     pub since: Option<(u8, u8)>,
-    /// `@removed 8.0` / `#[reference-ideStubsElementAvailable(to: '7.4')]` (the
+    /// `@removed 8.0` / `#[…StubsElementAvailable(to: '7.4')]` (the
     /// first version without it).
     pub removed: Option<(u8, u8)>,
     /// `@deprecated` / `#[Deprecated]` (with `since`, when given).

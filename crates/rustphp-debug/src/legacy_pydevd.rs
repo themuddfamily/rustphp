@@ -1,4 +1,4 @@
-//! PyCharm pydevd command translation. Wire schemas follow reference-vendor'
+//! PyCharm pydevd command translation. Wire schemas follow the upstream
 //! pydevd_comm.py / pydevd_process_net_command.py, not debugpy's DAP mode.
 use serde_json::{json, Value};
 use std::{

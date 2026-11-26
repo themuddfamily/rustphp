@@ -1,12 +1,12 @@
-//! rustphp advanced metadata (`.reference-ide.meta.php`, roadmap "rustphp
-//! metadata & attributes" and the `.reference-ide.meta.php` route of "Other
+//! rustphp advanced metadata (`.rustphp.meta.php`, roadmap "rustphp
+//! metadata & attributes" and the `.rustphp.meta.php` route of "Other
 //! frameworks"): `override()` with `map()` / `type()` / `elementType()`
 //! for return types of factory-style calls (`$container->get('id')`,
 //! `app(Foo::class)`), `expectedArguments()` / `expectedReturnValues()` /
 //! `registerArgumentsSet()` for completion, and `exitPoint()`.
 //!
 //! The files are found by [`super::PhpSource::meta_files`] (a
-//! `.reference-ide.meta.php` file, or any file inside a `.reference-ide.meta.php`
+//! `.rustphp.meta.php` file, or any file inside a `.rustphp.meta.php`
 //! directory, in the project index) and read once per database.
 use std::path::Path;
 
@@ -836,8 +836,8 @@ pub fn shape_metadata_on_node(
     object_shape_on_node(target, names).or_else(|| array_shape_on_node(target, names))
 }
 
-/// Whether `path` is a metadata file (`.reference-ide.meta.php`, or inside a
-/// `.reference-ide.meta.php` directory).
+/// Whether `path` is a metadata file (`.rustphp.meta.php`, or inside a
+/// `.rustphp.meta.php` directory).
 pub fn is_meta_file(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == ".rustphp.meta.php")
         || path
@@ -1091,7 +1091,7 @@ namespace RUSTPHP_META {
         );
         assert!(meta.expected_arguments(&db, &choose, 1).is_empty());
 
-        // No .reference-ide.meta.php file: attribute-only projects still offer
+        // No .rustphp.meta.php file: attribute-only projects still offer
         // declaration-independent constant insertions at the call site.
         let code = "<?php \\Demo\\choose();";
         let at = code.find("choose(").unwrap() + "choose(".len();

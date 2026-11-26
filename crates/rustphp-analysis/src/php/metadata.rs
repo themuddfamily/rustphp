@@ -1,4 +1,4 @@
-//! Conservative, syntax-only consumers of reference-ide metadata and attributes.
+//! Conservative, syntax-only consumers of IDE metadata and attributes.
 //! Never load or execute PHP code to interpret attribute arguments.
 
 use rustphp_semantic::php::meta::{Called, MetaValue};

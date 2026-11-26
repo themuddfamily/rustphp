@@ -529,7 +529,7 @@ impl Collector {
     }
 }
 
-/// `#[reference-ideStubsElementAvailable(from: '…', to: '…')]` and
+/// `#[…StubsElementAvailable(from: '…', to: '…')]` and
 /// `#[Deprecated]` on a declaration.
 fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
     let (mut from, mut to, mut deprecated) = (None, None, false);

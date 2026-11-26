@@ -266,7 +266,7 @@ fn doc_lines(doc: &str) -> Vec<String> {
         .collect()
 }
 
-/// The HTML that reference-ide-stubs and legacy PHPDoc use inside descriptions
+/// The HTML that PHP runtime stubs and legacy PHPDoc use inside descriptions
 /// (`<p>`, `<b>`, `<i>`, `<code>`, `<a href>`, `<br>`, entities) as Markdown;
 /// unknown tags are dropped. Tag names are matched case-insensitively.
 fn html_to_markdown(line: &str) -> String {
@@ -754,8 +754,8 @@ pub fn reader_doc(db: &PhpDb, path: &Path, start: TextSize, literal: &str) -> St
 }
 
 /// The PHP versions a runtime-stub declaration exists in, from its
-/// `#[reference-ideStubsElementAvailable(from: '8.0', to: '8.3')]` attribute
-/// (bundled reference-ide-stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
+/// `#[…StubsElementAvailable(from: '8.0', to: '8.3')]` attribute
+/// (bundled PHP runtime stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
 pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
     let parse = db.parse(&location.path)?;
     let root = parse.syntax_node();
@@ -782,7 +782,7 @@ pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
         from = quoted("from").or(from);
         to = quoted("to").or(to);
         if from.is_none() && to.is_none() {
-            // Positional: `#[reference-ideStubsElementAvailable('8.0')]`.
+            // Positional: `#[…StubsElementAvailable('8.0')]`.
             if let Some(open) = text.find("('") {
                 let body = &text[open + 2..];
                 from = body.find('\'').map(|e| body[..e].to_string());

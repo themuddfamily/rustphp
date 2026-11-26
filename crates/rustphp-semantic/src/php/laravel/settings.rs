@@ -15,7 +15,7 @@ pub struct LaravelSettings {
     pub artisan: String,
     /// `make:*` generators ask for the class name in a dialog.
     pub generator_dialogs: bool,
-    /// Honour `_ide_helper.php` / `.reference-ide.meta.php` when present.
+    /// Honour `_ide_helper.php` / `.rustphp.meta.php` when present.
     pub use_ide_helpers: bool,
     /// Generated duplicate-model metadata paths, relative to the project.
     pub model_helper_files: Vec<String>,

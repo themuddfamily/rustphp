@@ -101,7 +101,7 @@ impl Analyzer<'_> {
 pub(in crate::php) fn integer_arithmetic(a: &PhpType, b: &PhpType, operator: T) -> Option<PhpType> {
     let (min_a, max_a) = a.integer_bounds()?;
     let (min_b, max_b) = b.integer_bounds()?;
-    // Arithmetic on an unbounded `int` stays `int` (as in reference-ide and
+    // Arithmetic on an unbounded `int` stays `int` (as in the reference IDE and
     // PHPStan): a bound computed from an open bound stays open, and only
     // finite ranges that provably leave the integer range become `float`.
     if min_a.is_none() || max_a.is_none() || min_b.is_none() || max_b.is_none() {

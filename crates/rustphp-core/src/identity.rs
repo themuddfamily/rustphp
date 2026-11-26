@@ -29,7 +29,7 @@ fn window_class_for(flatpak_id: Option<&str>) -> &'static str {
 
 /// The command-line launcher (`rustphp`, `rustphp.cmd` on Windows).
 pub const LAUNCHER: &str = "rustphp";
-/// reference-ide's command-line launcher name, installed as a shim that runs [`LAUNCHER`].
+/// The reference IDE's command-line launcher name, installed as a shim that runs [`LAUNCHER`].
 pub const PSTORM_SHIM: &str = "pstorm";
 
 /// Source repository: releases, issues and online help live there.
@@ -125,10 +125,10 @@ pub const PHP_PROJECT_TYPES: &[(&str, &str)] = &[
     ("Drupal", "a Drupal module"),
 ];
 
-/// The UI theme and editor color scheme a fresh install starts with (reference-ide's defaults).
+/// The UI theme and editor color scheme a fresh install starts with (the reference IDE's defaults).
 pub const DEFAULT_THEME: &str = "Dark";
 pub const DEFAULT_COLOR_SCHEME: &str = "Darcula";
-/// The keymap a fresh install starts with ("Default" is IntelliJ's / reference-ide's
+/// The keymap a fresh install starts with ("Default" is IntelliJ's / the reference IDE's
 /// Windows & Linux keymap).
 pub const DEFAULT_KEYMAP: &str = "Default";
 

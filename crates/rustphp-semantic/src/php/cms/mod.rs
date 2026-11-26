@@ -2,7 +2,7 @@
 //! Joomla! and Magento 2 — detection, the per-project settings of
 //! Settings › PHP › Frameworks (`.rustphp/cms.json`), and the analyses the
 //! editor uses (hooks, YAML/XML references). Generic frameworks (CakePHP,
-//! Yii, Laminas, CodeIgniter) are covered by `.reference-ide.meta.php`
+//! Yii, Laminas, CodeIgniter) are covered by `.rustphp.meta.php`
 //! ([`super::meta`]).
 use std::path::{Path, PathBuf};
 

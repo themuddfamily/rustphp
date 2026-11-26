@@ -1657,7 +1657,7 @@ impl<'a> Cx<'a> {
         if judged {
             // A closure is usually a callback whose parameter list is fixed
             // by the caller: an unused parameter followed by a used one is
-            // positional, not dead (reference-ide reports trailing ones only).
+            // positional, not dead (the reference IDE reports trailing ones only).
             let last_read = params
                 .iter()
                 .rposition(|(name, _, _)| read_names.contains(name))

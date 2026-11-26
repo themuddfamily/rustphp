@@ -2,7 +2,7 @@ use super::*;
 use crate::php::{query::type_at, MemorySource};
 use rustphp_core::TextSize;
 use std::{path::Path, sync::Arc};
-// These are the physical global contracts from reference-ide-stubs Core/Core_c.php
+// These are the physical global contracts from PHP runtime stubs Core/Core_c.php
 // and standard/_types.php; the analysis integration also loads bundled stubs.
 // PHPDoc tags are recognized at line starts only.
 const CONTRACTS: &str = r#"<?php

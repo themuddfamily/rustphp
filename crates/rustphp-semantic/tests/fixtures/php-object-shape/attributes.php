@@ -1,5 +1,5 @@
 <?php
-// Contract: reference-vendor/reference-ide-attributes/src/ObjectShape.php (array $shape;
+// Contract: upstream attributes package src/ObjectShape.php (array $shape;
 // function/method/parameter/property targets). Static data only; never executed.
 namespace Shapes;
 use @STUBNS@\ObjectShape as Fields;

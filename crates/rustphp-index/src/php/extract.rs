@@ -75,7 +75,7 @@ pub struct PhpSymbol {
     /// abstract and interface methods).
     #[serde(default)]
     pub body_end: u32,
-    /// reference-ide-stubs `#[reference-ideStubsElementAvailable]`: first PHP version
+    /// PHP runtime stubs `#[…StubsElementAvailable]`: first PHP version
     /// (`8.0`) and last PHP version (`7.4`) that have this declaration.
     pub available_from: Option<String>,
     pub available_to: Option<String>,
@@ -209,7 +209,7 @@ struct Scanner<'a> {
     depth: usize,
     parens: usize,
     classes: Vec<OpenClass>,
-    /// Pending `#[reference-ideStubsElementAvailable]` for the next declaration.
+    /// Pending `#[…StubsElementAvailable]` for the next declaration.
     available: Option<(Option<String>, Option<String>)>,
     /// Pending PHPDoc of the next declaration.
     doc: Option<&'a str>,
@@ -525,7 +525,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// `#[…]`: records `reference-ideStubsElementAvailable(from:, to:)` and skips the rest.
+    /// `#[…]`: records `…StubsElementAvailable(from:, to:)` and skips the rest.
     fn attribute(&mut self) {
         self.at += 1;
         let mut nesting = 1usize;

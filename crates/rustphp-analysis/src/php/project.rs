@@ -1,6 +1,6 @@
 //! The PHP project model for headless use (`rustphp inspect`, `rustphp
 //! lsp`, the quality corpus): which roots Composer autoload, the include
-//! path, Phar archives and the bundled reference-ide-stubs contribute, the index
+//! path, Phar archives and the bundled PHP runtime stubs contribute, the index
 //! built from them (persisted per project and refreshed by file stamps), and
 //! a [`PhpDb`] over it. The IDE keeps its own background service with the
 //! same plan (`rustphp_ui::php_index`).
@@ -155,7 +155,7 @@ pub fn plan(
     }
 }
 
-/// Extensions with bundled reference-ide-stubs (read from the bundle once).
+/// Extensions with bundled PHP runtime stubs (read from the bundle once).
 fn bundled_extensions() -> &'static [String] {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(stubs::extensions)

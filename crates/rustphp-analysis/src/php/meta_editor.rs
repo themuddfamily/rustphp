@@ -1,4 +1,4 @@
-//! Passive validation of reference-ide metadata calls in the open PHP buffer.
+//! Passive validation of IDE metadata calls in the open PHP buffer.
 //! This never evaluates metadata or opts an untrusted project into code insight.
 
 use rustphp_core::{Diagnostic, Severity};

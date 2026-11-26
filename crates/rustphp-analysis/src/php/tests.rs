@@ -1,5 +1,5 @@
 //! Golden tests: each `tests/fixtures/php-inspections/<name>.php` is
-//! inspected with the bundled reference-ide-stubs available, and the problems are
+//! inspected with the bundled PHP runtime stubs available, and the problems are
 //! compared with `<name>.expected` (`line:column Code: message`, one per
 //! line; `RUSTPHP_UPDATE_GOLDEN=1` rewrites them). `clean.php` must have none.
 
@@ -183,7 +183,7 @@ fn metadata_insights_use_indexed_files_and_resolved_attributes() {
     );
     assert_eq!(matching(UNREACHABLE), 1, "{}", render(code, &problems));
 
-    // Attribute aliases work independently of the .reference-ide.meta.php file.
+    // Attribute aliases work independently of the .rustphp.meta.php file.
     let only_attributes = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&only_attributes, &path);
     assert_eq!(
@@ -1736,7 +1736,7 @@ fn runtime_methods_introduced_after_the_level_are_reported() {
 
 /// Every registered PHP inspection has a golden fixture under
 /// `tests/fixtures/php-inspections`, except the project-wide ones (several
-/// files, `composer.json`, `vendor/` or `.reference-ide.meta.php` inputs), which
+/// files, `composer.json`, `vendor/` or `.rustphp.meta.php` inputs), which
 /// list their unit tests here instead.
 #[test]
 fn every_php_inspection_has_a_golden_fixture_or_a_project_wide_test() {
