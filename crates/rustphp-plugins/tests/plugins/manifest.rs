@@ -1,6 +1,6 @@
 //! Manifest parsing and plugin-directory validation.
 
-mod common;
+use crate::common;
 
 use common::{example_dir, write_files, write_plugin, write_tool_plugin};
 use rustphp_highlight::{HighlightTag, Rgb};

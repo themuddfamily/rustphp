@@ -1,7 +1,7 @@
 //! Installing, enabling, disabling and uninstalling plugins in a temporary
 //! config directory, and aggregating their contributions.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

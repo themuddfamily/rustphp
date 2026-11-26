@@ -1,7 +1,7 @@
 //! Marketplace catalog parsing, update detection, and downloading + installing
 //! against a local mock HTTP server (no real network).
 
-mod common;
+use crate::common;
 
 use common::{example_dir, plugins_dir_entries, write_plugin, MockServer, Route};
 use rustphp_plugins::{
@@ -442,7 +442,7 @@ const SHIPPED: &[(&str, &str, &str)] = &[
 
 /// `assets/bundles/` holds the packed examples and `assets/catalog.json` lists
 /// their SHA-256. After changing an example, run
-/// `RUSTPHP_UPDATE_BUNDLES=1 cargo test -p rustphp-plugins --test catalog shipped`
+/// `RUSTPHP_UPDATE_BUNDLES=1 cargo test -p rustphp-plugins --test plugins catalog::shipped`
 /// and copy the printed checksums into the catalog.
 #[cfg(unix)] // packing records Unix executable bits
 #[test]

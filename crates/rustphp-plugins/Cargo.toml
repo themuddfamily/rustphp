@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "RustPHP IDE: declarative plugins (manifests, install/enable/disable/uninstall, contributed live templates, color schemes, keymaps, TextMate grammars, external tools and file templates) and the Marketplace catalog"
 # `examples/` holds example plugin directories (data), not Rust example programs.
 autoexamples = false
+autotests = false
 
 [dependencies]
 rustphp-highlight.workspace = true
@@ -25,3 +26,7 @@ ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "plugins"
+path = "tests/plugins/main.rs"
