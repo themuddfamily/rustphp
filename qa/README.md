@@ -71,7 +71,7 @@ final verification and run serially under the shared Cargo lock and two-core cap
 ```sh
 flock --exclusive /tmp/rustpy-work/cargo.lock taskset -c 0,1 nice -n 10 \
   env CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 RUST_TEST_THREADS=2 RUSTPHP_EXPECT_PYTHON_ISOLATION=1 \
-  cargo test --locked -p rustphp-cli --no-default-features --test no_default_isolation -- --test-threads=2
+  cargo test --locked -p rustphp-cli --no-default-features --test cli -- --test-threads=2 no_default_isolation::
 flock --exclusive /tmp/rustpy-work/cargo.lock taskset -c 0,1 nice -n 10 \
   env CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 RUST_TEST_THREADS=2 RUSTPHP_EXPECT_PYTHON_ISOLATION=1 \
   cargo test --locked -p rustphp-format --no-default-features --test format -- --test-threads=2 no_default_isolation::
@@ -80,7 +80,7 @@ flock --exclusive /tmp/rustpy-work/cargo.lock taskset -c 0,1 nice -n 10 \
   cargo test --locked -p rustphp-refactor --no-default-features --test no_default_isolation -- --test-threads=2
 flock --exclusive /tmp/rustpy-work/cargo.lock taskset -c 0,1 nice -n 10 \
   env CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 RUST_TEST_THREADS=2 RUSTPHP_EXPECT_PYTHON_ISOLATION=1 \
-  cargo test --locked -p rustphp-search --no-default-features --test no_default_isolation -- --test-threads=2
+  cargo test --locked -p rustphp-search --no-default-features --test search -- --test-threads=2 no_default_isolation::
 ```
 
 Retain all four standalone logs alongside the workspace result; neither replaces the
