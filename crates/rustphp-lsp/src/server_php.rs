@@ -173,10 +173,18 @@ mod reload_tests {
         let root = Path::new("/project");
         let cache = root.join(".cache/php-index");
         let stub = cache.join("php-runtime-stubs-912ae721/standard/standard.php");
-        assert!(!reload_needed(Some(root), Some(&cache), &[(stub.clone(), T::CREATED)]));
+        assert!(!reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(stub.clone(), T::CREATED)]
+        ));
         // Through a `..` spelling too.
         let dotted = root.join(".cache/other/../php-index/php-runtime-stubs-1/x.php");
-        assert!(!reload_needed(Some(root), Some(&cache), &[(dotted, T::CHANGED)]));
+        assert!(!reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(dotted, T::CHANGED)]
+        ));
         // Project sources still reload, also in a batch with cache writes.
         let source = root.join("src/Target.php");
         assert!(reload_needed(
@@ -184,7 +192,11 @@ mod reload_tests {
             Some(&cache),
             &[(stub, T::CREATED), (source.clone(), T::CHANGED)]
         ));
-        assert!(reload_needed(Some(root), None, &[(source.clone(), T::CHANGED)]));
+        assert!(reload_needed(
+            Some(root),
+            None,
+            &[(source.clone(), T::CHANGED)]
+        ));
         assert!(!reload_needed(None, Some(&cache), &[(source, T::CHANGED)]));
     }
 }

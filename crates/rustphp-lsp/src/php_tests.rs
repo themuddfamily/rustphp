@@ -750,12 +750,13 @@ fn php_intention_client(
     document_changes: bool,
     operations: &[&str],
 ) -> PhpClient {
-    const SENTINEL: (&str, &str) = (
+    // Outside the folders that decide whether the root is a PHP project.
+    let sentinel = (
         "index-ready/IndexReadySentinel.php",
         "<?php\nclass IndexReadySentinel {}\n",
     );
     let mut all = files.to_vec();
-    all.push(SENTINEL);
+    all.push(sentinel);
     let mut client = PhpClient::start_configured(
         &all,
         true,
@@ -764,13 +765,22 @@ fn php_intention_client(
             json!({"workspace": {"workspaceEdit": {"documentChanges": document_changes, "resourceOperations": operations}}}),
         ),
     );
+    // The Python-enabled server indexes only a root that looks like a PHP
+    // project (the PHP-only server indexes every root): otherwise nothing to wait for.
+    #[cfg(feature = "python")]
+    if !crate::php::PhpState::is_php_project(&client.dir.path().canonicalize().unwrap()) {
+        return client;
+    }
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let symbols = client.request("workspace/symbol", json!({"query": "IndexReadySentinel"}));
         if symbols.as_array().is_some_and(|found| !found.is_empty()) {
             break;
         }
-        assert!(Instant::now() < deadline, "the PHP project index never loaded");
+        assert!(
+            Instant::now() < deadline,
+            "the PHP project index never loaded"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     client
