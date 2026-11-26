@@ -229,7 +229,11 @@ fn wait(path: &Path) {
 }
 fn child(dir: &Path, mode: &str, tag: &str) -> std::process::Child {
     Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "window_session_store::process_worker", "--nocapture"])
+        .args([
+            "--exact",
+            "window_session_store::process_worker",
+            "--nocapture",
+        ])
         .env("RUSTPHP_WINDOW_TEST_DIR", dir)
         .env("RUSTPHP_WINDOW_TEST_MODE", mode)
         .env("RUSTPHP_WINDOW_TEST_TAG", tag)
