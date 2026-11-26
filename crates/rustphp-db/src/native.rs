@@ -13,8 +13,8 @@ use std::{
     time::Duration,
 };
 mod mongo;
-mod mongo_document;
 mod mongo_bridge;
+mod mongo_document;
 mod redis;
 #[cfg(test)]
 mod tests;

@@ -174,44 +174,6 @@ fn reload_needed(
     })
 }
 
-#[cfg(test)]
-mod reload_tests {
-    use super::*;
-    use lsp_types::FileChangeType as T;
-
-    #[test]
-    fn own_index_cache_writes_never_reload_the_project() {
-        let root = Path::new("/project");
-        let cache = root.join(".cache/php-index");
-        let stub = cache.join("php-runtime-stubs-912ae721/standard/standard.php");
-        assert!(!reload_needed(
-            Some(root),
-            Some(&cache),
-            &[(stub.clone(), T::CREATED)]
-        ));
-        // Through a `..` spelling too.
-        let dotted = root.join(".cache/other/../php-index/php-runtime-stubs-1/x.php");
-        assert!(!reload_needed(
-            Some(root),
-            Some(&cache),
-            &[(dotted, T::CHANGED)]
-        ));
-        // Project sources still reload, also in a batch with cache writes.
-        let source = root.join("src/Target.php");
-        assert!(reload_needed(
-            Some(root),
-            Some(&cache),
-            &[(stub, T::CREATED), (source.clone(), T::CHANGED)]
-        ));
-        assert!(reload_needed(
-            Some(root),
-            None,
-            &[(source.clone(), T::CHANGED)]
-        ));
-        assert!(!reload_needed(None, Some(&cache), &[(source, T::CHANGED)]));
-    }
-}
-
 struct PhpServer {
     sender: Sender<Message>,
     docs: HashMap<PathBuf, Doc>,
@@ -492,5 +454,43 @@ impl PhpServer {
             serde_json::json!({"uri": doc.uri.as_str(), "version": doc.version, "diagnostics": diagnostics}),
         );
         let _ = self.sender.send(Message::Notification(notification));
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    use lsp_types::FileChangeType as T;
+
+    #[test]
+    fn own_index_cache_writes_never_reload_the_project() {
+        let root = Path::new("/project");
+        let cache = root.join(".cache/php-index");
+        let stub = cache.join("php-runtime-stubs-912ae721/standard/standard.php");
+        assert!(!reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(stub.clone(), T::CREATED)]
+        ));
+        // Through a `..` spelling too.
+        let dotted = root.join(".cache/other/../php-index/php-runtime-stubs-1/x.php");
+        assert!(!reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(dotted, T::CHANGED)]
+        ));
+        // Project sources still reload, also in a batch with cache writes.
+        let source = root.join("src/Target.php");
+        assert!(reload_needed(
+            Some(root),
+            Some(&cache),
+            &[(stub, T::CREATED), (source.clone(), T::CHANGED)]
+        ));
+        assert!(reload_needed(
+            Some(root),
+            None,
+            &[(source.clone(), T::CHANGED)]
+        ));
+        assert!(!reload_needed(None, Some(&cache), &[(source, T::CHANGED)]));
     }
 }

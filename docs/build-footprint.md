@@ -5,10 +5,32 @@ Measurements: 2026-11-26, rustc 1.99.1, rust-lld, x86_64 Linux.
 `scripts/dev/target-footprint.sh [TARGET_DIR]` reports the current breakdown
 (by category, crate and feature configuration).
 
+## Result (clean target, main 0552b68f + footprint/final, 2026-11-26)
+
+Measured from an empty `target/` with `scripts/dev/target-footprint.sh` after each stage
+(`VERIFY_CORES=24`):
+
+| Stage (cumulative) | Target | Test executables | rlib + rmeta | Result |
+|---|---|---|---|---|
+| `scripts/dev/verify.sh php`: fmt, strict clippy `--all-targets`, `cargo test --workspace` | **5.9 GB** | 1.7 GB | 3.2 GB | 7067 passed, 0 failed, 146 ignored (122 test targets incl. doctests) |
+| + `scripts/dev/verify.sh python`: strict clippy with every crate's `python`, lib tests of the python crates | **7.7 GB** | 2.2 GB | 4.2 GB | 3922 passed, 0 failed, 18 ignored (21 lib test binaries) |
+| + `cargo build -p rustphp` (PHP-only binary, 237 MB) | **9.3 GB** | 2.2 GB | — | builds |
+
+The 78 GB baseline (binary + PHP-only and python workspace tests + clippy, 2026-11-26
+morning) corresponds to the 9.3 GB row: **−88%**. `verify.sh python --full` (also the
+python crates' integration tests and the UI/CLI/LSP/binary python tests) would add
+roughly one more copy of those crates' test executables and the UI stack's python
+rlibs: an estimated +3 GB (not measured).
+
+Contributions: one integration test binary per crate (the largest: semantic 189 → 1,
+analysis+syntax 82 → 3, 24 crates 125 → 27, the `rustphp` binary 2 → 1); PHP-only
+default features; split, zlib-compressed DWARF; heavy examples behind
+`dev-examples`; database drivers linked only by the binary; the compressed typeshed blob.
+
 ## Where the space goes
 
-A shared debug target after PHP-only and python workspace tests, clippy and the
-binary (91 GB):
+Before the changes (2026-11-26 morning): a shared debug target after PHP-only and
+python workspace tests, clippy and the binary (91 GB):
 
 | Category | Size |
 |---|---|

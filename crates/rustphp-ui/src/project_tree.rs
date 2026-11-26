@@ -2781,8 +2781,10 @@ mod tests {
             .prefix(&format!("rustphp-tree-{name}-"))
             .tempdir()
             .unwrap();
+        // A fixed root name: the random suffix of the temporary directory can
+        // contain letters the tests type (speed search matched "x" in it).
         let root = Root {
-            path: dir.path().to_path_buf(),
+            path: dir.path().join("project"),
             _dir: dir,
         };
         std::fs::create_dir_all(root.join("pkg")).unwrap();
