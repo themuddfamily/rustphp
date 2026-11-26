@@ -470,6 +470,19 @@ if ui.button(if index+1==TOUR.len(){"Finish"}else{"Next"}).clicked(){self.help_w
 mod tests {
     use super::*;
     #[test]
+    fn help_lists_the_tool_windows_of_this_build() {
+        let help = super::HELP_TEXT;
+        if crate::PYTHON {
+            assert!(help.contains("Python Console") && help.contains("Python Interpreter"));
+        } else {
+            assert!(
+                !help.contains("Python"),
+                "PHP-only help names no Python tools"
+            );
+            assert!(help.contains("PHP Console") && help.contains("Composer"));
+        }
+    }
+    #[test]
     fn third_party_licences_carry_the_bundled_font_notices() {
         let licences = super::third_party_licences();
         let dejavu = &licences[0].1;
