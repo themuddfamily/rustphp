@@ -27,3 +27,6 @@ never heard that a menu was open, or a menu item's shortcut. Local delta:
 - Tests: `key_binding::tests`, `node::rustphp_patch_tests`.
 The D-Bus `Action.GetKeyBinding` method lives in accesskit_unix, which is vendored with a matching patch
 (vendor/accesskit_unix/RUSTPHP-PATCH.md).
+- The version carries `+rustphp.2` build metadata, and vendor/accesskit_unix carries `+rustphp.1`. Worktrees share one Cargo
+  target directory, and cargo derives a path dependency's artifact name from its path relative to the workspace. Without a
+  distinct version, a worktree with the older vendored source could overwrite the patched build.
