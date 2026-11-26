@@ -35,13 +35,21 @@ Dependencies are built with `debug = false`; the DWARF comes from the workspace
 crates (`debug = "line-tables-only"`), and every test executable carries its own
 copy of the line tables of everything it links.
 
+## Biggest lever: one test executable per crate
+
+Each integration test file is its own executable linking the whole crate graph.
+Consolidating rustphp-semantic's tests into one binary took 189 executables
+(~20 GB) to 1 (0.16 GB) with identical test counts. Merging the other crates' tests
+the same way removes most of the 68 GB. The settings below then shrink each
+remaining executable.
+
 ## Profile settings (applied)
 
 | Setting | UI test binary | Backtraces | Cost |
 |---|---|---|---|
 | before | 665 MB | file:line | — |
 | `split-debuginfo = "unpacked"` (`[profile.dev]`) | 400 MB (−40%), plus 167 MB of `.dwo` files | file:line (std, `addr2line`, `llvm-symbolizer`, gdb read the `.dwo` beside the objects) | none measured; `.dwo` of library crates are shared by every binary that links them |
-| + `-Wl,--compress-debug-sections=zlib` (`.cargo/config.toml`, Linux) | 301 MB (−55% in total) | file:line (std reads zlib sections) | zlib at link time (lld compresses in parallel) |
+| + `-Wl,--compress-debug-sections=zlib` (`.cargo/config.toml`, Linux) | 308 MB (−54% in total; measured on the real link) | file:line (std panic backtraces, `llvm-symbolizer`) | zlib at link time (lld compresses in parallel); no measurable change in test start-up |
 | zstd instead of zlib | 298 MB | **no file:line**: std's symbolizer cannot read zstd sections | rejected |
 | strip debuginfo | 334 MB | function names only | rejected (no file:line) |
 
