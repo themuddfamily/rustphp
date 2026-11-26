@@ -477,6 +477,32 @@ mod automatic_proxy_fixtures {
 mod transport_fixtures {
     use super::*;
     use std::io::Write;
+    /// A stand-in PAC engine for this crate's transport tests (the JavaScript engine lives in
+    /// rustphp-pac, which has its own evaluation tests): each script line is
+    /// `<host> <url-glob> <result>`; the first matching line wins.
+    fn rule_engine(script: &str, target: &str) -> Result<String, String> {
+        fn glob(pattern: &str, text: &str) -> bool {
+            match pattern.split_once('*') {
+                None => pattern == text,
+                Some((head, rest)) => {
+                    text.starts_with(head)
+                        && (0..=text.len() - head.len())
+                            .any(|i| glob(rest, &text[head.len() + i..]))
+                }
+            }
+        }
+        let url = url::Url::parse(target).map_err(|e| e.to_string())?;
+        let host = url.host_str().unwrap_or_default();
+        script
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.trim().splitn(3, ' ');
+                Some((parts.next()?, parts.next()?, parts.next()?))
+            })
+            .find(|(h, pattern, _)| *h == host && glob(pattern, url.as_str()))
+            .map(|(_, _, result)| result.to_string())
+            .ok_or_else(|| "Wrong PAC destination".into())
+    }
     fn proxy(response: String) -> (u16, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -512,7 +538,12 @@ mod transport_fixtures {
         let (first,first_request)=proxy("HTTP/1.1 302 Found\r\nLocation: http://second.test/private/report\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into());
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("proxy.pac");
-        std::fs::write(&file,format!("function FindProxyForURL(url,host) {{ if(host==='first.test') return 'PROXY 127.0.0.1:{first}'; if(host==='second.test' && shExpMatch(url,'http://*/private/*')) return 'PROXY 127.0.0.1:{second}'; throw Error('Wrong PAC destination'); }}")).unwrap();
+        set_engine(rule_engine);
+        std::fs::write(
+            &file,
+            format!("first.test * PROXY 127.0.0.1:{first}\nsecond.test http://*/private/* PROXY 127.0.0.1:{second}\n"),
+        )
+        .unwrap();
         let cfg = NetConfig {
             proxy: crate::ProxySettings {
                 mode: ProxyMode::Pac,
@@ -545,5 +576,18 @@ mod transport_fixtures {
             assert!(head.contains("Connection: close"));
         }
         clear_cache();
+    }
+    #[test]
+    fn without_a_registered_engine_pac_evaluation_fails_instead_of_going_direct() {
+        let _guard = crate::test_lock();
+        if has_engine() {
+            return; // another test of this binary registered the stand-in engine
+        }
+        assert!(evaluate(
+            "function FindProxyForURL(){return 'DIRECT'}",
+            "http://a.test/"
+        )
+        .unwrap_err()
+        .contains("JavaScript engine"));
     }
 }
