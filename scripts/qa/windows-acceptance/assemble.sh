@@ -26,9 +26,9 @@ triple=x86_64-pc-windows-msvc
 jobs="${CARGO_BUILD_JOBS:-2}"
 
 cargo xwin build --locked --release -j"$jobs" --target "$triple" -p rustphp --features native-web-preview
-cargo xwin build --locked --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview \
+cargo xwin build --locked --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview,dev-examples \
     --example windows_platform_acceptance --example windows_browser_acceptance --example windows_chromium_diagnostic
-cargo xwin build --locked --release -j"$jobs" --target "$triple" -p rustphp-project --no-default-features \
+cargo xwin build --locked --release -j"$jobs" --target "$triple" -p rustphp-project --no-default-features --features dev-examples \
     --example windows_php_acceptance
 
 bin="$target_dir/$triple/release"

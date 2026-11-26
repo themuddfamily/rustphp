@@ -8,6 +8,9 @@ description = "RustPHP IDE: Black / PEP 8 style Python code formatter"
 
 [features]
 default = []
+# Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
+# not by `cargo test`. Use `--features dev-examples --example <name>`.
+dev-examples = []
 # Python import optimization and semantic class arrangement require the
 # Python semantic model; native PHP and CST formatting do not.
 python = ["rustphp-semantic/python", "rustphp-syntax/python", "rustphp-highlight/python"]
@@ -34,3 +37,19 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_IO"] }
+
+[[example]]
+name = "black_corpus"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "black_diff"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "format_file"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "php_format_files"
+required-features = ["dev-examples"]

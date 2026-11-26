@@ -6,7 +6,12 @@ keep verification deferred, and do not turn a source-only change into an implici
 build, tool installation, benchmark or GUI run. The orchestrator owns integration,
 roadmap status and publication. Never claim a check passed because its fixture exists.
 
-Use an existing linked-worktree root and the one shared Cargo target. Keep feature
+Use an existing linked-worktree root and the one shared Cargo target. Build and test
+from a worktree with `scripts/dev/wt-cargo.sh <cargo args>`: a build run directly in a
+worktree against the shared target can reuse artifacts compiled from another
+worktree's sources. Verify with `scripts/dev/verify.sh [php|python|all]`. Check disk use
+with `scripts/dev/target-footprint.sh`. Heavy examples need `--features dev-examples`.
+Details and measurements: [build-footprint.md](build-footprint.md). Keep feature
 ownership disjoint, commit explicit source/test/documentation paths, and preserve
 other workers' changes. Do not copy caches or create new top-level temporary roots.
 For a patch, explain the observable trigger/result, the authority or safety condition

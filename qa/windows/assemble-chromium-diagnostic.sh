@@ -9,7 +9,7 @@ out="${1:?usage: assemble-chromium-diagnostic.sh <output dir>}"
 target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
 triple=x86_64-pc-windows-msvc
 jobs="${CARGO_BUILD_JOBS:-2}"
-cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview \
+cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview,dev-examples \
     --example windows_chromium_diagnostic
 bin="$target_dir/$triple/release"
 mkdir -p "$out"

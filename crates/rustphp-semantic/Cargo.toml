@@ -11,6 +11,9 @@ autotests = false
 
 [features]
 default = ["python"]
+# Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
+# not by `cargo test`. Use `--features dev-examples --example <name>`.
+dev-examples = []
 # Cython declarations, pytest fixtures, PEP 484 type-comment inference and
 # typeshed are Python-only. PHP semantic queries stay available without them.
 python = ["typeshed", "rustphp-syntax/python", "rustphp-index/python"]
@@ -43,3 +46,15 @@ tempfile.workspace = true
 [[test]]
 name = "semantic"
 path = "tests/semantic/main.rs"
+
+[[example]]
+name = "php_completion_corpus"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "php_script_completion"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "php_semantic_corpus"
+required-features = ["dev-examples"]

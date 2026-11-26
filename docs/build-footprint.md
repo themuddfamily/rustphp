@@ -1,0 +1,142 @@
+# Build footprint
+
+How big `target/` gets, why, and the settings and commands that keep it small.
+Measurements: 2026-11-26, rustc 1.99.1, rust-lld, x86_64 Linux.
+`scripts/dev/target-footprint.sh [TARGET_DIR]` reports the current breakdown
+(by category, crate and feature configuration).
+
+## Where the space goes
+
+A shared debug target after PHP-only and python workspace tests, clippy and the
+binary (91 GB):
+
+| Category | Size |
+|---|---|
+| test executables | 68.3 GB |
+| rlib / rmeta | 7.4 / 2.1 GB |
+| example executables | 5.7 GB |
+| build scripts, fingerprints, dep-info | 0.4 GB |
+
+By feature configuration, the executables were 19.2 GB PHP-only (`--no-default-features`)
+and 52.6 GB python. Many crates enable `python` by default, so a plain
+`cargo test --workspace` builds the python configuration.
+
+One test executable (the `rustphp-ui` lib tests, 665 MB on disk):
+
+| Section | Size |
+|---|---|
+| `.text` | 145 MB |
+| `.rodata` | 46 MB |
+| `.debug_*` (line tables of workspace crates, plus std) | 325 MB |
+| `.symtab` / `.strtab` | ~100 MB |
+| `.eh_frame`, `.gcc_except_table`, relocations | ~45 MB |
+
+Dependencies are built with `debug = false`; the DWARF comes from the workspace
+crates (`debug = "line-tables-only"`), and every test executable carries its own
+copy of the line tables of everything it links.
+
+## Biggest lever: one test executable per crate
+
+Each integration test file is its own executable linking the whole crate graph.
+Consolidating rustphp-semantic's tests into one binary took 189 executables
+(~20 GB) to 1 (0.16 GB) with identical test counts. Merging the other crates' tests
+the same way removes most of the 68 GB. The settings below then shrink each
+remaining executable.
+
+## Profile settings (applied)
+
+| Setting | UI test binary | Backtraces | Cost |
+|---|---|---|---|
+| before | 665 MB | file:line | — |
+| `split-debuginfo = "unpacked"` (`[profile.dev]`) | 400 MB (−40%), plus 167 MB of `.dwo` files | file:line (std, `addr2line`, `llvm-symbolizer`, gdb read the `.dwo` beside the objects) | none measured; `.dwo` of library crates are shared by every binary that links them |
+| + `-Wl,--compress-debug-sections=zlib` (`.cargo/config.toml`, Linux) | 308 MB (−54% in total; measured on the real link) | file:line (std panic backtraces, `llvm-symbolizer`) | zlib at link time (lld compresses in parallel); no measurable change in test start-up |
+| zstd instead of zlib | 298 MB | **no file:line**: std's symbolizer cannot read zstd sections | rejected |
+| strip debuginfo | 334 MB | function names only | rejected (no file:line) |
+
+The `.dwo` files live in `target/*/deps` next to the objects. Moving a test
+binary elsewhere keeps working while the target directory exists. Release
+builds keep `debug = 1` without split DWARF, so packaged binaries are self-contained.
+
+Not changed: `opt-level` of the UI crate in tests stays 0. Its `.text` (125–145 MB)
+would shrink at opt-level 1, but that adds compile time to every UI edit, which is
+the most frequent build. `codegen-units` stays at the default: fewer units save
+little space (the DWARF is per crate, not per unit) and serialise compilation.
+
+## Examples
+
+`cargo test` builds every example to check that it compiles. `test = false` does
+not prevent that; unmet `required-features` does. The corpus, acceptance and
+diagnostic examples (3.3 GB of executables per configuration) need
+`--features dev-examples`:
+
+| Crate | Examples |
+|---|---|
+| rustphp-ui | windows_platform_acceptance, windows_browser_acceptance, windows_chromium_diagnostic |
+| rustphp-project | windows_acceptance, windows_interpreter_acceptance, windows_php_acceptance |
+| rustphp-analysis | php_corpus, php_laravel_latency, corpus_probe (also `python`) |
+| rustphp-format | black_corpus, black_diff, format_file, php_format_files |
+| rustphp-semantic | php_completion_corpus, php_script_completion, php_semantic_corpus |
+
+```sh
+cargo run --release -p rustphp-analysis --features dev-examples --example php_corpus -- ...
+```
+
+The packaging scripts under `qa/windows` and `scripts/qa/windows-acceptance` pass
+the feature. Small examples (rustphp-syntax's `php_golden` and parsers, i18n,
+index) are unchanged; `php_golden`'s tests still run in CI.
+
+## Feature configurations
+
+24 of the 41 crates contain `python`-gated code (`python` feature): the language
+crates (syntax, semantic, analysis, index, format, refactor, search, project),
+run/test/debug, tools (packages, lsp, highlight, templates, spell, grammar,
+gherkin, regex, deploy, console) and the UI, CLI and binary. Enabling `python`
+changes those and everything depending on them. Only the leaf crates (core,
+text, settings, vcs, terminal, db, http, docker, …) are shared. A python test run
+is therefore a second copy of almost every test executable.
+
+`scripts/dev/verify.sh` runs:
+
+| Mode | Commands |
+|---|---|
+| `php` (default; the product) | `cargo fmt --check`; strict clippy `--workspace --all-targets --no-default-features`; `cargo test --workspace --no-default-features` |
+| `python` | strict clippy `--workspace --all-targets --features <every crate>/python`, which type-checks all tests and examples without linking executables; then `cargo test --lib` for the library crates with python code |
+| `python --full` | additionally their integration tests and the UI/CLI/LSP/binary crates, i.e. the full second copy, for release verification only |
+| `all` | `php` then `python` |
+
+Resources follow AGENTS.md: `VERIFY_CORES` (default 2) caps Cargo jobs, Rayon
+workers and test threads, with CPU affinity and nice 10.
+
+## Worktrees and a shared target directory
+
+Measured with two worktrees of the same commit building `rustphp-text` into one target
+directory:
+
+- **No duplication:** both produce the same artifact names
+  (`librustphp_text-6a914f0ac12bc93a.rlib`, `rustphp_text-b862b621dcd4a3e0`). Cargo
+  derives a path crate's metadata hash from its path relative to the workspace, so
+  worktrees overwrite each other instead of keeping copies. Duplicates in a shared
+  target come from feature configurations, profiles and flags, not from worktree paths.
+- **Wrong results:** after worktree B changed `rustphp-text` and rebuilt, worktree A
+  (unchanged sources) reported every unit `Fresh`. It reused the library compiled from
+  B's sources (its `.rmeta` names `/…/fp-b/crates/rustphp-text/src/lib.rs`). Tests in A
+  then run B's code. The same effect once hid a vendored-crate patch from a worktree
+  build (the `+rustphp` version suffix on the vendored AccessKit crates works around it).
+
+Options considered:
+
+| Option | Correct | Disk | Notes |
+|---|---|---|---|
+| shared target, build in each worktree (old setup) | **no** | 1× | silent cross-worktree reuse, rebuild thrash |
+| a target dir per worktree | yes | N× the executables | each worktree compiles everything once; executables dominate the size |
+| per-worktree target + sccache | yes | N× executables, deps cached | sccache keys on absolute paths/args; workspace crates need `--remap-path-prefix`; executables are still per target |
+| **one build checkout** (`scripts/dev/wt-cargo.sh`) | yes | 1× | worktrees edit; builds run serially in one fixed checkout, which they mirror into |
+
+Use `scripts/dev/wt-cargo.sh <cargo args>` from any worktree. It takes a lock and
+mirrors the worktree into `$RUSTPHP_BUILD_DIR` (default `/tmp/rustpy-work/build`)
+with `rsync --checksum`, without preserving mtimes, so only changed files look new
+to cargo. Then it runs cargo there against the shared target. Builds were already
+serialised by cargo's target lock, so nothing is lost in parallelism. Every agent
+must use the same build dir: building directly in a worktree or the main checkout
+against the same target brings the reuse problem back. Paths in panics and
+debuginfo then point into the build checkout (same relative layout).

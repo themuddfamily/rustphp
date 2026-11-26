@@ -6,7 +6,7 @@
 //! framework plugins) installed.
 //!
 //! ```text
-//! cargo run --release -p rustphp-analysis --example php_laravel_latency -- \
+//! cargo run --release -p rustphp-analysis --features dev-examples --example php_laravel_latency -- \
 //!     --root ~/.local/share/rustphp-tools/laravel-app --cache "$TMPDIR/latency-cache" \
 //!     [--samples 30] [--json out.json]
 //! ```

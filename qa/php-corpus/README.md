@@ -26,7 +26,7 @@ then `composer install --no-scripts --ignore-platform-reqs`). The top-1000 Packa
 `php_syntax_corpus --list <file list>` (rustphp-syntax example), checking every reported file with `php -l`. Regenerate it with the shared resource caps (`cg` sets `RAYON_NUM_THREADS`):
 
 ```sh
-cg run -p rustphp-analysis --example php_corpus -- \
+cg run -p rustphp-analysis --features dev-examples --example php_corpus -- \
   --corpus laravel+symfony=<dir with composer.json and vendor/> \
   --corpus wordpress=<wordpress dir> --corpus drupal=<drupal dir> \
   --cache <tmp dir> --out qa/php-corpus/REPORT.md --limit 3000 \

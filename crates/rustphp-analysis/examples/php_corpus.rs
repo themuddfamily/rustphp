@@ -5,7 +5,7 @@
 //! structural safety check), and writes a Markdown summary.
 //!
 //! ```text
-//! cg run -p rustphp-analysis --example php_corpus -- \
+//! cg run -p rustphp-analysis --features dev-examples --example php_corpus -- \
 //!     --corpus laravel+symfony=/path/frameworks --corpus wordpress=/path/wordpress \
 //!     --cache /tmp/…/cache --out qa/php-corpus/REPORT.md [--limit N] \
 //!     [--inspections default|all]

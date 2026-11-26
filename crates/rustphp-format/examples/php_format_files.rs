@@ -1,6 +1,6 @@
 //! Dev tool: format PHP files in place with a code-style preset (for
 //! comparisons against external formatters on copies of corpus files).
-//! Usage: cargo run -p rustphp-format --example php_format_files -- \
+//! Usage: cargo run -p rustphp-format --features dev-examples --example php_format_files -- \
 //!          [--preset NAME] [--set KEY=VALUE]... [--check] <files...>
 //!
 //! Prints one `unsafe|refused|unstable <path>: <reason>` line per file that

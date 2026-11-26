@@ -3,7 +3,7 @@
 //! "Performance targets" typing/completion gates.
 //!
 //! ```text
-//! cargo run --release -p rustphp-semantic --example php_script_completion -- [samples]
+//! cargo run --release -p rustphp-semantic --features dev-examples --example php_script_completion -- [samples]
 //! ```
 use rustphp_semantic::php::{
     completion::{complete, CompletionOptions},
