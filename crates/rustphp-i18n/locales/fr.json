@@ -1036,6 +1036,7 @@
   "Add Mnemonic Bookmark": "Ajouter un signet avec mnémonique",
   "Bookmark Description": "Description du signet",
   "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).": "Conçu avec egui. Police à chasse fixe : DejaVu Sans Mono (licence Bitstream Vera).",
+  "Third-party licences": "Licences tierces",
   "Change the file's disk attribute and allow editing?": "Modifier l’attribut du fichier sur disque et autoriser sa modification ?",
   "Checking interpreter version, architecture and library paths…": "Vérification de la version, de l’architecture et des chemins de bibliothèques de l’interpréteur…",
   "Compare": "Comparer",

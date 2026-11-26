@@ -1022,6 +1022,7 @@
   "Add Mnemonic Bookmark": "Lesezeichen mit Kennzeichen hinzufügen",
   "Bookmark Description": "Lesezeichenbeschreibung",
   "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).": "Mit egui erstellt. Festbreitenschrift: DejaVu Sans Mono (Bitstream-Vera-Lizenz).",
+  "Third-party licences": "Lizenzen von Drittanbietern",
   "Change the file's disk attribute and allow editing?": "Dateiattribut ändern und Bearbeitung erlauben?",
   "Checking interpreter version, architecture and library paths…": "Interpreter-Version, Architektur und Bibliothekspfade werden geprüft…",
   "Compare": "Vergleichen",

@@ -1008,6 +1008,7 @@
   "Add Mnemonic Bookmark": "ニーモニックブックマークを追加",
   "Bookmark Description": "ブックマークの説明",
   "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).": "egui で構築。等幅フォント：DejaVu Sans Mono（Bitstream Vera ライセンス）。",
+  "Third-party licences": "サードパーティのライセンス",
   "Change the file's disk attribute and allow editing?": "ファイルのディスク属性を変更して編集を許可しますか？",
   "Checking interpreter version, architecture and library paths…": "インタープリターのバージョン、アーキテクチャ、ライブラリパスを確認中…",
   "Compare": "比較",

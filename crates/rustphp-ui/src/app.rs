@@ -13445,6 +13445,18 @@ impl IdeApp {
                         ui.label(crate::i18n::tr_static(
                             "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).",
                         ));
+                        egui::CollapsingHeader::new(crate::i18n::tr_static(
+                            "Third-party licences",
+                        ))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                for (title, text) in help_workspace::third_party_licences() {
+                                    ui.strong(title);
+                                    ui.monospace(text.as_ref());
+                                    ui.separator();
+                                }
+                            });
+                        });
                     });
                 if open {
                     self.dialog = Dialog::About;

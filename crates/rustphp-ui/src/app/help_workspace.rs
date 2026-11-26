@@ -119,6 +119,22 @@ fn guide_text(guide: Guide) -> &'static str {
         Guide::Topics => HELP_TEXT,
     }
 }
+/// Help › About › Third-party licences: the bundled assets whose licences
+/// travel with the binary, as `(title, licence text)`.
+pub(super) fn third_party_licences() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
+    vec![
+        (
+            "DejaVu Sans Mono (editor font)",
+            include_str!("../../assets/fonts/LICENSE-DejaVu.txt").into(),
+        ),
+        (
+            "Noto Emoji (SIL Open Font License 1.1)",
+            include_str!("../../assets/fonts/OFL-NotoEmoji.txt").into(),
+        ),
+        // TODO(scrub/php-crates): add the bundled PHP runtime stubs' licence
+        // (Apache-2.0) from `rustphp_index::php::stubs::license_text()`.
+    ]
+}
 pub(super) fn about_info() -> String {
     format!("RustPHP {}\nBuild: {} ({})\nTarget: {}\nRuntime: native Rust; egui/eframe UI\nOS: {} / {}\nEmbedded web preview: {}\nBuild timestamp (SOURCE_DATE_EPOCH): {}\n",env!("CARGO_PKG_VERSION"),option_env!("RUSTPHP_BUILD_REVISION").unwrap_or("development; revision not embedded"),option_env!("RUSTPHP_BUILD_PROFILE").unwrap_or("unknown profile"),option_env!("RUSTPHP_BUILD_TARGET").unwrap_or(std::env::consts::ARCH),std::env::consts::OS,std::env::consts::ARCH,if cfg!(feature="native-web-preview"){"enabled"}else{"not included"},option_env!("RUSTPHP_BUILD_EPOCH").unwrap_or("not embedded"))
 }
@@ -445,6 +461,14 @@ if ui.button(if index+1==TOUR.len(){"Finish"}else{"Next"}).clicked(){self.help_w
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn third_party_licences_carry_the_bundled_font_notices() {
+        let licences = super::third_party_licences();
+        let dejavu = &licences[0].1;
+        assert!(dejavu.contains("Copyright (c) 2003 by Bitstream, Inc."));
+        assert!(dejavu.contains("DejaVu changes are in public domain"));
+        assert!(licences[1].1.contains("SIL Open Font License"));
+    }
     #[test]
     fn startup_tips_leave_an_owned_dialog_unchanged_in_headless_runs() {
         let mut app = IdeApp::new(

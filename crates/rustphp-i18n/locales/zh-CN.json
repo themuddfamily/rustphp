@@ -1008,6 +1008,7 @@
   "Add Mnemonic Bookmark": "添加助记书签",
   "Bookmark Description": "书签描述",
   "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).": "使用 egui 构建。等宽字体：DejaVu Sans Mono（Bitstream Vera 许可证）。",
+  "Third-party licences": "第三方许可证",
   "Change the file's disk attribute and allow editing?": "更改文件的磁盘属性并允许编辑？",
   "Checking interpreter version, architecture and library paths…": "正在检查解释器版本、架构和库路径…",
   "Compare": "比较",
