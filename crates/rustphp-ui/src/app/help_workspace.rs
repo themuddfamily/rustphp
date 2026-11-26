@@ -68,7 +68,7 @@ const TOUR:&[TourStep]=&[
 ];
 const WELCOME: &str = r#"# Welcome to RustPHP
 
-RustPHP is a rustphp-style PHP IDE. It uses the PHP interpreter, Composer and developer tools installed on your computer.
+RustPHP is a PHP IDE written in Rust. It uses the PHP interpreter, Composer and developer tools installed on your computer.
 
 1. Open a project with **File → Open**, or create one with **File → New Project**: an empty PHP project, a Composer project, or a Laravel, Symfony, WordPress or Drupal project.
 2. Choose the PHP interpreter and Composer executable in **Settings → PHP**.

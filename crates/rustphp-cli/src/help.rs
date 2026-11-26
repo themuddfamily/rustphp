@@ -63,7 +63,7 @@ mod version_detail_tests {
 }
 
 const MAIN: &str = "\
-RustPHP {version}: a rustphp-like PHP IDE
+RustPHP {version}: a PHP IDE written in Rust
 
 Usage:
   rustphp [options] [--line <n>] [--column <n>] [--wait] [<path> ...]

@@ -99,7 +99,7 @@
   "marker_strip": "Only exact opening/closing names in php-marker-map.json removed; HTML a/p and PHP open tag retained.",
   "extraction": "Static data extraction and independent text substitution; no JVM/plugin/GUI execution.",
   "content_scope": "Short functional color-settings example data, English attribute descriptors and provenance only; no product binaries or decompiled implementation.",
-  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as rustphp palette-output parity.",
+  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as reference-IDE palette-output parity.",
   "blade_attribute_key_construction": {
     "class_entry": "plugins/blade/lib/blade.jar!/php/blade/highlighter/BladeHighlighter.class",
     "class_sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009",
