@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: Python Console backend (interactive helper process speaking a JSON-lines protocol)"
+autotests = false
 
 [features]
 default = ["python"]
@@ -28,3 +29,7 @@ libc.workspace = true
 [dev-dependencies]
 which.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "console"
+path = "tests/console/main.rs"
