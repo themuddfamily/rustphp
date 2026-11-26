@@ -67,6 +67,16 @@ fn with_nav<R>(ctx: &Context, f: impl FnOnce(&mut Nav) -> R) -> R {
     if nav.pass != pass {
         nav.prev = std::mem::take(&mut nav.cur);
         nav.pass = pass;
+        let in_menu = nav
+            .prev
+            .focus
+            .is_some_and(|f| nav.prev.menus.values().any(|m| m.entries.contains(&f)));
+        if in_menu {
+            // egui would move the focus out of the menu while widgets
+            // register (Tab) or at the end of the pass (arrows); the entries
+            // handle these keys themselves.
+            ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+        }
         escape(ctx, &mut nav);
     }
     let r = f(&mut nav);
@@ -74,11 +84,13 @@ fn with_nav<R>(ctx: &Context, f: impl FnOnce(&mut Nav) -> R) -> R {
     r
 }
 
+/// Focuses `id`; the move shows on the next pass, so one is requested.
 fn focus(ctx: &Context, id: Id) {
     ctx.memory_mut(|m| {
         m.request_focus(id);
         m.move_focus(FocusDirection::None);
     });
+    ctx.request_repaint();
 }
 
 /// Escape at the start of a pass, before any popup sees it: closes only the
@@ -181,6 +193,13 @@ pub(crate) fn opener(
         } else if bar {
             nav.cur.bar.push((resp.id, popup));
         }
+        // Enter/Space or an assistive-technology click: the menu shows on a
+        // later pass; move into it then.
+        if resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary) && open.is_none() {
+            nav.focus_into = Some(resp.id);
+        } else if open.is_none() && nav.focus_into == Some(resp.id) && !resp.clicked() {
+            nav.focus_into = None;
+        }
         if let Some(root) = open {
             let was_open = nav.prev.menus.values().any(|m| m.opener == Some(resp.id));
             let menu = nav.cur.menus.entry(root).or_default();
@@ -190,13 +209,18 @@ pub(crate) fn opener(
             // Opened this pass without the pointer on the opener: by a
             // mnemonic or F10 (the opener has the focus), Enter/Space or an
             // assistive-technology click.
-            let by_keyboard =
-                !was_open && !resp.hovered() && (resp.has_focus() || resp.clicked());
-            if let Some(first) = menu.entries.first().copied() {
-                if nav.focus_into == Some(resp.id) || by_keyboard {
+            let by_keyboard = !was_open && !resp.hovered() && (resp.has_focus() || resp.clicked());
+            match menu.entries.first().copied() {
+                Some(first) if nav.focus_into == Some(resp.id) || by_keyboard => {
                     focus(ctx, first);
                     nav.focus_into = None;
                 }
+                // The first pass of a popup only measures it: no entries yet.
+                None if by_keyboard => {
+                    nav.focus_into = Some(resp.id);
+                    ctx.request_repaint();
+                }
+                _ => {}
             }
             keys(ctx, nav, root);
         }
@@ -253,10 +277,11 @@ fn keys(ctx: &Context, nav: &mut Nav, root: Id) {
         .iter()
         .find(|(e, _)| *e == focused)
         .map(|(_, s)| *s);
-    if pressed(Modifiers::NONE, Key::ArrowDown) || pressed(Modifiers::NONE, Key::Tab) {
-        focus(ctx, menu.entries[(at + 1) % n]);
-    } else if pressed(Modifiers::NONE, Key::ArrowUp) || pressed(Modifiers::SHIFT, Key::Tab) {
+    // Shift+Tab first: egui matches a plain Tab with Shift held too.
+    if pressed(Modifiers::NONE, Key::ArrowUp) || pressed(Modifiers::SHIFT, Key::Tab) {
         focus(ctx, menu.entries[(at + n - 1) % n]);
+    } else if pressed(Modifiers::NONE, Key::ArrowDown) || pressed(Modifiers::NONE, Key::Tab) {
+        focus(ctx, menu.entries[(at + 1) % n]);
     } else if pressed(Modifiers::NONE, Key::Home) {
         focus(ctx, menu.entries[0]);
     } else if pressed(Modifiers::NONE, Key::End) {
@@ -265,6 +290,8 @@ fn keys(ctx: &Context, nav: &mut Nav, root: Id) {
         match submenu {
             Some(id) => {
                 MenuState::from_id(ctx, root, |s| s.open_item = Some(id));
+                // egui forgets an open submenu that was not shown last pass.
+                MenuState::mark_shown(ctx, id);
                 nav.focus_into = Some(focused);
                 ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
             }

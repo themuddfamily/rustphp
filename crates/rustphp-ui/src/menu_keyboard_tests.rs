@@ -25,7 +25,11 @@ impl Harness {
     fn new() -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut h = Self { ctx, power: false, saved: 0 };
+        let mut h = Self {
+            ctx,
+            power: false,
+            saved: 0,
+        };
         h.frame(vec![]);
         h
     }
@@ -68,7 +72,7 @@ impl Harness {
                     ids.edit = Some(edit.response.id);
                 });
                 // Something focusable behind the menus, like the editor.
-                ui.button("behind");
+                let _ = ui.button("behind");
             },
         );
         let focus = output
@@ -81,6 +85,7 @@ impl Harness {
         (ids, focus)
     }
 
+    /// A key press and the repaint it requests (focus moves apply on the next pass).
     fn key(&mut self, key: Key, modifiers: Modifiers) -> (Ids, egui::accesskit::NodeId) {
         self.frame(vec![Event::Key {
             key,
@@ -88,7 +93,8 @@ impl Harness {
             pressed: true,
             repeat: false,
             modifiers,
-        }])
+        }]);
+        self.frame(vec![])
     }
 
     fn press(&mut self, key: Key) -> (Ids, egui::accesskit::NodeId) {
@@ -155,7 +161,10 @@ fn right_enters_a_submenu_left_and_escape_close_only_the_innermost_menu() {
     let s = h.press(Key::Escape);
     assert_focus(&h, &s, s.0.recent, "submenu opener after Escape");
     let s = h.frame(vec![]);
-    assert!(s.0.demo.is_none() && s.0.save.is_some(), "only the submenu closed");
+    assert!(
+        s.0.demo.is_none() && s.0.save.is_some(),
+        "only the submenu closed"
+    );
     let s = h.press(Key::Escape);
     assert_focus(&h, &s, s.0.file, "File after the second Escape");
     let s = h.frame(vec![]);
@@ -168,15 +177,27 @@ fn left_and_right_move_between_top_level_menus() {
     let mut h = Harness::new();
     h.press(Key::F10);
     let s = h.press(Key::ArrowRight);
-    let s = if s.0.undo.is_some() && h.focused() == s.0.undo { s } else { h.frame(vec![]) };
+    let s = if s.0.undo.is_some() && h.focused() == s.0.undo {
+        s
+    } else {
+        h.frame(vec![])
+    };
     assert_focus(&h, &s, s.0.undo, "first Edit entry");
     assert!(s.0.save.is_none(), "File closed when Edit opened");
     let s = h.press(Key::ArrowLeft);
-    let s = if h.focused() == s.0.save && s.0.save.is_some() { s } else { h.frame(vec![]) };
+    let s = if h.focused() == s.0.save && s.0.save.is_some() {
+        s
+    } else {
+        h.frame(vec![])
+    };
     assert_focus(&h, &s, s.0.save, "Save after moving back to File");
     // Wraps from the first menu to the last.
     let s = h.press(Key::ArrowLeft);
-    let s = if h.focused() == s.0.undo && s.0.undo.is_some() { s } else { h.frame(vec![]) };
+    let s = if h.focused() == s.0.undo && s.0.undo.is_some() {
+        s
+    } else {
+        h.frame(vec![])
+    };
     assert_focus(&h, &s, s.0.undo, "Edit after wrapping left");
 }
 
@@ -184,13 +205,24 @@ fn left_and_right_move_between_top_level_menus() {
 fn enter_activates_and_an_accessibility_click_opens_with_focus_inside() {
     let mut h = Harness::new();
     let file = h.frame(vec![]).0.file.unwrap();
-    let s = h.frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-        action: egui::accesskit::Action::Click,
-        target_tree: egui::accesskit::TreeId::ROOT,
-        target_node: file.accesskit_id(),
-        data: None,
-    })]);
-    let s = if s.0.save.is_some() && h.focused() == s.0.save { s } else { h.frame(vec![]) };
+    let s = h.frame(vec![Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: file.accesskit_id(),
+            data: None,
+        },
+    )]);
+    let s = if s.0.save.is_some() && h.focused() == s.0.save {
+        s
+    } else {
+        h.frame(vec![])
+    };
+    let s = if s.0.save.is_some() && h.focused() == s.0.save {
+        s
+    } else {
+        h.frame(vec![])
+    };
     assert_focus(&h, &s, s.0.save, "Save after an AT click on File");
     h.press(Key::Enter);
     assert_eq!(h.saved, 1, "Enter activated Save");
@@ -220,5 +252,8 @@ fn a_pointer_opened_menu_leaves_the_focus_alone() {
     let s = h.frame(vec![]);
     assert!(s.0.save.is_some(), "menu open");
     let entries = [s.0.save, s.0.power, s.0.recent, s.0.exit];
-    assert!(!entries.contains(&h.focused()), "focus not moved into the menu");
+    assert!(
+        !entries.contains(&h.focused()),
+        "focus not moved into the menu"
+    );
 }
