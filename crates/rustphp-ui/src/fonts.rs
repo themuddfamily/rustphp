@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::{self, MONO_REGULAR};
 
-/// The editor font that is always there: the bundled reference-vendor Mono.
-pub const BUNDLED_EDITOR_FONT: &str = "reference-vendor Mono";
+/// The editor font that is always there: the bundled DejaVu Sans Mono.
+pub const BUNDLED_EDITOR_FONT: &str = "DejaVu Sans Mono";
 
 const BUNDLED_EMOJI: &str = "NotoEmoji-Outline";
 
@@ -490,7 +490,7 @@ fn face_data(face: &Face, bold: bool, ligatures: bool) -> Option<FontData> {
 /// What the fonts depend on in the settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FontChoice {
-    /// Editor font family (empty or `reference-vendor Mono`: the bundled font).
+    /// Editor font family (empty or `DejaVu Sans Mono`: the bundled font).
     pub editor_family: String,
     pub editor_fallbacks: Vec<String>,
     pub console_family: String,
@@ -556,7 +556,7 @@ pub fn definitions(
             defs.font_data
                 .insert(format!("reader:{slot}"), Arc::new(data));
         }
-        // The chosen font first; reference-vendor Mono stays for the characters it lacks.
+        // The chosen font first; DejaVu Sans Mono stays for the characters it lacks.
         let key = format!("editor: {slot}");
         defs.font_data.insert(key.clone(), Arc::new(data));
         if let Some(list) = defs.families.get_mut(&FontFamily::Name(slot.into())) {
@@ -996,7 +996,7 @@ mod tests {
         let before = gsub_features(regular, 0);
         assert!(
             before.iter().any(|t| t == "calt"),
-            "reference-vendor Mono has its ligatures in calt: {before:?}"
+            "DejaVu Sans Mono has its ligatures in calt: {before:?}"
         );
         let patched = without_ligatures(regular, 0).expect("has ligatures");
         let after = gsub_features(&patched, 0);
@@ -1178,7 +1178,7 @@ mod tests {
 
     #[test]
     fn definitions_add_the_chosen_families_and_fallbacks() {
-        // Fonts on disk: the bundled reference-vendor Mono files stand in for installed fonts.
+        // Fonts on disk: the bundled DejaVu Sans Mono files stand in for installed fonts.
         let dir = std::env::temp_dir().join(format!("rustphp-fonts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut faces = Vec::new();
@@ -1245,15 +1245,15 @@ mod tests {
         assert_eq!(
             family(FontFamily::Name(MONO_REGULAR.into()))[..2],
             [
-                "editor: reference-vendorMono".to_string(),
+                "editor: DejaVuSansMono".to_string(),
                 MONO_REGULAR.to_string()
             ]
         );
         assert_eq!(
             family(FontFamily::Name(theme::MONO_BOLD.into()))[0],
-            "editor: reference-vendorMono-Bold"
+            "editor: DejaVuSansMono-Bold"
         );
-        assert_eq!(family(FontFamily::Monospace)[0], "editor: reference-vendorMono");
+        assert_eq!(family(FontFamily::Monospace)[0], "editor: DejaVuSansMono");
         assert_eq!(family(FontFamily::Proportional)[0], "ui");
         // Fallbacks come last in every family; an unreadable font is left out.
         for list in defs.families.values() {

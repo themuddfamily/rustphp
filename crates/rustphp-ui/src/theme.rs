@@ -7,40 +7,40 @@ pub mod custom;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use rustphp_highlight::Rgb;
 
-pub const MONO_REGULAR: &str = "reference-vendorMono";
-pub const MONO_BOLD: &str = "reference-vendorMono-Bold";
-pub const MONO_ITALIC: &str = "reference-vendorMono-Italic";
-pub const MONO_BOLD_ITALIC: &str = "reference-vendorMono-BoldItalic";
+pub const MONO_REGULAR: &str = "DejaVuSansMono";
+pub const MONO_BOLD: &str = "DejaVuSansMono-Bold";
+pub const MONO_ITALIC: &str = "DejaVuSansMono-Oblique";
+pub const MONO_BOLD_ITALIC: &str = "DejaVuSansMono-BoldOblique";
 
-/// The bundled reference-vendor Mono faces: `(font and family name, bold, italic, bytes)`.
+/// The bundled DejaVu Sans Mono faces: `(font and family name, bold, italic, bytes)`.
 pub const BUNDLED_MONO_FACES: [(&str, bool, bool, &[u8]); 4] = [
     (
         MONO_REGULAR,
         false,
         false,
-        include_bytes!("../assets/fonts/reference-vendorMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/DejaVuSansMono.ttf"),
     ),
     (
         MONO_BOLD,
         true,
         false,
-        include_bytes!("../assets/fonts/reference-vendorMono-Bold.ttf"),
+        include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf"),
     ),
     (
         MONO_ITALIC,
         false,
         true,
-        include_bytes!("../assets/fonts/reference-vendorMono-Italic.ttf"),
+        include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf"),
     ),
     (
         MONO_BOLD_ITALIC,
         true,
         true,
-        include_bytes!("../assets/fonts/reference-vendorMono-BoldItalic.ttf"),
+        include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf"),
     ),
 ];
 
-/// egui's default fonts plus the bundled reference-vendor Mono faces, which the
+/// egui's default fonts plus the bundled DejaVu Sans Mono faces, which the
 /// monospace family and the editor families (see [`mono_family`]) use.
 pub fn bundled_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();

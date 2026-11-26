@@ -13443,10 +13443,7 @@ impl IdeApp {
                             rustphp_core::identity::REPOSITORY_URL,
                         );
                         ui.label(crate::i18n::tr_static(
-                            "Built with egui. Fonts: reference-vendor Mono (OFL).",
-                        ));
-                        ui.label(crate::i18n::tr_static(
-                            "reference-ide is a trademark of reference-vendor s.r.o. RustPHP is not affiliated with reference-vendor.",
+                            "Built with egui. Monospace font: DejaVu Sans Mono (Bitstream Vera licence).",
                         ));
                     });
                 if open {

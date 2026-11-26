@@ -418,7 +418,7 @@ impl Default for SchemeFont {
     fn default() -> Self {
         Self {
             enabled: false,
-            family: "reference-vendor Mono".into(),
+            family: "DejaVu Sans Mono".into(),
             size: 13.0,
         }
     }
