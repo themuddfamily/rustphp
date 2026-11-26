@@ -96,3 +96,13 @@ runs `menus_and_text` (branch verify/a11y-linux2). The original 27 steps all sti
 Next fixes, by impact: (1) vendored adapter: EXPANDABLE/EXPANDED from `expanded`/`has_popup`, and the action key binding from
 `keyboard_shortcut`; (2) bounds on the editor's text runs for flat review; (3) keyboard navigation inside menus (focus into the
 popup, arrows, Escape back to the opener); (4) word starts at operator/punctuation runs.
+
+## Fix 2026-11-26 (fix/a11y-text-bounds): flat-review geometry and word boundaries
+- (2) Each painted line's AccessKit text runs now carry bounds: the line's screen rectangle in egui points, reset every frame
+  so it follows scrolling, wrapping and folding. Zoom and HiDPI come from the root transform. Single-row lines whose glyphs
+  match their source characters also get `character_positions`/`character_widths`. Scrolled-away or folded lines keep their
+  text without bounds. Test: `visible_text_runs_carry_screen_bounds_that_follow_scrolling`.
+- (4) Word starts follow source tokens: identifiers and numbers (PHP `$variables` whole), operator runs (`=`, `+=`, `->`, `<?`)
+  and single punctuation characters (`(`, `,`, `;`) are separate words, and whitespace only separates.
+  Test: `php_text_runs_split_words_at_operators_and_punctuation` (`const`, `VALUE`, `=`, `42`, `;`).
+- Not re-run under Orca yet (needs a binary build from main).
