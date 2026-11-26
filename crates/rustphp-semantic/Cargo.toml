@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: scopes, name resolution, module index, type inference"
 build = "build.rs"
+# One integration test binary (tests/semantic/main.rs) instead of one per file.
+autotests = false
 
 [features]
 default = ["python"]
@@ -37,3 +39,7 @@ unicode-normalization = "=0.1.22"
 [dev-dependencies]
 pretty_assertions.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "semantic"
+path = "tests/semantic/main.rs"
