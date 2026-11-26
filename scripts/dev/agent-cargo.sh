@@ -25,7 +25,7 @@ export CARGO_INCREMENTAL=0
 main=/root/rustphp
 build="${RUSTPHP_BUILD_DIR:-/root/.cache/rustphp-build}"
 
-run_cargo() { exec nice -n 10 taskset -c 0-23 cargo "$@"; }
+run_cargo() { exec nice -n 10 taskset -c "${RUSTPHP_CPUS:-0-23}" cargo "$@"; }
 
 # The cargo subcommand: first argument that is not an option or +toolchain.
 sub=""
@@ -68,7 +68,7 @@ marker="$(mktemp)"
 echo "cargo.sh: building $top in the build checkout $build" >&2
 cd "$build$rel"
 status=0
-nice -n 10 taskset -c 0-23 cargo "$@" || status=$?
+nice -n 10 taskset -c "${RUSTPHP_CPUS:-0-23}" cargo "$@" || status=$?
 # Files the run wrote into the build checkout are not copied back.
 written="$(find "$build" -path "$build/target" -prune -o -type f -newer "$marker" -print 2>/dev/null | head -20)"
 rm -f "$marker"
