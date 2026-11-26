@@ -183,6 +183,9 @@ def main():
     for d in ("home/.config/speech-dispatcher", "xdg", "orca-prefs", "config", "speechd-log"):
         (run / d).mkdir(parents=True, exist_ok=True)
     os.chmod(run / "xdg", 0o700)
+    # Alt+letter opens the main menus (mnemonics are off by default).
+    (run / "config" / "settings.json").write_text(
+        json.dumps({"menus": {"appearance": {"menu_mnemonics": True}}}))
     env = os.environ.copy()
     for k in ("WAYLAND_DISPLAY", "PULSE_SERVER", "PULSE_RUNTIME_PATH", "DISPLAY"):
         env.pop(k, None)
@@ -492,7 +495,8 @@ def key_bindings(acc):
 
 
 def menus_and_text(step, app, steps):
-    """AccessKit MenuBar/Menu/MenuItem roles and the editor's text Document."""
+    """AccessKit MenuBar/Menu/MenuItem roles, states, shortcuts and keyboard
+    navigation; then the editor's text Document."""
     step("focus editor before menus", ["Escape"], expect=[],
          expect_focus={"name": r"source editor"})
     bar = find_role(app, r"^menu bar$")
@@ -502,40 +506,99 @@ def menus_and_text(step, app, steps):
           bar is not None and "File" in names and "Help" in names,
           bar=bar and name_of(bar), items=items)
     file = find_role(bar, r"^menu item$", r"^File$") if bar else None
+    edit = find_role(bar, r"^menu item$", r"^Edit$") if bar else None
     before = states_of(file) if file else []
-    opened = False
-    if file is not None:
-        try:
-            opened = file.get_action_iface().do_action(0)
-        except Exception as e:
-            log("do_action failed", e)
-    rec = step("File menu opened through its AT-SPI action", [], settle=2.5, expect=[])
+    check(steps, "closed File menu item is EXPANDABLE, not EXPANDED",
+          "expandable" in before and "expanded" not in before, states=before)
+    # F10: File opens with the focus on its first entry.
+    f10 = step("F10 opens File with focus on its first entry", ["F10"], settle=2,
+               expect=[], expect_focus={"role": r"menu item"}, timeout=8)
     after = states_of(file) if file else []
+    check(steps, "open File menu item reports EXPANDED (AT-SPI state)",
+          "expanded" in after, states=after, speech=f10["speech"])
     menu = find_role(app, r"^menu$", r"^File$")
-    entries = [(role_name(a), name_of(a), key_bindings(a)) for _, a in walk(menu)][1:40] \
+    entries = [(role_name(a), name_of(a), key_bindings(a)) for _, a in walk(menu)][1:60] \
         if menu else []
-    check(steps, "open File menu: AT-SPI menu named File with menu items",
-          menu is not None and any(r == "menu item" and n == "Save" for r, n, _ in entries)
-          and any(r == "check menu item" for r, _, _ in entries),
-          opened=opened, file_states_before=before, file_states_after=after,
-          entries=entries[:25], speech=rec["speech"])
-    check(steps, "File menu item reports expanded state over AT-SPI",
-          "expanded" in after and "expanded" not in before,
-          before=before, after=after)
-    check(steps, "menu items expose keyboard shortcuts over AT-SPI",
-          any(any(k for k in kb) for _, n, kb in entries if n == "Save"),
-          save=[e for e in entries if e[1] == "Save"])
-    # Keyboard inside the open menu (Down must not edit; Tab would indent the editor).
-    tab = step("Down inside the open File menu", ["Down"], settle=1.5, expect=[],
-               timeout=4)
-    tab2 = step("Down again inside the open File menu", ["Down"], settle=1.5, expect=[],
-                timeout=4)
-    steps.append({"step": "Orca speech for keys in the open menu (informational)",
-                  "pass": True, "speech": tab["speech"] + tab2["speech"],
-                  "focus": [tab["focus"], tab2["focus"]]})
-    log("INFO menu key speech:", tab["speech"][:6], tab2["speech"][:6])
-    step("close File menu (Escape) and return to the editor", ["Escape", "sleep:0.5", "Escape"],
-         expect=[], expect_focus={"name": r"source editor"})
+    save = [e for e in entries if e[1] == "Save"]
+    check(steps, "menu items expose keyboard shortcuts as AT-SPI key bindings",
+          any("<Control>s" in k for _, _, kb in save for k in kb),
+          save=save, sample=[e for e in entries if any(e[2])][:6])
+    first = ((f10["focus"] or {}).get("name") or "")
+    down = step("Down moves to the next File entry", ["Down"], settle=1.2, expect=[],
+                expect_focus={"role": r"menu item"}, timeout=5)
+    check(steps, "Down moved the focus within the File menu",
+          (down["focus"] or {}).get("name") not in ("", first),
+          first=first, now=down["focus"], speech=down["speech"])
+    up = step("Up moves back", ["Up"], settle=1.2, expect=[],
+              expect_focus={"name": "^" + re.escape(first) + "$"} if first else None,
+              timeout=5)
+    # Walk down to Save and listen for its shortcut.
+    heard = []
+    for i in range(60):
+        if re.match(r"^Save$", (steps[-1].get("focus") or {}).get("name", "")):
+            break
+        r = step(f"seek Save #{i + 1}", ["Down"], settle=0.5, expect=[], quiet=True,
+                 timeout=2)
+        heard += r["speech"]
+    on_save = re.match(r"^Save$", (steps[-1].get("focus") or {}).get("name", "")) is not None
+    spoken = [s for s in heard[-6:]]
+    check(steps, "Orca speaks Save with its shortcut",
+          on_save and any(re.search(r"save", s, re.I) and re.search(r"ctrl|control", s, re.I)
+                          for s in spoken), spoken=spoken)
+    right = step("Right on an item moves to the Edit menu", ["Right"], settle=1.5,
+                 expect=[], expect_focus={"role": r"menu item"}, timeout=6)
+    check(steps, "Right opened Edit (EXPANDED) and closed File",
+          edit is not None and "expanded" in states_of(edit)
+          and "expanded" not in states_of(file),
+          edit=states_of(edit) if edit else None, file=states_of(file) if file else None,
+          focus=right["focus"], speech=right["speech"])
+    left = step("Left moves back to the File menu", ["Left"], settle=1.5, expect=[],
+                expect_focus={"role": r"menu item"}, timeout=6)
+    check(steps, "Left reopened File", "expanded" in states_of(file),
+          focus=left["focus"], speech=left["speech"])
+    # A submenu: Down to an entry that opens one, Right into it, Left back.
+    sub = None
+    for i in range(60):
+        f = steps[-1].get("focus") or {}
+        if "expandable" in f.get("states", []) and f.get("name") not in ("File", "Edit"):
+            sub = f.get("name")
+            break
+        step(f"seek a submenu #{i + 1}", ["Down"], settle=0.5, expect=[], quiet=True,
+             timeout=2)
+    if sub:
+        into = step("Right opens the submenu", ["Right"], settle=1.5, expect=[],
+                    expect_focus={"role": r"menu item"}, timeout=6)
+        inner = find_role(app, r"^menu$", "^" + re.escape(sub) + "$")
+        check(steps, f"Right entered submenu '{sub}'",
+              inner is not None and (into["focus"] or {}).get("name") != sub,
+              focus=into["focus"], speech=into["speech"])
+        back = step("Left closes the submenu", ["Left"], settle=1.5, expect=[],
+                    expect_focus={"name": "^" + re.escape(sub) + "$"}, timeout=6)
+        check(steps, "Left returned to the submenu opener", back["pass"],
+              focus=back["focus"], speech=back["speech"])
+        step("Right re-enters the submenu", ["Right"], settle=1.5, expect=[], timeout=4)
+        esc_sub = step("Escape closes only the submenu", ["Escape"], settle=1.5, expect=[],
+                       expect_focus={"name": "^" + re.escape(sub) + "$"}, timeout=6)
+        check(steps, "Escape in a submenu returns to its opener with File still open",
+              esc_sub["pass"] and "expanded" in states_of(file), focus=esc_sub["focus"])
+    else:
+        check(steps, "File menu has a submenu to test", False)
+    esc = step("Escape closes File and focuses its opener", ["Escape"], settle=1.5,
+               expect=[], expect_focus={"role": r"menu item", "name": r"^File$"}, timeout=6)
+    check(steps, "Escape closed File (not EXPANDED) with the focus on File",
+          esc["pass"] and "expanded" not in states_of(file), focus=esc["focus"],
+          speech=esc["speech"])
+    step("back to the editor", ["Escape", "sleep:0.5", "Escape"], expect=[],
+         expect_focus={"name": r"source editor"}, timeout=6)
+    altf = step("Alt+F opens File with focus inside", ["alt+f"], settle=2, expect=[],
+                expect_focus={"role": r"menu item"}, timeout=8)
+    check(steps, "Alt+F opened File with the focus on an entry",
+          altf["pass"] and "expanded" in states_of(file) and
+          (altf["focus"] or {}).get("name") != "File", focus=altf["focus"],
+          speech=altf["speech"])
+    step("close File again (Escape, Escape)", ["Escape", "sleep:0.5", "Escape", "sleep:0.5",
+                                              "Escape"], expect=[],
+         expect_focus={"name": r"source editor"}, timeout=6)
     # Editor document text, as Orca's flat review / say-all read it (AT-SPI Text).
     doc = find_role(app, r"document", r"^Text of ")
     info = {"doc": doc and name_of(doc), "role": doc and role_name(doc)}
@@ -563,15 +626,15 @@ def menus_and_text(step, app, steps):
     # The active tab is util.php here; switch to main.php for the PHP function.
     check(steps, "editor Document exposes PHP text by line and word over AT-SPI Text",
           "<?php" in full and any("const VALUE = 42;" in l for l in lines)
-          and "const" in words and any(w.startswith("VALUE") for w in words), **info)
+          and "const" in words and "VALUE" in words and "=" in words, **info)
     # Orca flat review (desktop layout, NumLock off): KP_Up reads the current
     # line, KP_Prior the next one, KP_Home the previous one; KP_Add is say all.
     fr = [step(f"Orca flat review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
           for k in ("KP_Up", "KP_Prior", "KP_Prior", "KP_Home")]
     spoken = [s for r in fr for s in r["speech"]]
-    steps.append({"step": "Orca flat review speech (informational)", "pass": True,
-                  "speech": spoken})
-    log("INFO flat review speech:", spoken[:12])
+    check(steps, "Orca flat review reads the source lines",
+          any(re.search(r"const\s+VALUE\s*=\s*42", s) for s in spoken)
+          and any(re.search(r"<\?php|less.*php", s, re.I) for s in spoken), speech=spoken[:16])
     step("leave flat review (Escape to editor)", ["KP_Subtract", "Escape"], expect=[],
          expect_focus={"name": r"source editor"}, timeout=5)
 
