@@ -1077,7 +1077,9 @@ mod tests {
         const ALEF: &str = "\u{FE88}";
         const PAIR: &str = "\u{FEDF}\u{FE88}";
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
+        // Drawn glyphs only (zero-width marks have an empty atlas place), in order.
         let sorted = |mut v: Vec<([u16; 2], [u16; 2])>| {
+            v.retain(|(min, max)| min != max);
             v.sort();
             v
         };

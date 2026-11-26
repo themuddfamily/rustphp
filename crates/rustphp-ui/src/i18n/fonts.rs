@@ -1329,12 +1329,14 @@ mod tests {
 
     #[test]
     fn fonts_are_read_with_their_cjk_characters() {
-        let (chars, center) = LoadedFont::inspect(MONO, 0).unwrap();
-        // DejaVu Sans Mono has no characters in the CJK blocks.
-        assert_eq!(chars.len(), 0);
-        assert!((center - 0.346).abs() < 1e-3);
-        let (symbols, _) = LoadedFont::inspect(EMOJI, 0).unwrap();
-        assert!(symbols.contains('㊙') && symbols.contains('〽') && !symbols.contains('中'));
+        // DejaVu Sans Mono has no characters in the CJK blocks: no fallback.
+        assert_eq!(
+            LoadedFont::inspect(MONO, 0).err().as_deref(),
+            Some("no Chinese, Japanese or Korean characters")
+        );
+        let (chars, center) = LoadedFont::inspect(EMOJI, 0).unwrap();
+        assert!(chars.contains('㊙') && chars.contains('〽') && !chars.contains('中'));
+        assert_eq!(Some(center), vertical_center(EMOJI, 0));
         assert!(
             LoadedFont::inspect(b"not a font", 0).is_err(),
             "egui would panic on it"
@@ -1344,13 +1346,13 @@ mod tests {
             PathBuf::from("/fonts/mono.ttf"),
             0,
             "ja",
-            MONO,
+            EMOJI,
             chars,
             center,
         );
         assert_eq!(
             (font.key(), font.data.len()),
-            ((PathBuf::from("/fonts/mono.ttf"), 0), MONO.len())
+            ((PathBuf::from("/fonts/mono.ttf"), 0), EMOJI.len())
         );
     }
 
