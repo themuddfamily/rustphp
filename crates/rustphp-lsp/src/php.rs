@@ -1027,3 +1027,85 @@ mod phpdoc_depth_tests {
         assert_eq!(state.inspection_options().exception_call_depth(), 64);
     }
 }
+
+#[cfg(test)]
+mod overlay_tests {
+    //! Open-document overlays under concurrent requests and project reloads.
+    use super::*;
+
+    fn doc(path: &Path, version: i32, text: &str) -> HashMap<PathBuf, Doc> {
+        let uri = paths::uri_from_path(path).unwrap();
+        HashMap::from([(
+            path.to_path_buf(),
+            Doc::new(uri, path.to_path_buf(), version, "php", text.to_string()),
+        )])
+    }
+
+    fn project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Helper.php");
+        std::fs::write(&path, "<?php // on disk\n").unwrap();
+        std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
+        (dir, path)
+    }
+
+    fn text(state: &PhpState, docs: &HashMap<PathBuf, Doc>, path: &Path) -> String {
+        state
+            .db(docs)
+            .text(path)
+            .map(|t| t.to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn an_older_snapshot_never_replaces_newer_unsaved_text() {
+        let (_dir, path) = project();
+        let state = PhpState::new(PhpStyle::default(), None);
+        state.document_opened(&path);
+        let v1 = doc(&path, 1, "<?php // v1\n");
+        let v2 = doc(&path, 2, "<?php // v2 unsaved\n");
+        assert_eq!(text(&state, &v1, &path), "<?php // v1\n");
+        assert_eq!(text(&state, &v2, &path), "<?php // v2 unsaved\n");
+        // A worker dispatched before didChange runs afterwards.
+        assert_eq!(text(&state, &v1, &path), "<?php // v2 unsaved\n");
+    }
+
+    #[test]
+    fn a_project_reload_between_did_change_and_a_request_keeps_unsaved_text() {
+        let (dir, path) = project();
+        let state = PhpState::new(PhpStyle::default(), None);
+        state.document_opened(&path);
+        let v1 = doc(&path, 1, "<?php // v1\n");
+        let v2 = doc(&path, 2, "<?php namespace Library; class Helper {}\n");
+        text(&state, &v1, &path);
+        text(&state, &v2, &path);
+        // The background index load finishes between didChange and the request.
+        state.load_project(dir.path(), &rustphp_settings::Settings::default());
+        // Any request, even one holding the older snapshot or none, sees v2.
+        assert_eq!(
+            text(&state, &v1, &path),
+            "<?php namespace Library; class Helper {}\n"
+        );
+        assert_eq!(
+            text(&state, &HashMap::new(), &path),
+            "<?php namespace Library; class Helper {}\n"
+        );
+    }
+
+    #[test]
+    fn closed_documents_read_from_disk_and_reopen_with_new_versions() {
+        let (dir, path) = project();
+        let state = PhpState::new(PhpStyle::default(), None);
+        state.load_project(dir.path(), &rustphp_settings::Settings::default());
+        state.document_opened(&path);
+        let v3 = doc(&path, 3, "<?php // unsaved\n");
+        text(&state, &v3, &path);
+        state.document_closed(&path, 3);
+        // A late worker with the pre-close snapshot does not reopen it.
+        assert_eq!(text(&state, &v3, &path), "<?php // on disk\n");
+        // Reopened: versions start over.
+        state.document_opened(&path);
+        let reopened = doc(&path, 1, "<?php // reopened\n");
+        assert_eq!(text(&state, &reopened, &path), "<?php // reopened\n");
+    }
+}
