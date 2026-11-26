@@ -447,8 +447,7 @@ fn infection_reports_escaped_mutants_and_msi() {
         configuration: Some(configuration),
         ..Default::default()
     };
-    let (results, summary, events, command) =
-        run(Framework::Infection, &root, &[], Some(options));
+    let (results, summary, events, command) = run(Framework::Infection, &root, &[], Some(options));
     assert!(command.contains("--configuration="), "{command}");
     assert_eq!(
         results,

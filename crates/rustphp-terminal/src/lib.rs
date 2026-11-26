@@ -295,9 +295,9 @@ fn poll_retiring(owner: Option<u64>) -> Vec<String> {
             && owners[index].thread.is_finished()
         {
             let _ = owners.swap_remove(index).thread.join();
-        } else if owner.is_some_and(|owner| {
-            owners[index].state.owner.load(Ordering::Acquire) != owner
-        }) {
+        } else if owner
+            .is_some_and(|owner| owners[index].state.owner.load(Ordering::Acquire) != owner)
+        {
             index += 1;
         } else {
             pending.push(format!(
@@ -838,13 +838,18 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let _ = wait.recv();
         });
-        super::RETIRING.lock().push(super::RetainedWaiter { state: state.clone(), thread });
+        super::RETIRING.lock().push(super::RetainedWaiter {
+            state: state.clone(),
+            thread,
+        });
         let ours = |list: Vec<String>| list.iter().any(|s| s.starts_with("fixture-retirement"));
         assert!(ours(super::poll_retiring_terminals_of(mine)));
         assert!(!ours(super::poll_retiring_terminals_of(other)));
         assert!(ours(super::poll_retiring_terminals()));
         // Once retired it is reaped for everybody.
-        state.complete.store(true, std::sync::atomic::Ordering::Release);
+        state
+            .complete
+            .store(true, std::sync::atomic::Ordering::Release);
         drop(release);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while ours(super::poll_retiring_terminals()) {
