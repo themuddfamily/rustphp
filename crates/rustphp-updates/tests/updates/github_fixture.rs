@@ -6,7 +6,7 @@ use rustphp_updates::{
     Version,
 };
 
-const FIXTURE: &str = include_str!("fixtures/github-releases.json");
+const FIXTURE: &str = include_str!("../fixtures/github-releases.json");
 
 #[test]
 fn parses_the_recorded_release_list() {

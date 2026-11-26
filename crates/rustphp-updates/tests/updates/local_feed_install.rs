@@ -8,7 +8,7 @@
 //! RUSTPHP_ACCEPTANCE_UPDATE_REPOSITORY=https://127.0.0.1:18443/acme/rustphp \
 //! RUSTPHP_ACCEPTANCE_UPDATE_TARGET=/path/to/installed/rustphp \
 //! RUSTPHP_ACCEPTANCE_UPDATE_STAGE=/path/to/staging-dir \
-//! SSL_CERT_FILE=ca.pem cargo test -p rustphp-updates --test local_feed_install -- --ignored
+//! SSL_CERT_FILE=ca.pem cargo test -p rustphp-updates --test updates -- --ignored local_feed_install::
 //! ```
 //!
 //! The test fetches the release list over the network, picks this platform's archive,

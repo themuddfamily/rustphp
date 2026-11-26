@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: update checks against GitHub Releases (versions, release channels, platform downloads, CHANGELOG sections, daily scheduling)"
+autotests = false
 
 [dependencies]
 log.workspace = true
@@ -19,3 +20,7 @@ ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 [target.'cfg(windows)'.dependencies]
 # GetCurrentPackageFullName: MSIX package identity (Microsoft Store installs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx"] }
+
+[[test]]
+name = "updates"
+path = "tests/updates/main.rs"
