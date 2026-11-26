@@ -140,3 +140,38 @@ serialised by cargo's target lock, so nothing is lost in parallelism. Every agen
 must use the same build dir: building directly in a worktree or the main checkout
 against the same target brings the reuse problem back. Paths in panics and
 debuginfo then point into the build checkout (same relative layout).
+
+## Dynamic linking for tests (evaluated, not adopted)
+
+Prototype (commit f7346d0e, reverted): a `rustphp-dylib` crate (`crate-type = ["dylib"]`,
+the bevy `dynamic_linking` pattern) re-exporting the UI's heaviest third-party crates
+(eframe/egui, image, resvg, ureq, regex, serde_json, notify, ignore, chrono, toml,
+similar, crossbeam, parking_lot, pulldown-cmark), linked by rustphp-ui under a
+`dynamic-linking` dev feature. std then links dynamically as well.
+
+| Build (rustphp-ui lib tests, current profile) | Size |
+|---|---|
+| static | 308 MB |
+| dynamic-linking | 276 MB (−32 MB, −10%), plus `librustphp_dylib.so` 75 MB built once |
+
+Why so little: of the ~162 MB of sized code in a UI test binary, ~50 MB is workspace
+code and ~45 MB is `core`/`alloc`/`std`, mostly generic instantiations for workspace
+types. Those stay in every binary whatever is shared. Only part of the ~67 MB of
+third-party code moves into the library.
+
+Costs:
+- Every direct run needs `LD_LIBRARY_PATH` with `target/debug/deps` and the toolchain's
+  `lib/rustlib/<triple>/lib` (for `libstd-*.so`). `cargo test`/`run` set it; scripts and
+  the Xvfb smoke runs that start binaries directly do not.
+- Tests that re-execute their own binary with a cleared environment break
+  (`plugin_host::tests::plugin_tools_get_their_exact_paths`: "librustphp_dylib.so: cannot
+  open shared object file"). 2232 of 2233 UI tests passed.
+- Feature unification must keep the dylib's dependency features identical to the
+  UI's, or rustc refuses to link two copies.
+
+With one test executable per crate, only a few executables link the UI (its lib
+tests, its integration tests, the binary, the CLI). The saving (~30 MB each) about
+equals the shared library's 75 MB. `-C prefer-dynamic` for std alone saves less still
+(std's own code is a few MB; its generics are instantiated per binary).
+Recommendation: keep static linking; test consolidation and the split, compressed
+DWARF are the effective levers.
