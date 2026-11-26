@@ -276,7 +276,10 @@ mod tests {
         }
         assert!(script.contains("<string>public.php-script</string>"));
         assert!(script.contains("<string>public.json</string>"));
-        assert!(!script.contains("python"));
+        // No Python document types (the build itself may run python3 tools).
+        assert!(!script.contains("public.python-script"));
+        assert!(!script.contains("<string>py</string>"));
+        assert!(!script.contains("<string>pyw</string>"));
     }
 
     #[test]
