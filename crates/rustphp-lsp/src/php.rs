@@ -41,7 +41,9 @@ pub struct PhpState {
     action_root: RwLock<Option<PathBuf>>,
     presentation: RwLock<crate::php_presentation::Options>,
     load_lock: Mutex<()>,
-    overlays: Mutex<std::collections::HashSet<PathBuf>>,
+    /// The open PHP documents applied as overlays to `db` (and re-applied to
+    /// every rebuilt database): the newest text each request has seen, by version.
+    overlays: Mutex<Overlays>,
     project: RwLock<Option<Arc<ProjectIndex>>>,
     db: RwLock<Arc<PhpDb>>,
     files: RwLock<Vec<PathBuf>>,
@@ -52,6 +54,16 @@ pub struct PhpState {
     cache_dir: Option<PathBuf>,
     /// path → (content hash, index generation, diagnostics).
     diagnostics: Mutex<HashMap<PathBuf, CachedDiagnostics>>,
+}
+
+/// Open-document overlays shared by the request workers.
+#[derive(Default)]
+struct Overlays {
+    /// path → (document version, text) currently applied to the database.
+    open: HashMap<PathBuf, (i32, String)>,
+    /// Documents closed since they were last opened, with their last version:
+    /// a request that still holds an older snapshot must not reopen them.
+    closed: HashMap<PathBuf, i32>,
 }
 
 /// (content hash, index generation, published diagnostics).
@@ -193,30 +205,64 @@ impl PhpState {
         if effective.load_project_code_style(root).is_ok() {
             *self.style.write() = effective.code_style.php.clone();
         }
-        *self.db.write() = db;
-        self.overlays.lock().clear();
+        {
+            // Open documents keep their unsaved text in the new database:
+            // re-apply the overlays before any request can see it.
+            let overlays = self.overlays.lock();
+            for (path, (_, text)) in &overlays.open {
+                db.set_overlay(path.clone(), text);
+            }
+            *self.db.write() = db;
+        }
         *self.files.write() = files;
         *self.roots.write() = roots;
         *self.project.write() = Some(Arc::new(index));
         *self.generation.write() += 1;
     }
 
-    /// The database with the open PHP documents as overlays.
-    fn db(&self, docs: &HashMap<PathBuf, Doc>) -> Arc<PhpDb> {
-        let db = self.db.read().clone();
+    /// A document was opened (again): its versions start over.
+    pub fn document_opened(&self, path: &Path) {
+        self.overlays.lock().closed.remove(path);
+    }
+
+    /// A document was closed: the database reads it from disk again.
+    pub fn document_closed(&self, path: &Path, version: i32) {
         let mut overlays = self.overlays.lock();
-        overlays.retain(|path| {
-            if docs.contains_key(path) {
-                true
-            } else {
-                db.remove_overlay(path);
-                false
-            }
-        });
+        if overlays.open.remove(path).is_some() {
+            self.db.read().remove_overlay(path);
+        }
+        overlays.closed.insert(path.to_path_buf(), version);
+    }
+
+    /// The database with the open PHP documents as overlays.
+    ///
+    /// Workers run requests with the document snapshot of their dispatch, and
+    /// share one database. A snapshot only ever moves an overlay forward (a
+    /// newer version of the document). A request still running on an older
+    /// snapshot therefore cannot replace the unsaved text a newer request has
+    /// applied, and cannot reopen a document closed since. Project reloads keep
+    /// the overlays (see [`PhpState::load_project`]).
+    fn db(&self, docs: &HashMap<PathBuf, Doc>) -> Arc<PhpDb> {
+        let mut overlays = self.overlays.lock();
+        let db = self.db.read().clone();
         for (path, doc) in docs {
-            if is_php(path) {
+            if !is_php(path) {
+                continue;
+            }
+            if overlays.closed.get(path).is_some_and(|v| doc.version <= *v) {
+                continue;
+            }
+            let newer = match overlays.open.get(path) {
+                Some((version, text)) => {
+                    doc.version > *version || (doc.version == *version && text != doc.text())
+                }
+                None => true,
+            };
+            if newer {
                 db.set_overlay(path.clone(), doc.text());
-                overlays.insert(path.clone());
+                overlays
+                    .open
+                    .insert(path.clone(), (doc.version, doc.text().to_string()));
             }
         }
         db
@@ -979,5 +1025,87 @@ mod phpdoc_depth_tests {
         settings.inspections.php_doc_throws_depth = u32::MAX;
         state.apply_inspection_settings(&settings);
         assert_eq!(state.inspection_options().exception_call_depth(), 64);
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    //! Open-document overlays under concurrent requests and project reloads.
+    use super::*;
+
+    fn doc(path: &Path, version: i32, text: &str) -> HashMap<PathBuf, Doc> {
+        let uri = paths::uri_from_path(path).unwrap();
+        HashMap::from([(
+            path.to_path_buf(),
+            Doc::new(uri, path.to_path_buf(), version, "php", text.to_string()),
+        )])
+    }
+
+    fn project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Helper.php");
+        std::fs::write(&path, "<?php // on disk\n").unwrap();
+        std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
+        (dir, path)
+    }
+
+    fn text(state: &PhpState, docs: &HashMap<PathBuf, Doc>, path: &Path) -> String {
+        state
+            .db(docs)
+            .text(path)
+            .map(|t| t.to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn an_older_snapshot_never_replaces_newer_unsaved_text() {
+        let (_dir, path) = project();
+        let state = PhpState::new(PhpStyle::default(), None);
+        state.document_opened(&path);
+        let v1 = doc(&path, 1, "<?php // v1\n");
+        let v2 = doc(&path, 2, "<?php // v2 unsaved\n");
+        assert_eq!(text(&state, &v1, &path), "<?php // v1\n");
+        assert_eq!(text(&state, &v2, &path), "<?php // v2 unsaved\n");
+        // A worker dispatched before didChange runs afterwards.
+        assert_eq!(text(&state, &v1, &path), "<?php // v2 unsaved\n");
+    }
+
+    #[test]
+    fn a_project_reload_between_did_change_and_a_request_keeps_unsaved_text() {
+        let (dir, path) = project();
+        let state = PhpState::new(PhpStyle::default(), None);
+        state.document_opened(&path);
+        let v1 = doc(&path, 1, "<?php // v1\n");
+        let v2 = doc(&path, 2, "<?php namespace Library; class Helper {}\n");
+        text(&state, &v1, &path);
+        text(&state, &v2, &path);
+        // The background index load finishes between didChange and the request.
+        state.load_project(dir.path(), &rustphp_settings::Settings::default());
+        // Any request, even one holding the older snapshot or none, sees v2.
+        assert_eq!(
+            text(&state, &v1, &path),
+            "<?php namespace Library; class Helper {}\n"
+        );
+        assert_eq!(
+            text(&state, &HashMap::new(), &path),
+            "<?php namespace Library; class Helper {}\n"
+        );
+    }
+
+    #[test]
+    fn closed_documents_read_from_disk_and_reopen_with_new_versions() {
+        let (dir, path) = project();
+        let state = PhpState::new(PhpStyle::default(), None);
+        state.load_project(dir.path(), &rustphp_settings::Settings::default());
+        state.document_opened(&path);
+        let v3 = doc(&path, 3, "<?php // unsaved\n");
+        text(&state, &v3, &path);
+        state.document_closed(&path, 3);
+        // A late worker with the pre-close snapshot does not reopen it.
+        assert_eq!(text(&state, &v3, &path), "<?php // on disk\n");
+        // Reopened: versions start over.
+        state.document_opened(&path);
+        let reopened = doc(&path, 1, "<?php // reopened\n");
+        assert_eq!(text(&state, &reopened, &path), "<?php // reopened\n");
     }
 }
