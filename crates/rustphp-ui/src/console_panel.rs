@@ -1627,10 +1627,13 @@ mod tests {
     /// the selected name instead of starting a new line.
     #[test]
     fn the_completion_list_floats_over_the_console() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustphp-console-panel-popup-{}",
-            std::process::id()
-        ));
+        // Declared before the console/process so it is removed after them
+        // (they write into the directory until they stop).
+        let temporary = tempfile::Builder::new()
+            .prefix("rustphp-console-panel-popup-")
+            .tempdir()
+            .unwrap();
+        let dir = temporary.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let mut console = PythonConsole::default();
         console.start(Path::new("python3"), &dir, &[], &dir);
@@ -1755,8 +1758,13 @@ mod tests {
     /// typing on narrows it.
     #[test]
     fn typing_a_dot_lists_the_attributes() {
-        let dir =
-            std::env::temp_dir().join(format!("rustphp-console-panel-dot-{}", std::process::id()));
+        // Declared before the console/process so it is removed after them
+        // (they write into the directory until they stop).
+        let temporary = tempfile::Builder::new()
+            .prefix("rustphp-console-panel-dot-")
+            .tempdir()
+            .unwrap();
+        let dir = temporary.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let mut console = PythonConsole::default();
         console.start(Path::new("python3"), &dir, &[], &dir);
@@ -1839,8 +1847,13 @@ mod tests {
 
     #[test]
     fn editor_code_is_echoed_and_runs_as_a_fragment() {
-        let dir =
-            std::env::temp_dir().join(format!("rustphp-console-panel-{}", std::process::id()));
+        // Declared before the console/process so it is removed after them
+        // (they write into the directory until they stop).
+        let temporary = tempfile::Builder::new()
+            .prefix("rustphp-console-panel-")
+            .tempdir()
+            .unwrap();
+        let dir = temporary.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("job.py"),
@@ -1896,10 +1909,13 @@ mod tests {
 
     #[test]
     fn the_tool_window_starts_the_console_once() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustphp-console-panel-start-{}",
-            std::process::id()
-        ));
+        // Declared before the console/process so it is removed after them
+        // (they write into the directory until they stop).
+        let temporary = tempfile::Builder::new()
+            .prefix("rustphp-console-panel-start-")
+            .tempdir()
+            .unwrap();
+        let dir = temporary.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = PythonConsole::default();
         assert!(
@@ -1934,8 +1950,13 @@ mod tests {
 
     #[test]
     fn results_only_affect_the_typed_input_they_answer() {
-        let dir =
-            std::env::temp_dir().join(format!("rustphp-console-panel-ids-{}", std::process::id()));
+        // Declared before the console/process so it is removed after them
+        // (they write into the directory until they stop).
+        let temporary = tempfile::Builder::new()
+            .prefix("rustphp-console-panel-ids-")
+            .tempdir()
+            .unwrap();
+        let dir = temporary.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = PythonConsole::default();
         c.start(Path::new("python3"), &dir, &[], &dir);

@@ -58,7 +58,9 @@ sleep "$settle"
 
 # Known shared caches: one fixed directory reused by every run (stubs unpacked
 # once per stubs commit), not a per-test leak. LEAK_ALLOW overrides the list.
-allow="${LEAK_ALLOW-rustphp-php-stubs}"
+# behat_gherkin_cache / behat_rerun_cache: Behat's own fixed-name caches in
+# sys_get_temp_dir() (real-Behat UI tests run the tool with the inherited TMPDIR).
+allow="${LEAK_ALLOW-rustphp-php-stubs behat_gherkin_cache behat_rerun_cache}"
 mapfile -t leftovers < <(
     find "$isolated" -mindepth 1 -maxdepth 1 | sort | while read -r entry; do
         name=$(basename "$entry")

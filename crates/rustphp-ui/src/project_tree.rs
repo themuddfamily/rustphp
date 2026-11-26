@@ -2601,7 +2601,7 @@ mod tests {
     fn php_tree_shows_composer_libraries_without_python_stub_roots() {
         let root = PathBuf::from("/php-project");
         let vendor = root.join("vendor");
-        let mut tree = ProjectTree::new(root.clone());
+        let mut tree = ProjectTree::new(root.path.clone());
         tree.scratches_dir = None;
         tree.options.view = "Project".into();
         tree.options.show_libraries = true;
@@ -2758,9 +2758,33 @@ mod tests {
 
     /// `proj/{pkg/{a.py, b.py}, dnd.py, hints.py, main.py, shapes.py}` with
     /// the root expanded and `pkg` collapsed (no scratches node).
-    fn project(name: &str) -> (PathBuf, ProjectTree) {
-        let root = std::env::temp_dir().join(format!("rustphp-tree-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    /// The temporary project root; removed when dropped (also by tests that
+    /// do not remove it themselves, or that panic).
+    struct Root {
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+    impl std::ops::Deref for Root {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.path
+        }
+    }
+    impl AsRef<Path> for Root {
+        fn as_ref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    fn project(name: &str) -> (Root, ProjectTree) {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("rustphp-tree-{name}-"))
+            .tempdir()
+            .unwrap();
+        let root = Root {
+            path: dir.path().to_path_buf(),
+            _dir: dir,
+        };
         std::fs::create_dir_all(root.join("pkg")).unwrap();
         for f in [
             "pkg/a.py",
