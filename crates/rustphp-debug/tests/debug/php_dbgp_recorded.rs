@@ -11,7 +11,7 @@
 //! backend's command sequence:
 //!
 //! ```text
-//! RUSTPHP_RECORD_DBGP=1 cargo test -p rustphp-debug --test php_dbgp_recorded record
+//! RUSTPHP_RECORD_DBGP=1 cargo test -p rustphp-debug --test debug php_dbgp_recorded::record
 //! ```
 
 use std::collections::{HashMap, VecDeque};

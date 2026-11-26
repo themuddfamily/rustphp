@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: shared DAP client and optional debugpy backend"
+autotests = false
 
 [features]
 default = []
@@ -31,3 +32,7 @@ roxmltree = "0.21.1"
 [dev-dependencies]
 tempfile.workspace = true
 which.workspace = true
+
+[[test]]
+name = "debug"
+path = "tests/debug/main.rs"
