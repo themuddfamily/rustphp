@@ -283,13 +283,16 @@ fn text_position(lines: &[LineRuns], first: usize, line: usize, col: usize) -> T
 
 /// Exposes the document text around the viewport as a read-only Document of
 /// text runs owned by the editor (see the module docs).
+/// Character positions and widths of one text run.
+type CharacterGeometry = (Vec<f32>, Vec<f32>);
+
 /// The bounds of run `chunk` of exposed line `lines[index]` (document line
 /// `line`), with its character positions and widths when they are known.
 fn run_geometry(
     runs: &LineRuns,
     chunk: usize,
     geometry: &LineGeometry,
-) -> (egui::Rect, Option<(Vec<f32>, Vec<f32>)>) {
+) -> (egui::Rect, Option<CharacterGeometry>) {
     let Some(columns) = geometry
         .columns
         .as_ref()

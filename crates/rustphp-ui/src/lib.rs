@@ -10,7 +10,6 @@
 pub const PYTHON: bool = cfg!(feature = "python");
 
 pub mod a11y;
-mod menu_keyboard;
 mod accessibility_announcements;
 mod accessibility_palette;
 mod accessibility_policy;
@@ -63,6 +62,7 @@ pub mod learn_panel;
 pub mod macos_open;
 pub mod markdown_view;
 mod markdown_workspace;
+mod menu_keyboard;
 pub mod merge_tool;
 pub mod nav_history;
 pub mod netsec;

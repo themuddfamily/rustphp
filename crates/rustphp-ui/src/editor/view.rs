@@ -3718,7 +3718,11 @@ fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
 /// The painted rectangle of a laid-out line and, for one plain row whose
 /// glyphs are exactly its source characters, the screen x of every column.
-fn a11y_line_geometry(state: &EditorState, ll: &LineLayout, line_h: f32) -> super::accessibility::LineGeometry {
+fn a11y_line_geometry(
+    state: &EditorState,
+    ll: &LineLayout,
+    line_h: f32,
+) -> super::accessibility::LineGeometry {
     let size = ll.galley.size();
     let rect = Rect::from_min_size(ll.origin, Vec2::new(size.x, size.y.max(line_h)));
     let columns = (ll.map.is_none() && ll.visual.is_none() && ll.galley.rows.len() == 1)
@@ -3731,13 +3735,22 @@ fn a11y_line_geometry(state: &EditorState, ll: &LineLayout, line_h: f32) -> supe
                 return None;
             }
             let base = ll.origin.x + row.pos.x;
-            let mut xs: Vec<f32> = glyphs[..source.len()].iter().map(|g| base + g.pos.x).collect();
-            let end = glyphs[..source.len()].last().map_or(base, |g| base + g.pos.x + g.advance_width);
+            let mut xs: Vec<f32> = glyphs[..source.len()]
+                .iter()
+                .map(|g| base + g.pos.x)
+                .collect();
+            let end = glyphs[..source.len()]
+                .last()
+                .map_or(base, |g| base + g.pos.x + g.advance_width);
             xs.push(end);
             Some(xs)
         })
         .flatten();
-    super::accessibility::LineGeometry { line: ll.line, rect, columns }
+    super::accessibility::LineGeometry {
+        line: ll.line,
+        rect,
+        columns,
+    }
 }
 
 /// Rectangles (relative to the line origin) covering source char columns

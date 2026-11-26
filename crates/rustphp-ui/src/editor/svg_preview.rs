@@ -233,9 +233,7 @@ mod tests {
     use super::*;
     fn fonts() -> Arc<usvg::fontdb::Database> {
         let mut database = usvg::fontdb::Database::new();
-        database.load_font_data(
-            include_bytes!("../../assets/fonts/DejaVuSansMono.ttf").to_vec(),
-        );
+        database.load_font_data(include_bytes!("../../assets/fonts/DejaVuSansMono.ttf").to_vec());
         Arc::new(database)
     }
     fn svg(body: &str) -> String {
