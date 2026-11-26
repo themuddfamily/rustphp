@@ -2601,7 +2601,7 @@ mod tests {
     fn php_tree_shows_composer_libraries_without_python_stub_roots() {
         let root = PathBuf::from("/php-project");
         let vendor = root.join("vendor");
-        let mut tree = ProjectTree::new(root.path.clone());
+        let mut tree = ProjectTree::new(root.clone());
         tree.scratches_dir = None;
         tree.options.view = "Project".into();
         tree.options.show_libraries = true;
@@ -2796,7 +2796,7 @@ mod tests {
         ] {
             std::fs::write(root.join(f), "x = 1\n").unwrap();
         }
-        let mut tree = ProjectTree::new(root.clone());
+        let mut tree = ProjectTree::new(root.path.clone());
         tree.scratches_dir = None;
         (root, tree)
     }
