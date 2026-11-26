@@ -591,8 +591,9 @@ mod tests {
     use super::super::extract::scan;
     use super::*;
 
-    const SRC: &str = &crate::php::stubs::expand_stub_names(
-        r#"<?php
+    static SRC: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        crate::php::stubs::expand_stub_names(
+            r#"<?php
 namespace App\Http;
 
 use Illuminate\Foundation\Http\FormRequest as Base;
@@ -633,7 +634,8 @@ $anonymous = new class extends Base { public function inner() {} };
 echo Request::class;
 namespace Other { class X {} }
 "#,
-    );
+        )
+    });
 
     #[test]
     fn mentions_and_todos() {
@@ -746,8 +748,8 @@ class Holder {}
 
     #[test]
     fn same_symbols_as_the_token_scanner() {
-        let ours = parse_scan(SRC);
-        let theirs = scan(SRC);
+        let ours = parse_scan(&SRC);
+        let theirs = scan(&SRC);
         // The token scanner collects declarations only (no mentions/TODOs).
         assert_eq!(ours.symbols, theirs.symbols);
         assert_eq!(ours.namespaces, theirs.namespaces);

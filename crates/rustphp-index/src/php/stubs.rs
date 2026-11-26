@@ -56,7 +56,10 @@ pub fn provenance_text() -> std::io::Result<String> {
         .into_iter()
         .find(|(path, _)| path == "THIRD_PARTY_REVISION")
         .ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "stubs archive has no provenance")
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "stubs archive has no provenance",
+            )
         })?;
     String::from_utf8(data)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
