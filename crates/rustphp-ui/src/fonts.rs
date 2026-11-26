@@ -998,8 +998,8 @@ mod tests {
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
         let before = gsub_features(regular, 0);
         assert!(
-            before.iter().any(|t| t == "calt"),
-            "DejaVu Sans Mono has its ligatures in calt: {before:?}"
+            before.iter().any(|t| t == "liga") && before.iter().any(|t| t == "dlig"),
+            "DejaVu Sans Mono has liga and dlig ligatures: {before:?}"
         );
         let patched = without_ligatures(regular, 0).expect("has ligatures");
         let after = gsub_features(&patched, 0);
@@ -1071,20 +1071,29 @@ mod tests {
 
     #[test]
     fn without_ligatures_the_shaper_draws_plain_glyphs() {
+        // The bundled font's `liga` joins lam (U+FEDF) and alef with hamza
+        // below (U+FE88) into the lam-alef ligature (U+FEF9).
+        const LAM: &str = "\u{FEDF}";
+        const ALEF: &str = "\u{FE88}";
+        const PAIR: &str = "\u{FEDF}\u{FE88}";
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
-        let g = glyphs(regular, &["-", ">", "->"]);
+        let sorted = |mut v: Vec<([u16; 2], [u16; 2])>| {
+            v.sort();
+            v
+        };
+        let g = glyphs(regular, &[LAM, ALEF, PAIR]);
         assert_ne!(
-            (g[2][0], g[2][1]),
-            (g[0][0], g[1][0]),
-            "with ligatures, '->' is drawn as an arrow"
+            sorted(g[2].clone()),
+            sorted(vec![g[0][0], g[1][0]]),
+            "with ligatures the pair is drawn as one lam-alef glyph"
         );
         let patched: &'static [u8] =
             Box::leak(without_ligatures(regular, 0).unwrap().into_boxed_slice());
-        let g = glyphs(patched, &["-", ">", "->"]);
+        let g = glyphs(patched, &[LAM, ALEF, PAIR]);
         assert_eq!(
-            (g[2][0], g[2][1]),
-            (g[0][0], g[1][0]),
-            "without them it is a plain '-' and '>'"
+            sorted(g[2].clone()),
+            sorted(vec![g[0][0], g[1][0]]),
+            "without them it is the plain lam and alef"
         );
     }
 
