@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: TextMate grammar support (tmLanguage JSON / XML plist loading, Oniguruma-to-regex translation, line tokenizer, scope-to-highlight mapping)"
+autotests = false
 
 [dependencies]
 regex.workspace = true
@@ -14,3 +15,7 @@ log.workspace = true
 
 [dev-dependencies]
 rustphp-highlight.workspace = true
+
+[[test]]
+name = "textmate"
+path = "tests/textmate/main.rs"
