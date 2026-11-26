@@ -1,7 +1,7 @@
 //! The deployment workflow through the public API, as the UI drives it, with a local
 //! (mounted) folder as the server.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

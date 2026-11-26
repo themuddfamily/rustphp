@@ -5,7 +5,7 @@
 //! escaping. Parts whose tools are not installed are skipped with a note.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

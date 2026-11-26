@@ -3,7 +3,7 @@
 //! The server implements just what curl uses: login, `PWD`/`CWD`/`MKD`/`RMD`/`DELE`,
 //! `EPSV`/`PASV`, `STOR`/`RETR`/`SIZE`/`MDTM`/`MFMT`, `LIST` and (optionally) `MLSD`.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
