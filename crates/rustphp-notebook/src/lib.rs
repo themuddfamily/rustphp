@@ -43,6 +43,7 @@
 //! # Ok::<(), anyhow::Error>(())
 //! ```
 
+#![cfg(feature = "python")]
 mod model;
 mod percent;
 mod runner;

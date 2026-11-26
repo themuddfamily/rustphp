@@ -1,4 +1,5 @@
 //! Notebook workspace contracts; pure fixtures never start a process, kernel, or server.
+#![cfg(feature = "python")]
 use rustphp_notebook::{new_notebook, virtual_file::VirtualFile, Cell, Connection, Output};
 #[test]
 fn utf8_cell_boundaries_preserve_cross_cell_python_offsets_and_magic_lines() {

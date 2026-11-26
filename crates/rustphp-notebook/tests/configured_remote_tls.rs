@@ -1,4 +1,5 @@
 //! Real owned Jupyter Server HTTPS/WSS acceptance; explicitly run alone on Linux.
+#![cfg(feature = "python")]
 #![cfg(target_os = "linux")]
 use rustphp_notebook::{Cell, CellRunner, Connection, KernelState, Notebook, Output};
 use std::os::unix::process::CommandExt;
