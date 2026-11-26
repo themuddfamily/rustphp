@@ -439,6 +439,17 @@ listed embedded resources and vendored GUI sources. Update it with
 texts fail rather than producing an incomplete bundle. This is separate from
 the Cargo dependency license/advisory gate.
 
+Packages do not ship the tracked file as is: licence and provenance files that
+travel inside a bundled archive (the PHP stubs archive under
+`crates/rustphp-index/` carries its own `LICENSE` and revision file) are left out
+of the tracked file, which only points at the archive. Every package build runs
+`python3 packaging/update-notices.py --packaged [OUT]` (default
+`packaging/generated/THIRD-PARTY-NOTICES.txt`, ignored by Git) to write the full
+notices — the tracked text plus those archive members — and installs that file
+as `THIRD-PARTY-NOTICES.txt`. The Windows scripts call it through
+`packaging/windows/notices.ps1` (needs `python3`, `python` or `py -3`). Self-tests:
+`python3 packaging/test_update_notices.py`.
+
 The archive/Windows installers ship the file beside the executable; macOS
 ships it in `RustPHP.app/Contents/Resources`; Linux native packages, AppImage,
 Snap, Flatpak and user-prefix installs ship it in `share/doc/rustphp` under their
