@@ -9,6 +9,9 @@ build = "build.rs"
 
 [features]
 default = ["python"]
+# Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
+# not by `cargo test`. Use `--features dev-examples --example <name>`.
+dev-examples = []
 # Cython declarations, pytest fixtures, PEP 484 type-comment inference and
 # typeshed are Python-only. PHP semantic queries stay available without them.
 python = ["typeshed", "rustphp-syntax/python", "rustphp-index/python"]
@@ -37,3 +40,15 @@ unicode-normalization = "=0.1.22"
 [dev-dependencies]
 pretty_assertions.workspace = true
 tempfile.workspace = true
+
+[[example]]
+name = "php_completion_corpus"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "php_script_completion"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "php_semantic_corpus"
+required-features = ["dev-examples"]

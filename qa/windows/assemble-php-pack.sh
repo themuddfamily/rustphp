@@ -22,7 +22,7 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 cargo build --locked --release --no-default-features -j2 \
-    --target x86_64-pc-windows-gnu -p rustphp-project --example windows_php_acceptance
+    --target x86_64-pc-windows-gnu -p rustphp-project --features dev-examples --example windows_php_acceptance
 mkdir -p "$out"
 # build-windows.sh leaves unrelated staging files alone; never package them.
 cp "$target_dir/windows-portable/rustphp.exe" \

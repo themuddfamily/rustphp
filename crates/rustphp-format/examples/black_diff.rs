@@ -1,7 +1,7 @@
 //! Differential test harness: `FormatOptions::black()` versus the real Black.
 //!
 //! ```text
-//! cargo run -p rustphp-format --example black_diff -- \
+//! cargo run -p rustphp-format --features dev-examples --example black_diff -- \
 //!     --black /path/to/venv/bin/black [--root /usr/lib/python3.12] [--sample 300] \
 //!     [--examples 2] [--list] [--diff] [-l 120] [-S] [-C] [--files-from list.txt] [files...]
 //! ```

@@ -12,11 +12,11 @@ target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
 triple=x86_64-pc-windows-msvc
 jobs="${CARGO_BUILD_JOBS:-2}"
 cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp --features native-web-preview
-cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview \
+cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-ui --features native-web-preview,dev-examples \
     --example windows_browser_acceptance --example windows_chromium_diagnostic
 if [ "${INCLUDE_PYTHON_HELPER:-0}" = 1 ]; then
     cargo xwin build --release -j"$jobs" --target "$triple" -p rustphp-project \
-        --no-default-features --features python --example windows_interpreter_acceptance
+        --no-default-features --features python,dev-examples --example windows_interpreter_acceptance
 fi
 bin="$target_dir/$triple/release"
 mkdir -p "$out"

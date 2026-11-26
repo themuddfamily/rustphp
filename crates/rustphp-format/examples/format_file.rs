@@ -1,5 +1,5 @@
 //! Dev tool: print the formatted version of Python files.
-//! Usage: cargo run -p rustphp-format --example format_file -- [--pep8] [--check] <files...>
+//! Usage: cargo run -p rustphp-format --features dev-examples --example format_file -- [--pep8] [--check] <files...>
 //!
 //! `--check` only reports which files would change (exit code 1 if any).
 fn main() {

@@ -8,10 +8,13 @@ description = "RustPHP IDE: inspections, quick fixes and code intentions"
 
 [[example]]
 name = "corpus_probe"
-required-features = ["python"]
+required-features = ["python", "dev-examples"]
 
 [features]
 default = ["python"]
+# Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
+# not by `cargo test`. Use `--features dev-examples --example <name>`.
+dev-examples = []
 # Python-only inspection passes (core names, style, security, smells,
 # deprecation, type/argument checks, version compatibility, framework and
 # package tools), their quick fixes, intentions and registry metadata.
@@ -53,3 +56,11 @@ rustphp-index.workspace = true
 pretty_assertions.workspace = true
 rustphp-index.workspace = true
 tempfile.workspace = true
+
+[[example]]
+name = "php_corpus"
+required-features = ["dev-examples"]
+
+[[example]]
+name = "php_laravel_latency"
+required-features = ["dev-examples"]

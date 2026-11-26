@@ -64,4 +64,4 @@ edit); hardware GPU, Windows and macOS are not measured.
 - `qa/performance/driver.py million --test-binary <php_million_line_project> --cores 2 --workers 2 --execute`
 - `qa/performance/driver.py native10k|memory100k|largefile --profile release --release-binary target/release/rustphp --cores 2 --execute`
 - `qa/performance/ide_memory.py --project <laravel-app|magento2> --open-file <file>`
-- `cargo run --release -p rustphp-analysis --example php_laravel_latency -- --root <laravel-app> [--file active.php]`
+- `cargo run --release -p rustphp-analysis --features dev-examples --example php_laravel_latency -- --root <laravel-app> [--file active.php]`

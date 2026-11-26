@@ -26,7 +26,7 @@
 //! and AST-equal counts plus the most frequent kinds of first differences:
 //!
 //! ```text
-//! cargo run -p rustphp-format --example black_diff -- --black <venv>/bin/black
+//! cargo run -p rustphp-format --features dev-examples --example black_diff -- --black <venv>/bin/black
 //! ```
 
 use rustphp_core::TextRange;
