@@ -971,11 +971,13 @@ impl Server {
         if paths.is_empty() {
             return;
         }
-        let project_file =
-            |p: &PathBuf| p.ends_with(".rustphp/workspace.json") || p.ends_with(".rustphp/project.json");
-        if paths.iter().any(|p| {
-            project_file(p) || p.file_name().is_some_and(|n| n == "pyvenv.cfg")
-        }) {
+        let project_file = |p: &PathBuf| {
+            p.ends_with(".rustphp/workspace.json") || p.ends_with(".rustphp/project.json")
+        };
+        if paths
+            .iter()
+            .any(|p| project_file(p) || p.file_name().is_some_and(|n| n == "pyvenv.cfg"))
+        {
             match ProjectModel::try_load(self.model.folders.clone()) {
                 Ok(model) if model != self.model => {
                     self.set_folders(self.model.folders.clone());
@@ -1414,7 +1416,10 @@ mod snapshot_tests {
         server.files_changed(changed);
         assert_eq!(server.state_epoch, epoch, "an unreadable project model");
         // Source changes still invalidate running requests.
-        server.files_changed(vec![(root.join("main.py"), lsp_types::FileChangeType::CHANGED)]);
+        server.files_changed(vec![(
+            root.join("main.py"),
+            lsp_types::FileChangeType::CHANGED,
+        )]);
         assert_eq!(server.state_epoch, epoch + 1);
     }
 
