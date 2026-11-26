@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import MagicMock
 import json
 from driver import (DEFAULT_CORES, MILLION_MARKER, MILLION_TARGET, native_module, active_document, million_build_command, ROADMAP_TARGET_PROFILE, SMOKE, combined_result, descendants, input_commands, measured_binary, million_result,
-                    native_contract, process_tree_rss, smoke_binary, smoke_command, smoke_environment, test_executable, worker_plan)
+                    native_contract, process_tree_rss, smoke_binary, smoke_command, smoke_environment, test_executable as built_test_executable, worker_plan)
 
 
 class SmokeRouteContracts(unittest.TestCase):
@@ -71,8 +71,8 @@ class SmokeRouteContracts(unittest.TestCase):
                     'not json',
                     json.dumps(dict(reason='compiler-artifact',target=dict(name=MILLION_TARGET,kind=['test']),executable='/t/release/deps/php_million_line_project-abc')),
                     json.dumps(dict(reason='build-finished',success=True))]
-        self.assertEqual(str(test_executable(messages)),'/t/release/deps/php_million_line_project-abc')
-        with self.assertRaises(ValueError): test_executable(messages[:2])
+        self.assertEqual(str(built_test_executable(messages)),'/t/release/deps/php_million_line_project-abc')
+        with self.assertRaises(ValueError): built_test_executable(messages[:2])
 
     def test_million_build_is_native_php_opt_out_and_uses_the_shared_lock(self):
         command = million_build_command(Path('/shared/cargo.lock'))
