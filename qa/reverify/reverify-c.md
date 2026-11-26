@@ -25,7 +25,7 @@ project with src/Greeter.php (screenshot inspected).
 | 299 | Bundled languages | VERIFIED | 295/101 incl. `bundled_language_paths_reach_actual_editor_highlighting` |
 | 300 | TextMate bundle import | VERIFIED | 34/2 + rustphp-textmate 59 (`php_blade_and_twig_fall_back_to_the_bundled_grammars`) |
 | 301 | Rainbow / matching braces | VERIFIED | 24/16 |
-| 302 | Color scheme editor | FIXED+VERIFIED | 43/18; pinned PHP color-page reference data had `com/reference-vendor/` rewritten to `com/rustphp/` by the project-name replacement (hash mismatch). Restored; `scheme_php_pages` 12/0 |
+| 302 | Color scheme editor | FIXED+VERIFIED | 43/18; pinned PHP color-page reference data had the upstream class-path prefix rewritten to `com/rustphp/` by the project-name replacement (hash mismatch). Restored; `scheme_php_pages` 12/0 |
 | 314 | Completion UI framework | VERIFIED | 42/11 |
 | 323 | Postfix+templates in lookup; statement completion | VERIFIED | `php_action_completes_function_body_and_statement_with_one_undo`, `statement_completion_postfix_reference_and_paste_imports` |
 | 326 | Inspection infrastructure | VERIFIED | 146/69 + analysis tests/inspection_infrastructure.rs |
@@ -40,6 +40,6 @@ project with src/Greeter.php (screenshot inspected).
 | 512 | Project structure | VERIFIED | 26/9; smoke: src "Sources Root · App\", tests "Test Sources Root" |
 | 516 | New Project wizard | VERIFIED | 6/2 (`php_only_build_project_files_and_new_project_defaults_have_no_python`) |
 
-Out of scope, noticed: the project-name replacement also rewrote upstream URLs, e.g. `github.com/reference-vendor/intellij-community`
-→ `github.com/rustphp/intellij-community` in crates/rustphp-highlight/src/python_keys.rs and the reference-vendor-attributes
+Out of scope, noticed: the project-name replacement also rewrote upstream URLs, e.g. the upstream intellij-community URL
+→ `github.com/rustphp/intellij-community` in crates/rustphp-highlight/src/python_keys.rs and the vendor-attributes
 link in rustphp-semantic object_shape_tests.rs, plus `rustphp-263.7307.117-defaults.provenance.json` fixture owners.

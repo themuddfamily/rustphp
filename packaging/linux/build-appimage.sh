@@ -87,7 +87,8 @@ APPDIR="$OUT/RustPHP.AppDir"
 rm -rf -- "$APPDIR"
 install -d "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/metainfo"
 install -m 755 "$BIN" "$APPDIR/usr/bin/rustphp"
-install -Dm644 THIRD-PARTY-NOTICES.txt "$APPDIR/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
+install -d "$APPDIR/usr/share/doc/rustphp"
+python3 packaging/update-notices.py --packaged "$APPDIR/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt" >/dev/null
 STRIP_TOOL="strip"
 if [[ $ARCH != "$HOST_ARCH" ]]; then
   STRIP_TOOL="${TARGET%%-*}-linux-gnu-strip"

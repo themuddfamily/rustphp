@@ -90,7 +90,9 @@ BIN="$TARGET_DIR/release/rustphp"
 
 install -d "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 755 "$BIN" "$BIN_DIR/rustphp"
-install -Dm644 THIRD-PARTY-NOTICES.txt "$PREFIX/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
+install -d "$PREFIX/share/doc/rustphp"
+python3 packaging/update-notices.py --packaged "$PREFIX/share/doc/rustphp/THIRD-PARTY-NOTICES.txt" >/dev/null
+chmod 644 "$PREFIX/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
 if ((STRIP)) && command -v strip >/dev/null 2>&1; then
   strip --strip-debug "$BIN_DIR/rustphp"
 fi

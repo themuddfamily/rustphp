@@ -17,7 +17,7 @@ Only protocol messages are written to stdout. Log lines go to stderr and to the 
 
 ## Features
 
-| LSP request | What RustPHP does (reference-ide IDE name) |
+| LSP request | What RustPHP does (IDE feature name) |
 |---|---|
 | `publishDiagnostics` | Syntax errors and the IDE's inspections for open files: unresolved references and imports, unused imports and variables, argument lists, type checker, PEP 8, compatibility with the interpreter version, code smells, security, naming, docstring/signature mismatches, regular-expression errors, and spelling and grammar when they are enabled. Sent 0.3 s after the last change, like the editor. |
 | `completion`, `completionItem/resolve` | Basic completion (names in scope, members after `.`, imports, keywords, overridable methods after `def`), filtered and ranked like the editor's lookup; names from other project modules and the standard library with their import (the editor's second Ctrl+Space) once three characters are typed; live templates and postfix templates as snippets. Resolve adds the Quick Documentation of the item. |
@@ -49,7 +49,7 @@ Diagnostics use the inspection ids as codes (`PyUnresolvedReferences`, `PyUnused
 `PEP8:E302`, `PyArgumentList`, `SpellCheckingInspection`, `syntax`, …) with `source`
 `RustPHP`. Severities map as follows: Error → Error, Warning → Warning, Weak Warning and Typo →
 Information, Information → Hint. Unused imports and locals, unreachable code and redundant
-parentheses are tagged *unnecessary*, so editors grey them out like reference-vendor IDEs do. As in the
+parentheses are tagged *unnecessary*, so editors grey them out as IDEs do. As in the
 IDE, a `# noqa` or `# noinspection` comment silences the inspections of its line (unresolved
 references and syntax errors are still reported).
 

@@ -33,7 +33,7 @@
     <DisplayName>@DISPLAY_NAME@</DisplayName>
     <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
-    <Description>RustPHP: a rustphp-style PHP IDE written in Rust.</Description>
+    <Description>RustPHP: a PHP IDE written in Rust.</Description>
   </Properties>
 
   <Dependencies>
@@ -103,7 +103,7 @@
         <uap5:Extension Category="windows.appExecutionAlias" Executable="rustphp.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias>
             <uap5:ExecutionAlias Alias="rustphp.exe" />
-            <!-- reference-ide's launcher name. -->
+            <!-- The common `pstorm` launcher name. -->
             <uap5:ExecutionAlias Alias="pstorm.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>

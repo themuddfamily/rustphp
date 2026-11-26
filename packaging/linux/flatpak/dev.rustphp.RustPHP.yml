@@ -71,7 +71,8 @@ modules:
       # flatpak-builder strips the binary and moves its debug info to the .Debug extension.
       - install -Dm755 target/release/rustphp /app/bin/rustphp
       - install -Dm755 packaging/linux/pstorm /app/bin/pstorm
-      - install -Dm644 THIRD-PARTY-NOTICES.txt /app/share/doc/rustphp/THIRD-PARTY-NOTICES.txt
+      # Packaged notices: the tracked file plus the licences inside the PHP stubs archive.
+      - python3 packaging/update-notices.py --packaged /app/share/doc/rustphp/THIRD-PARTY-NOTICES.txt
       # Exported files must carry the application id in their names.
       - install -Dm644 packaging/linux/rustphp.desktop /app/share/applications/dev.rustphp.RustPHP.desktop
       # RustPHP names its windows after FLATPAK_ID inside the sandbox (WM_CLASS / Wayland app_id).

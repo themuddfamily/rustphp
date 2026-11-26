@@ -1,8 +1,8 @@
 # RustPHP
 
-RustPHP is a PHP IDE modelled on reference-vendor reference-ide, written in Rust with an
+RustPHP is a full-featured PHP IDE written in Rust with an
 [egui](https://github.com/emilk/egui) user interface. It was forked from the RustPy
-Python IDE at commit 52d68af3. [roadmap.md](roadmap.md) lists every reference-ide-parity
+Python IDE at commit 52d68af3. [roadmap.md](roadmap.md) lists every
 feature and marks it done (`[x]`), partial (`[~]`) or open (`[ ]`).
 
 > Status: early fork. The language-neutral platform inherited from RustPy (editor, navigation,
@@ -137,5 +137,5 @@ replays mouse and keyboard input (`click`, `dclick`, `rclick`, `drag`, `key S ct
 ## License
 
 The crates declare the Apache-2.0 license in their manifests. Bundled third-party assets keep
-their own licenses: reference-vendor Mono (SIL OFL, `crates/rustphp-ui/assets/fonts/OFL.txt`) and
+their own licenses: the bundled fonts (licence files beside them in `crates/rustphp-ui/assets/fonts/`) and
 typeshed stubs (Apache-2.0/MIT, `crates/rustphp-semantic/typeshed/LICENSE`).

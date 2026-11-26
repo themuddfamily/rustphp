@@ -28,10 +28,12 @@ if [[ ${RUSTPHP_NO_STRIP:-0} != 1 ]]; then
     echo "build-tar: note: $strip_tool not found; the binary keeps its debug info" >&2
   fi
 fi
-install -m644 THIRD-PARTY-NOTICES.txt "$stage/THIRD-PARTY-NOTICES.txt"
+# The packaged notices add the licence files shipped inside the PHP stubs archive.
+python3 packaging/update-notices.py --packaged "$stage/THIRD-PARTY-NOTICES.txt" >/dev/null
+chmod 644 "$stage/THIRD-PARTY-NOTICES.txt"
 install -m644 packaging/linux/rustphp.desktop packaging/linux/rustphp.svg packaging/linux/rustphp-mime.xml "$stage/"
 cp -R packaging/linux/icons "$stage/icons"
-# pstorm: reference-ide's launcher name, next to rustphp (the system packages' /usr/bin/pstorm
+# pstorm: the common PHP-IDE launcher name, next to rustphp (the system packages' /usr/bin/pstorm
 # runs rustphp from the PATH; this one runs the binary beside it).
 printf '%s\n' '#!/bin/sh' 'exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/rustphp" "$@"' > "$stage/pstorm"
 chmod 755 "$stage/pstorm"
