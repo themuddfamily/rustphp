@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "RustPHP IDE: test discovery and pytest/unittest/behave/Twisted Trial runner with streamed results"
+autotests = false
 
 [features]
 default = []
@@ -29,3 +30,7 @@ getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "test"
+path = "tests/test/main.rs"
