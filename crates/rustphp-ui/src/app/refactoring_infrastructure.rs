@@ -891,7 +891,9 @@ fn capture_tree(roots: &[PathBuf]) -> Result<BTreeMap<PathBuf, FsNode>, String> 
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.to_string()),
         };
-        if metadata.file_type().is_symlink() || metadata.permissions().readonly() {
+        // A read-only directory attribute does not stop writes on Windows.
+        let readonly = metadata.permissions().readonly() && (cfg!(unix) || !metadata.is_dir());
+        if metadata.file_type().is_symlink() || readonly {
             return Err("Refactoring snapshot contains a symlink or read-only entry".into());
         }
         if metadata.is_dir() {
@@ -1015,11 +1017,15 @@ impl FilesystemUndo {
     }
     fn restore(&self) -> Result<(), String> {
         for root in &self.roots {
-            if root
-                .ancestors()
-                .skip(1)
-                .filter_map(|path| std::fs::metadata(path).ok())
-                .any(|metadata| metadata.permissions().readonly())
+            // Windows ignores the read-only attribute of directories (Explorer sets
+            // it on customized folders such as the user profile's): it never stops
+            // writing inside them, so only Unix permission bits are checked.
+            if cfg!(unix)
+                && root
+                    .ancestors()
+                    .skip(1)
+                    .filter_map(|path| std::fs::metadata(path).ok())
+                    .any(|metadata| metadata.permissions().readonly())
             {
                 return Err("A refactoring parent became read-only".into());
             }

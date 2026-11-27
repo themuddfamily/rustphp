@@ -955,7 +955,7 @@ mod configured_execution_tests {
             Ok("1")
         );
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let source = root.join("plugin");
         std::fs::create_dir(&source).unwrap();
         let base = serde_json::json!({"api_version":1,

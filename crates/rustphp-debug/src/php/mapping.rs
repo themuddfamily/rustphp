@@ -7,6 +7,13 @@ use rustphp_project::php::remote::{map_to_local, map_to_remote, PathMapping};
 
 /// `file://` URI of an engine-side path (`/srv/a b.php`, `C:\a\b.php`).
 pub fn path_to_uri(path: &str) -> String {
+    // A canonical Windows path in verbatim spelling (`\\?\C:\x`, `\\?\UNC\server\x`)
+    // names the same file as `C:\x` / `\\server\x`; engines only know the latter.
+    let path = if let Some(rest) = path.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{rest}")
+    } else {
+        path.strip_prefix("\\\\?\\").unwrap_or(path).to_string()
+    };
     let mut path = path.replace('\\', "/");
     if !path.starts_with('/') {
         // Windows drive path: `C:/x` → `/C:/x`.
@@ -104,6 +111,11 @@ mod tests {
         }
         assert_eq!(path_to_uri("/a b.php"), "file:///a%20b.php");
         assert_eq!(path_to_uri("C:\\www\\a.php"), "file:///C:/www/a.php");
+        assert_eq!(path_to_uri(r"\\?\C:\www\a.php"), "file:///C:/www/a.php");
+        assert_eq!(
+            path_to_uri(r"\\?\UNC\server\share\a.php"),
+            "file:////server/share/a.php"
+        );
         assert_eq!(
             uri_to_path("file:///C:/www/a.php").as_deref(),
             Some("C:/www/a.php")

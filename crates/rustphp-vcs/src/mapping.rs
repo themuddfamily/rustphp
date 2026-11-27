@@ -33,7 +33,13 @@ pub struct DirectoryMappings {
 }
 impl DirectoryMappings {
     pub fn register_provider(&mut self, root: PathBuf, provider: crate::provider::Provider) {
-        let root = root.canonicalize().unwrap_or(root);
+        // Kept in the caller's spelling, like Git roots: a canonical root (on Windows the
+        // verbatim `\\?\C:\…` form with long names) never prefixes project and editor paths.
+        let root = if root.is_absolute() {
+            rustphp_core::vfs::without_verbatim_prefix(root)
+        } else {
+            rustphp_core::vfs::normalize_path(&root)
+        };
         if provider == crate::provider::Provider::Git {
             self.providers.remove(&root);
             self.register(root);
@@ -163,7 +169,10 @@ impl Detector {
 }
 fn inspect(path: &Path) -> Result<Root, git2::Error> {
     let repo = git2::Repository::open(path)?;
-    let root = repo.workdir().unwrap_or(path).to_path_buf();
+    let root = repo
+        .workdir()
+        .map(|workdir| crate::root_in_caller_spelling(workdir, path))
+        .unwrap_or_else(|| path.to_path_buf());
     let git_dir = repo.path().to_path_buf();
     let common_dir = repo.commondir().to_path_buf();
     let submodule = git_dir.components().any(|c| c.as_os_str() == "modules");
@@ -205,8 +214,8 @@ pub fn detect(project: &Path, limits: DetectionLimits, cancel: &AtomicBool) -> D
     }
     // Discover an ancestor root too, without recursively traversing its siblings.
     if let Ok(repo) = git2::Repository::discover(project) {
-        if let Some(root) = repo.workdir() {
-            if let Ok(found) = inspect(root) {
+        if let Some(workdir) = repo.workdir() {
+            if let Ok(found) = inspect(&crate::root_in_caller_spelling(workdir, project)) {
                 seen.insert((found.path.clone(), found.provider));
                 result.roots.push(found);
             }

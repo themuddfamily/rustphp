@@ -1,5 +1,6 @@
 //! Real processes through App before-launch and trusted-project startup consumers.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use crate::run_context::RunMode;
 use rustphp_project::run_workflow::{BeforeLaunch, Task};
 use std::time::{Duration, Instant};
@@ -213,9 +214,14 @@ fn assert_chain(fixture: &Fixture) {
         );
         assert_eq!(
             PathBuf::from(event["cwd"].as_str().unwrap())
-                .canonicalize()
+                .canonicalize_plain()
                 .unwrap(),
-            fixture.root.path().join("cwd π").canonicalize().unwrap()
+            fixture
+                .root
+                .path()
+                .join("cwd π")
+                .canonicalize_plain()
+                .unwrap()
         );
         assert_reaped(event["pid"].as_u64().unwrap());
     }

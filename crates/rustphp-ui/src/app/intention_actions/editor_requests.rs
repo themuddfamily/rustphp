@@ -3,6 +3,7 @@
 use super::*;
 use crate::a11y::DialogWindow;
 use crate::actions::Action as IdeAction;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_analysis::intentions::editor_actions::{self, EditorRequest, Refactoring};
 pub(super) struct EditorState {
     owner: Owner,
@@ -317,14 +318,16 @@ impl IdeApp {
             .ok_or("Open a project first")?
             .root
             .clone();
-        let root_real = root.canonicalize().map_err(|error| error.to_string())?;
+        let root_real = root
+            .canonicalize_plain()
+            .map_err(|error| error.to_string())?;
         let target = root.join("requirements.txt");
         match std::fs::symlink_metadata(&target) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink()
                     || !metadata.is_file()
                     || !target
-                        .canonicalize()
+                        .canonicalize_plain()
                         .map_err(|error| error.to_string())?
                         .starts_with(&root_real)
                 {

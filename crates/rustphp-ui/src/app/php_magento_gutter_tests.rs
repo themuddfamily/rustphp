@@ -1,5 +1,6 @@
 //! Unexecuted native worker/action evidence fixtures. No Magento/PHP processes.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -7,7 +8,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 fn fixture() -> (tempfile::TempDir, Request) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonicalize_plain().unwrap();
     let source="<?php namespace App; class ParentType {} class Target extends ParentType {} class Audit {}";
     write(&root, "Target.php", source);
     write(&root, "composer.json", "{}");

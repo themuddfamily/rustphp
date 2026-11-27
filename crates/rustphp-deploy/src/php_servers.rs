@@ -54,7 +54,8 @@ pub fn php_server(server: &Server, project_root: &Path) -> Option<PhpServer> {
         .iter()
         .map(|mapping| {
             let local = mapping.local.trim();
-            let local = if Path::new(local).is_absolute() {
+            // Rooted (Windows: driveless `\\x`, on the project's drive) counts as absolute.
+            let local = if Path::new(local).has_root() {
                 mapping_local_root(project_root, mapping)
                     .to_string_lossy()
                     .into_owned()
@@ -164,25 +165,29 @@ mod tests {
 
     #[test]
     fn local_folder_servers_map_to_the_folder_not_a_relative_dot() {
+        // Local folders are absolute host paths (`C:\srv\…` on Windows).
+        let (app, site) = if cfg!(windows) {
+            (r"C:\srv\app", r"C:\srv\site")
+        } else {
+            ("/srv/app", "/srv/site")
+        };
         let mut config = DeploymentConfig::default();
+        config.upsert_server(Server::local("folder", app).with_web_url("http://localhost:8080"));
         config.upsert_server(
-            Server::local("folder", "/srv/app").with_web_url("http://localhost:8080"),
-        );
-        config.upsert_server(
-            Server::local("nested", "/srv/site")
+            Server::local("nested", site)
                 .with_mapping("public", "web")
                 .with_web_url("http://localhost:8081"),
         );
         let servers = php_servers(&config, Path::new("/project"));
         assert_eq!(
             servers[0].mappings,
-            [(PROJECT_DIR_MACRO.to_string(), "/srv/app".to_string())]
+            [(PROJECT_DIR_MACRO.to_string(), app.to_string())]
         );
         assert_eq!(
             servers[1].mappings,
             [(
                 format!("{PROJECT_DIR_MACRO}/public"),
-                "/srv/site/web".to_string()
+                Path::new(site).join("web").to_string_lossy().into_owned()
             )]
         );
     }
@@ -299,7 +304,16 @@ mod tests {
 
     #[test]
     fn explicit_php_server_with_same_name_wins_and_absolute_mappings_are_kept() {
-        let root = Path::new("/home/dev/app");
+        let root = Path::new(if cfg!(windows) {
+            r"C:\home\dev\app"
+        } else {
+            "/home/dev/app"
+        });
+        let shared = if cfg!(windows) {
+            r"C:\mnt\shared\lib"
+        } else {
+            "/mnt/shared/lib"
+        };
         let mut servers = vec![PhpServer {
             name: "staging".into(),
             host: "custom".into(),
@@ -313,17 +327,14 @@ mod tests {
         let mut config = DeploymentConfig::default();
         config.upsert_server(
             Server::sftp("abs", "abs.test", "deploy", "/srv")
-                .with_mapping("/mnt/shared/lib", "/lib")
+                .with_mapping(shared, "/lib")
                 .with_web_url("http://abs.test"),
         );
         let server = php_server(config.server("abs").unwrap(), root).unwrap();
         assert_eq!(
             server.mappings,
-            vec![("/mnt/shared/lib".to_string(), "/srv/lib".to_string())]
+            vec![(shared.to_string(), "/srv/lib".to_string())]
         );
-        assert_eq!(
-            server.path_mappings(root)[0].local,
-            Path::new("/mnt/shared/lib")
-        );
+        assert_eq!(server.path_mappings(root)[0].local, Path::new(shared));
     }
 }

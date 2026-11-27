@@ -76,9 +76,9 @@ fn path_in(root: &Path, path: &Path) -> Result<PathBuf, String> {
             _ => normalized.push(c.as_os_str()),
         }
     }
-    if normalized.exists() {
-        normalized = normalized.canonicalize().map_err(|e| e.to_string())?;
-    }
+    // Existing ancestors in their canonical spelling, so unsaved (overlay-only) files
+    // under a symlinked or 8.3-short root are still inside the canonical project root.
+    let normalized = rustphp_core::vfs::normalize_path(&normalized);
     if !normalized.starts_with(root) {
         return Err(format!(
             "Phing source outside project is not indexed: {}",
@@ -86,6 +86,13 @@ fn path_in(root: &Path, path: &Path) -> Result<PathBuf, String> {
         ));
     }
     Ok(normalized)
+}
+/// The canonical path in the ordinary spelling (`C:\x`, not the Windows verbatim `\\?\C:\x`):
+/// it is shown to the user and passed to Phing.
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map(rustphp_core::vfs::without_verbatim_prefix)
+        .map_err(|e| e.to_string())
 }
 fn document(text: &str) -> Result<roxmltree::Document<'_>, String> {
     roxmltree::Document::parse_with_options(
@@ -573,7 +580,13 @@ pub fn load_with_properties(
 ) -> Result<BuildModel, String> {
     cancel.check().map_err(|e| e.to_string())?;
     super::validate_properties(overrides)?;
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let root = canonical(root)?;
+    // Editor overlays are keyed by the paths the editor uses; compare them in the
+    // canonical spelling of the loaded files (symlinked or, on Windows, 8.3 short roots).
+    let overlays: &Overlays = &overlays
+        .iter()
+        .map(|(path, text)| (rustphp_core::vfs::normalize_path(path), text.clone()))
+        .collect();
     let entry = path_in(&root, Path::new(settings.build_file.trim()))?;
     let mut loader = Loader {
         model: BuildModel {

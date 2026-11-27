@@ -16,6 +16,7 @@
 //! `RUSTPHP_BROWSER_DAP_KEEP=1` keeps the copy with its stored configuration
 //! and breakpoint (the URL names this run's port).
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 use std::time::{Duration, Instant};
 
@@ -128,7 +129,7 @@ fn javascript_debug_configuration_hits_a_vite_source_mapped_breakpoint_in_headle
         .unwrap();
     let root = directory.path().join("app");
     copy_project(&fixture, &root);
-    let root = root.canonicalize().unwrap();
+    let root = root.canonicalize_plain().unwrap();
     let probe = root.join("resources/js/debug-probe.js");
     std::fs::write(&probe, PROBE).unwrap();
     let app_js = root.join("resources/js/app.js");

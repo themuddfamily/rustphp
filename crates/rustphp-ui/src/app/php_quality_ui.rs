@@ -1094,7 +1094,7 @@ mod tests {
     fn formatter_project(script: &str) -> (tempfile::TempDir, IdeApp, usize) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let executable = root.join("formatter.sh");
         std::fs::write(&executable, script).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1190,7 +1190,7 @@ mod tests {
             .prefix("qt-ui-")
             .tempdir_in(&fixture)
             .unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/Sample.php"), SAMPLE).unwrap();
         crate::symlink_dir_for_tests(fixture.join("vendor"), root.join("vendor")).unwrap();
@@ -1273,7 +1273,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         let file = root.join("src/Sample.php");

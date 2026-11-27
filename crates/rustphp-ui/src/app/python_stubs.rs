@@ -1,5 +1,6 @@
 //! User stub directories and the Python Stubs library.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 
 impl IdeApp {
     pub(super) fn page_python_stubs(&mut self, ui: &mut egui::Ui) {
@@ -43,7 +44,7 @@ impl IdeApp {
                 if !path.is_absolute() || !path.is_dir() {
                     self.settings_ui.message = Some("Choose an existing absolute directory".into());
                 } else {
-                    let path = path.canonicalize().unwrap_or(path);
+                    let path = path.canonicalize_plain().unwrap_or(path);
                     if !self.settings.python_stub_roots.contains(&path) {
                         self.settings.python_stub_roots.push(path);
                     }

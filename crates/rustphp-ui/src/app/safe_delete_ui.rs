@@ -42,7 +42,8 @@ fn deletion_tree(operations: &[FileOp]) -> Result<Vec<(PathBuf, Option<ContentRe
             return Err("Safe Delete refuses symlinked paths".into());
         }
         let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if metadata.permissions().readonly() {
+        // A read-only directory attribute does not stop deletion inside it on Windows.
+        if metadata.permissions().readonly() && (cfg!(unix) || !metadata.is_dir()) {
             return Err(format!("{} is read-only", path.display()));
         }
         if metadata.is_dir() {

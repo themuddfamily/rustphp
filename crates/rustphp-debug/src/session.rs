@@ -2741,8 +2741,12 @@ mod console_io_tests {
         while let Ok(c) = rx.recv_timeout(Duration::from_secs(20)) {
             push_chunk(&mut out, c);
         }
+        // Python's text-mode stdout writes `\r\n` on Windows.
         assert_eq!(
-            out.iter().map(|c| c.text.as_str()).collect::<String>(),
+            out.iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
+                .replace("\r\n", "\n"),
             "Enter your name: Hello, Bob!\n"
         );
         assert!(child.wait().unwrap().success());

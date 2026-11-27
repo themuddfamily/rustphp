@@ -10,6 +10,11 @@ fn project() -> tempfile::TempDir {
     .unwrap();
     dir
 }
+/// The project root as the model reports paths: canonical, in the ordinary spelling
+/// (the temporary directory is an 8.3 short name on Windows CI).
+fn canonical_root(dir: &tempfile::TempDir) -> PathBuf {
+    rustphp_core::vfs::normalize_path(dir.path())
+}
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -27,7 +32,7 @@ fn model(root: &Path) -> BuildModel {
 #[test]
 fn root_overrides_delayed_imports_qualified_targets_and_static_properties() {
     let dir = project();
-    let root = dir.path();
+    let root = &canonical_root(&dir);
     write(
         root,
         "build.xml",
@@ -67,7 +72,7 @@ fn root_overrides_delayed_imports_qualified_targets_and_static_properties() {
         ]
     );
     let cfg = plan(&m, &["package".into()], &Properties::new()).unwrap();
-    assert_eq!(cfg.working_dir.as_deref(), Some(root));
+    assert_eq!(cfg.working_dir.as_deref(), Some(root.as_path()));
     assert_eq!(
         cfg.type_options.unwrap().arguments.last().unwrap(),
         "package"
@@ -76,7 +81,7 @@ fn root_overrides_delayed_imports_qualified_targets_and_static_properties() {
 #[test]
 fn target_property_import_contexts_and_entity_host_ranges_are_exact() {
     let dir = project();
-    let root = dir.path();
+    let root = &canonical_root(&dir);
     let source="<project name='π' default='a&amp;b'>\r\n<property name='path' value='lib.xml'/><import file='${path}'/><target name='a&amp;b' depends='prepare, other'/><target name='prepare'/><target name='other'/><target name='show'><echo message='${path}'/></target></project>";
     write(root, "build.xml", source);
     write(
@@ -134,7 +139,7 @@ fn target_property_import_contexts_and_entity_host_ranges_are_exact() {
 #[test]
 fn properties_files_unknown_task_properties_and_import_cycles_remain_bounded() {
     let dir = project();
-    let root = dir.path();
+    let root = &canonical_root(&dir);
     write(
         root,
         "build.xml",
@@ -165,7 +170,7 @@ fn properties_files_unknown_task_properties_and_import_cycles_remain_bounded() {
 #[test]
 fn overrides_capture_graph_selection_exact_argv_and_unsafe_targets_fail() {
     let dir = project();
-    let root = dir.path();
+    let root = &canonical_root(&dir);
     write(
         root,
         "build.xml",
@@ -203,7 +208,7 @@ fn overrides_capture_graph_selection_exact_argv_and_unsafe_targets_fail() {
 #[test]
 fn composer_bin_configuration_settings_and_unrelated_ant_detection() {
     let dir = project();
-    let root = dir.path();
+    let root = &canonical_root(&dir);
     write(
         root,
         "build.xml",
@@ -230,6 +235,7 @@ fn composer_bin_configuration_settings_and_unrelated_ant_detection() {
 #[test]
 fn overlays_staleness_optional_creation_cancellation_dtd_and_budget_guards() {
     let dir = project();
+    // Un-canonicalized (8.3 short on Windows CI): editor-keyed overlays still apply.
     let root = dir.path();
     write(root,"build.xml","<project default='build'><import file='optional.xml' optional='true'/><target name='build'/></project>");
     let m = model(root);

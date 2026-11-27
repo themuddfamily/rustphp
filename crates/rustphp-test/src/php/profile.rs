@@ -560,14 +560,20 @@ mod tests {
             remote::{PathMapping, PhpTarget, WslTarget},
             PhpInterpreter,
         };
+        // Arguments are mapped only when they are absolute host paths (`C:\project` on Windows).
+        let root = Path::new(if cfg!(windows) {
+            r"C:\project"
+        } else {
+            "/project"
+        });
         let mut interpreter =
             PhpInterpreter::remote("wsl", PhpTarget::Wsl(WslTarget::default()), "php8.4");
         interpreter.path_mappings = vec![PathMapping {
-            local: "/project".into(),
+            local: root.into(),
             remote: "/srv/app".into(),
         }];
         let php = PhpTestOptions {
-            profile_dir: Some("/project/.rustphp/php-test-profiles/session-abc".into()),
+            profile_dir: Some(root.join(".rustphp/php-test-profiles/session-abc")),
             ..Default::default()
         };
         let options = crate::TestRunOptions {
@@ -580,12 +586,16 @@ mod tests {
         };
         let command = remote_command(
             &interpreter,
-            Path::new("/project"),
-            Path::new("/project"),
+            root,
+            root,
             &[
                 "-dxdebug.output_dir=unused".into(),
                 "-dxdebug.profiler_output_name=unused".into(),
-                "/project/vendor/bin/phpunit".into(),
+                root.join("vendor")
+                    .join("bin")
+                    .join("phpunit")
+                    .to_string_lossy()
+                    .into_owned(),
                 "--teamcity".into(),
             ],
             &[],

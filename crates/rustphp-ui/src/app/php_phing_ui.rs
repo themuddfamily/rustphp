@@ -54,7 +54,7 @@ impl IdeApp {
             .as_ref()
             .ok_or("Open a project to use Phing")?
             .root
-            .canonicalize()
+            .canonicalize_plain()
             .map_err(|e| e.to_string())?;
         let settings = PhingSettings::read(&root)?;
         let properties = phing::parse_properties(&self.phing.properties)?;
@@ -66,7 +66,7 @@ impl IdeApp {
         for tab in &self.tabs {
             if tab.state.doc.is_modified() {
                 if let Some(path) = &tab.state.path {
-                    let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let path = path.canonicalize_plain().unwrap_or_else(|_| path.clone());
                     if path.starts_with(&root) {
                         path.hash(&mut hash);
                         tab.state.doc.identity().hash(&mut hash);
@@ -88,7 +88,7 @@ impl IdeApp {
             let Some(path) = &tab.state.path else {
                 continue;
             };
-            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let path = path.canonicalize_plain().unwrap_or_else(|_| path.clone());
             if !path.starts_with(&root) {
                 continue;
             }

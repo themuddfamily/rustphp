@@ -762,7 +762,7 @@ mod tests {
         let target = Target {
             kind: Kind::Docker,
             target: "chosen-container".into(),
-            local_cwd: PathBuf::from("/local/project"),
+            local_cwd: crate::plain_path::test_paths::abs("/local/project"),
             ..Default::default()
         };
         let command = target.server().unwrap();
@@ -780,7 +780,7 @@ mod tests {
             kind: Kind::Wsl,
             target: "Ubuntu".into(),
             root: "/home/me/project with spaces".into(),
-            local_cwd: PathBuf::from("/local/project"),
+            local_cwd: crate::plain_path::test_paths::abs("/local/project"),
             ..Default::default()
         };
         let command = target.server().unwrap();
@@ -794,7 +794,7 @@ mod tests {
             kind: Kind::Wsl,
             target: "Ubuntu".into(),
             root: "/srv/app".into(),
-            local_cwd: PathBuf::from("/local/project"),
+            local_cwd: crate::plain_path::test_paths::abs("/local/project"),
             ..Default::default()
         };
         if !cfg!(feature = "python") {

@@ -141,13 +141,13 @@ impl IdeApp {
             return;
         };
         let allowed = path
-            .canonicalize()
+            .canonicalize_plain()
             .ok()
             .zip(
                 self.collaboration
                     .root
                     .as_ref()
-                    .and_then(|root| root.canonicalize().ok()),
+                    .and_then(|root| root.canonicalize_plain().ok()),
             )
             .is_some_and(|(file, root)| file.starts_with(root));
         if !allowed
@@ -230,13 +230,12 @@ impl IdeApp {
                                     *identity == t.state.doc.identity()
                                         && t.state.path.as_ref() == Some(path)
                                         && path
-                                            .canonicalize()
+                                            .canonicalize_plain()
                                             .ok()
                                             .zip(
-                                                self.collaboration
-                                                    .root
-                                                    .as_ref()
-                                                    .and_then(|root| root.canonicalize().ok()),
+                                                self.collaboration.root.as_ref().and_then(|root| {
+                                                    root.canonicalize_plain().ok()
+                                                }),
                                             )
                                             .is_some_and(|(file, root)| file.starts_with(root))
                                 },

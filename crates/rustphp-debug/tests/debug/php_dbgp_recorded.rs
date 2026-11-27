@@ -309,11 +309,12 @@ fn load_recording(root_uri: &str, root_path: &str) -> Recording {
 #[test]
 fn recorded_xdebug_session_replays_through_the_native_backend() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    // Canonical (Windows: long names), in the ordinary `C:\…` spelling.
+    let root = rustphp_core::vfs::normalize_path(dir.path());
     let script = root.join("cart.php");
     std::fs::write(&script, SCRIPT).unwrap();
     let root_path = root.display().to_string();
-    let root_uri = format!("file://{root_path}");
+    let root_uri = rustphp_debug::php::mapping::path_to_uri(&root_path);
     let recording = load_recording(&root_uri, &root_path);
     let expected = recording.observations.clone();
 

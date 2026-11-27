@@ -114,7 +114,7 @@ impl NavState {
 
 /// `a` and `b` name the same file (paths of open editors are canonical).
 fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+    a == b || matches!((a.canonicalize_plain(), b.canonicalize_plain()), (Ok(x), Ok(y)) if x == y)
 }
 
 impl IdeApp {

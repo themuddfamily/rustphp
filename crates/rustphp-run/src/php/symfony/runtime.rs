@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn configured_runtime_captures_interpreter_script_environment_and_native_args() {
-        let root = Path::new("/project");
+        let root: &Path = &crate::test_paths::abs("/project");
         let settings = SymfonySettings {
             console: "tools/custom console".into(),
             route_environment: "stage".into(),
@@ -177,7 +177,10 @@ mod tests {
         let registry = PhpInterpreterRegistry {
             project: Some("project PHP".into()),
             interpreters: PhpInterpreters {
-                interpreters: vec![PhpInterpreter::local("project PHP", "/opt/php84/bin/php")],
+                interpreters: vec![PhpInterpreter::local(
+                    "project PHP",
+                    crate::test_paths::abs_str("/opt/php84/bin/php"),
+                )],
             },
         };
         let launch = prepare(
@@ -202,9 +205,11 @@ mod tests {
         let RunConfigKind::Program { program, args } = &launch.config.kind else {
             panic!("native PHP launch expected")
         };
-        assert_eq!(program, Path::new("/opt/php84/bin/php"));
+        assert_eq!(program, &crate::test_paths::abs("/opt/php84/bin/php"));
         assert!(args.ends_with(&[
-            "/project/tools/custom console".into(),
+            root.join("tools/custom console")
+                .to_string_lossy()
+                .into_owned(),
             "debug:router".into(),
             "--format=json".into(),
             "--no-interaction".into()
@@ -218,7 +223,7 @@ mod tests {
     }
     #[test]
     fn missing_selection_never_falls_back_and_cancel_does_not_launch() {
-        let root = Path::new("/project");
+        let root: &Path = &crate::test_paths::abs("/project");
         let registry = PhpInterpreterRegistry {
             project: Some("removed PHP".into()),
             ..Default::default()
@@ -232,7 +237,10 @@ mod tests {
         let registry = PhpInterpreterRegistry {
             project: Some("never execute".into()),
             interpreters: PhpInterpreters {
-                interpreters: vec![PhpInterpreter::local("never execute", "/nonexistent/php")],
+                interpreters: vec![PhpInterpreter::local(
+                    "never execute",
+                    crate::test_paths::abs_str("/nonexistent/php"),
+                )],
             },
         };
         let launch = prepare(root, &SymfonySettings::default(), &["list"], &registry).unwrap();

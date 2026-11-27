@@ -89,7 +89,9 @@ impl VcsStatusFeeds {
         for service in self.services.values() {
             let root = service.root();
             // Watcher paths arrive with symlinks resolved.
-            let canonical = std::fs::canonicalize(root).ok().filter(|c| c != root);
+            let canonical = crate::plain_path::canonicalize(root)
+                .ok()
+                .filter(|c| c != root);
             let mine: Vec<PathBuf> = paths
                 .iter()
                 .filter_map(|path| {

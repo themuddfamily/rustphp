@@ -207,9 +207,12 @@ pub fn read_remote_snapshot_with_executor(
     if remote_path.len() > 4096
         || !remote_path.starts_with('/')
         || remote_path.contains('\0')
-        || !Path::new(remote_path)
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("cachegrind.out"))
+        // A POSIX target path: its file name follows the last `/` on every host
+        // (on Windows `Path` would also split at `\`, a valid POSIX file-name byte).
+        || !remote_path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("cachegrind.out"))
     {
         bail!("expected an absolute remote cachegrind snapshot path");
     }
@@ -409,7 +412,8 @@ pub fn map_report_paths(
     mappings: &[rustphp_project::php::remote::PathMapping],
 ) {
     let local = |remote: &str| {
-        if !Path::new(remote).is_absolute() {
+        // Target paths are POSIX; `Path::is_absolute` would reject `/srv/app` on Windows.
+        if !remote.starts_with('/') {
             return None;
         }
         rustphp_project::php::remote::map_to_local(mappings, remote)
@@ -811,7 +815,7 @@ mod tests {
                 Ok(self.1.clone())
             }
         }
-        let root = Path::new("/project");
+        let root: &Path = &crate::test_paths::abs("/project");
         let path = "/tmp/cachegrind.out.$(touch-pwned)'\\n";
         let fake = Fake(Mutex::new(Vec::new()), SAMPLE.as_bytes().to_vec());
         let targets = [
@@ -887,7 +891,7 @@ mod tests {
                 Ok(vec![0; REMOTE_SNAPSHOT_LIMIT + 1])
             }
         }
-        let root = Path::new("/project");
+        let root: &Path = &crate::test_paths::abs("/project");
         let interpreter = PhpInterpreter::remote(
             "docker",
             PhpTarget::Docker(DockerTarget {
@@ -1087,10 +1091,13 @@ mod tests {
             .iter()
             .find(|f| f.name == "helper")
             .unwrap();
-        assert_eq!(helper.file, root.join("other/a.php").to_string_lossy());
+        assert_eq!(
+            helper.file,
+            root.join("other").join("a.php").to_string_lossy()
+        );
         assert_eq!(
             helper.callers[0].file,
-            root.join("other/a.php").to_string_lossy()
+            root.join("other").join("a.php").to_string_lossy()
         );
         assert!(load_snapshot_for_project_server(&snapshot, root, Some("missing")).is_err());
 
@@ -1111,7 +1118,7 @@ mod tests {
                 .find(|f| f.name == "helper")
                 .unwrap()
                 .file,
-            root.join("vendor/a.php").to_string_lossy()
+            root.join("vendor").join("a.php").to_string_lossy()
         );
         assert_eq!(
             nested
@@ -1121,7 +1128,7 @@ mod tests {
                 .unwrap()
                 .callers[0]
                 .file,
-            root.join("vendor/a.php").to_string_lossy()
+            root.join("vendor").join("a.php").to_string_lossy()
         );
     }
 
@@ -1131,8 +1138,8 @@ mod tests {
 
         let mut report = parse_cachegrind(SAMPLE).unwrap();
         let mappings = [
-            PathMapping::new("/project", "/p"),
-            PathMapping::new("/vendor/library", "/p/vendor"),
+            PathMapping::new(crate::test_paths::abs("/project"), "/p"),
+            PathMapping::new(crate::test_paths::abs("/vendor/library"), "/p/vendor"),
         ];
         report
             .functions
@@ -1148,7 +1155,7 @@ mod tests {
                 .find(|f| f.name == "helper")
                 .unwrap()
                 .file,
-            "/vendor/library/package.php"
+            crate::test_paths::abs_str("/vendor/library/package.php")
         );
         assert_eq!(
             report
@@ -1166,7 +1173,7 @@ mod tests {
                 .find(|f| f.name == "{main}")
                 .unwrap()
                 .file,
-            "/project/a.php"
+            crate::test_paths::abs_str("/project/a.php")
         );
         assert_eq!(
             report
@@ -1176,7 +1183,7 @@ mod tests {
                 .unwrap()
                 .callers[0]
                 .file,
-            "/project/a.php"
+            crate::test_paths::abs_str("/project/a.php")
         );
     }
 

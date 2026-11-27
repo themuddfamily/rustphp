@@ -433,6 +433,10 @@ fn accept_until(
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .take();
+                // Windows: an accepted socket inherits the listener's non-blocking mode.
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|error| format!("Cannot accept pydevd connection: {error}"))?;
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
             }
@@ -923,7 +927,11 @@ mod worker_retirement_tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut peer = loop {
             match listener.accept() {
-                Ok((peer, _)) => break peer,
+                Ok((peer, _)) => {
+                    // Windows: an accepted socket inherits the listener's non-blocking mode.
+                    peer.set_nonblocking(false).unwrap();
+                    break peer;
+                }
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
                         && Instant::now() < deadline =>

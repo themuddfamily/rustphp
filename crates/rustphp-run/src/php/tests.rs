@@ -26,50 +26,53 @@ fn lowered(cfg: &RunConfig) -> RunConfig {
 
 #[test]
 fn interpreter_selection_order() {
-    let mut local = PhpInterpreter::local("PHP 8.4", "/opt/php84/bin/php");
+    let mut local = PhpInterpreter::local("PHP 8.4", crate::test_paths::abs("/opt/php84/bin/php"));
     local.options.push(IniDirective::new("memory_limit", "2G"));
-    let other = PhpInterpreter::local("PHP 8.3", "/opt/php83/bin/php");
+    let other = PhpInterpreter::local("PHP 8.3", crate::test_paths::abs("/opt/php83/bin/php"));
     let registry = registry(vec![local, other], Some("PHP 8.4"));
-    let root = Path::new("/p");
-    let mut cfg = php_script_config(Path::new("/p/index.php"));
+    let root: &Path = &crate::test_paths::abs("/p");
+    let mut cfg = php_script_config(&crate::test_paths::abs("/p/index.php"));
     cfg.parameters = "x".into();
     // Project interpreter (.rustphp/php.xml) by default, with its -d options.
     let bound = bind_launch(lowered(&cfg), &registry, root).unwrap();
     assert_eq!(
         program(&bound.config),
         (
-            PathBuf::from("/opt/php84/bin/php"),
+            crate::test_paths::abs("/opt/php84/bin/php"),
             vec![
                 "-d".into(),
                 "memory_limit=2G".into(),
-                "/p/index.php".into(),
+                crate::test_paths::abs_str("/p/index.php"),
                 "x".into()
             ]
         )
     );
     assert!(bound.config.parameters.is_empty());
     // An explicit executable beats the project interpreter.
-    cfg.type_options.as_mut().unwrap().executable = "/usr/bin/php8.4".into();
+    cfg.type_options.as_mut().unwrap().executable = crate::test_paths::abs("/usr/bin/php8.4");
     let bound = bind_launch(lowered(&cfg), &registry, root).unwrap();
-    assert_eq!(program(&bound.config).0, PathBuf::from("/usr/bin/php8.4"));
+    assert_eq!(
+        program(&bound.config).0,
+        crate::test_paths::abs("/usr/bin/php8.4")
+    );
     // A configured interpreter beats both.
     cfg.type_options.as_mut().unwrap().php.interpreter_id = "PHP 8.3".into();
     let bound = bind_launch(lowered(&cfg), &registry, root).unwrap();
     assert_eq!(
         program(&bound.config).0,
-        PathBuf::from("/opt/php83/bin/php")
+        crate::test_paths::abs("/opt/php83/bin/php")
     );
     cfg.type_options.as_mut().unwrap().php.interpreter_id = "missing".into();
     assert!(bind_launch(lowered(&cfg), &registry, root).is_err());
     // Nothing configured: php on PATH.
-    let plain = php_script_config(Path::new("/p/index.php"));
+    let plain = php_script_config(&crate::test_paths::abs("/p/index.php"));
     let bound = bind_launch(lowered(&plain), &PathInterpreter, root).unwrap();
     assert_eq!(program(&bound.config).0, PathBuf::from("php"));
 }
 
 #[test]
 fn docker_interpreters_wrap_the_command_and_map_links_back() {
-    let root = Path::new("/home/me/app");
+    let root: &Path = &crate::test_paths::abs("/home/me/app");
     let docker = PhpInterpreter::remote(
         "Docker php:8.4-cli",
         PhpTarget::Docker(DockerTarget {
@@ -87,14 +90,14 @@ fn docker_interpreters_wrap_the_command_and_map_links_back() {
     let spec = cfg.type_options.as_mut().unwrap();
     spec.php.directives.push(PhpDirective {
         name: "auto_prepend_file".into(),
-        value: "/home/me/app/vendor/autoload.php".into(),
+        value: crate::test_paths::abs_str("/home/me/app/vendor/autoload.php"),
     });
     let bound = bind_launch(lowered(&cfg), &registry, root).unwrap();
     let (docker, args) = program(&bound.config);
     assert_eq!(docker, PathBuf::from("docker"));
     let joined = args.join(" ");
     assert!(
-        joined.starts_with("run --rm -i -v /home/me/app:/opt/project"),
+        joined.starts_with(&format!("run --rm -i -v {}:/opt/project", root.display())),
         "{joined}"
     );
     assert!(joined.contains("-w /opt/project/bin"), "{joined}");
@@ -107,7 +110,7 @@ fn docker_interpreters_wrap_the_command_and_map_links_back() {
     let links = php_file_links(line);
     assert_eq!(
         bound.mapper.map(&links[0].1),
-        PathBuf::from("/home/me/app/bin/tool.php")
+        crate::test_paths::abs("/home/me/app/bin/tool.php")
     );
 }
 
@@ -127,7 +130,7 @@ fn scratches_run_from_the_project_root_with_the_autoloader() {
         args[0],
         format!(
             "-dauto_prepend_file={}",
-            root.join("vendor/autoload.php").display()
+            root.join("vendor").join("autoload.php").display()
         )
     );
     assert_eq!(
@@ -138,7 +141,7 @@ fn scratches_run_from_the_project_root_with_the_autoloader() {
 
 #[test]
 fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
-    let root = Path::new("/home/me/app");
+    let root: &Path = &crate::test_paths::abs("/home/me/app");
     let key = "RUSTPHP-321-7";
     let mut cfg = php_script_config(&root.join("main.php"));
     let spec = cfg.type_options.as_mut().unwrap();
@@ -218,7 +221,7 @@ fn debug_launches_forward_xdebug_and_map_docker_hosts_without_executing() {
 
 #[test]
 fn debug_server_uses_request_trigger_and_rejects_unpublished_wsl() {
-    let root = Path::new("/home/me/app");
+    let root: &Path = &crate::test_paths::abs("/home/me/app");
     let mut cfg = RunConfig {
         type_options: Some(
             rustphp_project::configuration_types::ConfigurationSpec::new(
@@ -270,7 +273,7 @@ fn debug_server_uses_request_trigger_and_rejects_unpublished_wsl() {
 
 #[test]
 fn docker_and_compose_run_servers_publish_only_host_loopback_and_preserve_paths() {
-    let root = Path::new("/home/me/app");
+    let root: &Path = &crate::test_paths::abs("/home/me/app");
     let mut cfg = RunConfig {
         type_options: Some(
             rustphp_project::configuration_types::ConfigurationSpec::new(
@@ -342,7 +345,7 @@ fn docker_and_compose_run_servers_publish_only_host_loopback_and_preserve_paths(
 
 #[test]
 fn remote_servers_refuse_unpublishable_targets_and_external_hosts() {
-    let root = Path::new("/home/me/app");
+    let root: &Path = &crate::test_paths::abs("/home/me/app");
     let mut cfg = RunConfig {
         type_options: Some(
             rustphp_project::configuration_types::ConfigurationSpec::new(
@@ -416,7 +419,7 @@ fn run_line_is_the_open_tag() {
 fn remote_script_binding_uses_owned_reverse_forwarding_for_legacy_debugger() {
     use super::debug_connection::DebuggerKind;
     use rustphp_project::php::{PathMapping, SshTarget};
-    let root = Path::new("/project");
+    let root: &Path = &crate::test_paths::abs("/project");
     let mut interpreter = PhpInterpreter::remote(
         "remote",
         PhpTarget::Ssh(SshTarget {
@@ -485,7 +488,12 @@ fn legacy_server_debugging_keeps_connections_but_requires_request_triggers() {
                 value: "RUSTPHP-LEGACY".into(),
             },
         ]);
-        let bound = bind_launch(lowered(&cfg), &PathInterpreter, Path::new("/project")).unwrap();
+        let bound = bind_launch(
+            lowered(&cfg),
+            &PathInterpreter,
+            &crate::test_paths::abs("/project"),
+        )
+        .unwrap();
         for name in ["XDEBUG_TRIGGER", "XDEBUG_SESSION", "QUERY_STRING"] {
             assert!(!bound.config.env.contains_key(name), "{marker}: {name}");
         }

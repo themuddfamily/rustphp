@@ -1413,7 +1413,11 @@ fn ssh_command_base(t: &Tunnel) -> Result<std::process::Command> {
 fn capture_ssh_file(path: &std::path::Path) -> Result<std::path::PathBuf> {
     // Preserve legacy relative identity/known-hosts selections, while freezing
     // the existing file's absolute authority before a consumer changes cwd.
-    let captured = std::fs::canonicalize(path).context("Capture selected SSH file")?;
+    // Ordinary spelling on Windows (`C:\…`, not the verbatim `\\?\C:\…` that
+    // `canonicalize` returns and OpenSSH does not understand).
+    let captured = rustphp_core::vfs::without_verbatim_prefix(
+        std::fs::canonicalize(path).context("Capture selected SSH file")?,
+    );
     validate_ssh_file(&captured)?;
     Ok(captured)
 }
@@ -1654,12 +1658,17 @@ mod workspace_session_tests {
         assert!(args
             .windows(2)
             .any(|a| a == ["-F", config.to_str().unwrap()]));
+        // Captured files are canonical (Windows: long names, not the `RUNNER~1` temp spelling).
+        let key = rustphp_core::vfs::normalize_path(&key);
+        let hosts = rustphp_core::vfs::normalize_path(&hosts);
         assert!(args.windows(2).any(|a| a == ["-i", key.to_str().unwrap()]));
         assert!(args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
         assert!(args.iter().any(|a| a == "BatchMode=yes"));
-        assert!(args
-            .iter()
-            .any(|a| a == &format!("UserKnownHostsFile=\"{}\"", hosts.display())));
+        assert!(args.iter().any(|a| a
+            == &format!(
+                "UserKnownHostsFile=\"{}\"",
+                hosts.display().to_string().replace('\\', "\\\\")
+            )));
         assert!(args.windows(2).any(|a| a == ["-W", "[2001:db8::1]:6380"]));
         assert_eq!(args.last().unwrap(), "owned@127.0.0.1");
         assert!(!args.iter().any(|a| a == "-N" || a == "-L"));

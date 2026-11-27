@@ -1,5 +1,6 @@
 //! Owned loopback static-asset host and browser live-reload protocol.
 //! No project file is served without a per-host capability or same-site cookie.
+use crate::plain_path::CanonicalizePlain as _;
 use parking_lot::RwLock;
 use std::{
     collections::BTreeMap,
@@ -41,7 +42,7 @@ impl Server {
         reload: bool,
         markdown: rustphp_settings::markdown::Settings,
     ) -> Result<Self, String> {
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let root = root.canonicalize_plain().map_err(|e| e.to_string())?;
         if !root.is_dir() {
             return Err("Preview root must be a directory".into());
         }
@@ -309,7 +310,9 @@ fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
     } else {
         path
     };
-    let path = path.canonicalize().map_err(|_| "Preview file not found")?;
+    let path = path
+        .canonicalize_plain()
+        .map_err(|_| "Preview file not found")?;
     if !path.starts_with(root) {
         return Err("Symlink escapes preview root".into());
     }
@@ -832,7 +835,7 @@ mod tests {
     #[test]
     fn font_assets_keep_correct_types_and_root_traversal_and_size_guards() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let state = state();
         for (extension, mime) in [
             ("woff", "font/woff"),

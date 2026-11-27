@@ -393,11 +393,11 @@ impl IdeApp {
                 .find(|path| path.exists())
                 .ok_or("Invalid directory")?;
             let real_directory = existing
-                .canonicalize()
+                .canonicalize_plain()
                 .map_err(|e| format!("Cannot resolve {}: {e}", existing.display()))?;
             let real_root = project
                 .root
-                .canonicalize()
+                .canonicalize_plain()
                 .map_err(|e| format!("Cannot resolve {}: {e}", project.root.display()))?;
             if !real_directory.starts_with(real_root) {
                 return Err("The directory must be inside the project".into());
@@ -474,7 +474,7 @@ mod tests {
         use rustphp_templates::file::{self as ft, FileTemplate, TemplateStore};
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::write(
             root.join("composer.json"),
             r#"{"autoload":{"psr-4":{"Shop\\":"src/"}}}"#,
@@ -552,7 +552,7 @@ mod tests {
     #[test]
     fn new_php_class_creates_the_psr4_file_and_opens_it() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::write(
             root.join("composer.json"),
             r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,

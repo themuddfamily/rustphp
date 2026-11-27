@@ -109,6 +109,11 @@ impl Bootstrap {
                     while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
                         match self.listener.accept() {
                             Ok((mut stream, peer)) if peer.ip().is_loopback() => {
+                                // Windows: an accepted socket inherits the listener's
+                                // non-blocking mode; reads below use timeouts instead.
+                                if stream.set_nonblocking(false).is_err() {
+                                    continue;
+                                }
                                 if let Some(endpoint) =
                                     read_endpoint(&mut stream, &self.token, pid, deadline, &stop)
                                 {
@@ -389,8 +394,9 @@ mod tests {
             .unwrap()
             .read_to_string(&mut output)
             .unwrap();
+        // Python's text-mode stdout writes `\r\n` on Windows.
         assert_eq!(
-            output,
+            output.replace("\r\n", "\n"),
             "cli-once ['--listen', '127.0.0.1:0', '--wait-for-client', 'target.py', 'argument']\n"
         );
     }

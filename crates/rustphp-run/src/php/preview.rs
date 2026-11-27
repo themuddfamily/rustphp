@@ -454,7 +454,9 @@ pub(super) struct RemoteRelay {
     worker: Option<std::thread::JoinHandle<()>>,
     reader: Option<std::thread::JoinHandle<()>>,
     stderr_reader: Option<std::thread::JoinHandle<()>>,
+    // Read by the Unix-only target supervisor tests.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     target: serde_json::Value,
 }
 
@@ -771,6 +773,12 @@ pub struct PreviewServer {
     container: Option<(PathBuf, String)>,
 }
 
+/// [`Path::canonicalize`] in the ordinary spelling: Windows' verbatim `\\?\C:\x` is not
+/// accepted as a process working directory and differs from editor paths.
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize()
+        .map(rustphp_core::vfs::without_verbatim_prefix)
+}
 fn local_runtime_key(php: &Path, options: &[String]) -> String {
     serde_json::json!({"php": php, "options": options}).to_string()
 }
@@ -836,7 +844,7 @@ impl PreviewServer {
             PhpTarget::Compose(compose) => compose.mode == ComposeMode::Run,
             _ => false,
         } {
-            let root = root.canonicalize().map_err(|e| e.to_string())?;
+            let root = canonical(root).map_err(|e| e.to_string())?;
             let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
             let line = relayed_command(interpreter, &root, reload)?;
@@ -896,7 +904,7 @@ impl PreviewServer {
         reload: bool,
         build: impl FnOnce(u16, &Path, &Path) -> Result<(Command, Option<(PathBuf, String)>), String>,
     ) -> Result<Self, String> {
-        let root = root.canonicalize().map_err(|error| error.to_string())?;
+        let root = canonical(root).map_err(|error| error.to_string())?;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
             .map_err(|error| error.to_string())?
@@ -966,7 +974,7 @@ impl PreviewServer {
 
     /// The URL of `path` (a file under the root).
     pub fn url(&self, path: &Path) -> Result<String, String> {
-        let path = path.canonicalize().map_err(|error| error.to_string())?;
+        let path = canonical(path).map_err(|error| error.to_string())?;
         let relative = path
             .strip_prefix(&self.root)
             .map_err(|_| format!("{} is outside the served root", path.display()))?;
@@ -983,7 +991,7 @@ impl PreviewServer {
 
     /// A file was saved: pages under the root reload.
     pub fn note_saved(&mut self, path: &Path) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = canonical(path).unwrap_or_else(|_| path.to_path_buf());
         if path.starts_with(&self.root) {
             self.revision += 1;
             if let Some(relay) = &self.relay {
@@ -1171,7 +1179,7 @@ mod tests {
     fn all_persistent_remote_targets_use_selected_interpreter_stdio_and_private_loopback_guardian()
     {
         use rustphp_project::php::{SshAuth, SshTarget, VagrantTarget, WslTarget};
-        let root = Path::new("/project/app");
+        let root: &Path = &crate::test_paths::abs("/project/app");
         for target in [
             PhpTarget::Compose(ComposeTarget {
                 service: "web".into(),
@@ -1342,6 +1350,7 @@ mod tests {
         Some((php, dir, root, temporary))
     }
 
+    #[cfg(unix)]
     fn fixture_http(port: u16, path: &str) -> Vec<u8> {
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -1358,6 +1367,9 @@ mod tests {
         response
     }
 
+    // The target supervisor needs POSIX PHP (`posix_setsid`/`posix_getppid`): remote
+    // preview targets are Unix hosts and containers, so a local Windows PHP cannot stand in.
+    #[cfg(unix)]
     #[test]
     fn target_bootstrap_injects_html_preserves_binary_revisions_and_removes_state_on_stop() {
         let Some((php, _dir, root, temporary)) = local_bootstrap_fixture() else {

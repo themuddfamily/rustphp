@@ -782,7 +782,7 @@ mod tests {
     use rustphp_core::{TextRange, TextSize};
     fn fixture() -> (tempfile::TempDir, IdeApp, Runtime, egui::Context) {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("main.py");
         let source = "def π():\n    return 42\n\nπ()\n";
         std::fs::write(&path, source).unwrap();

@@ -46,3 +46,26 @@ pub use streamed::PythonCommand;
 
 pub mod language_server;
 pub mod php_language_server;
+
+/// Platform-neutral absolute host paths for tests written with POSIX paths.
+#[cfg(test)]
+pub(crate) mod test_paths {
+    use std::path::PathBuf;
+
+    /// An absolute host path for a POSIX-style test path: `/work/a.php` on Unix,
+    /// `C:\work\a.php` on Windows (where `/work` is not absolute). Remote (container,
+    /// SSH, VM) paths stay POSIX and do not use this.
+    pub(crate) fn abs(posix: &str) -> PathBuf {
+        assert!(posix.starts_with('/'), "{posix}");
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", posix.replace('/', "\\")))
+        } else {
+            PathBuf::from(posix)
+        }
+    }
+
+    /// [`abs`] as a string.
+    pub(crate) fn abs_str(posix: &str) -> String {
+        abs(posix).to_string_lossy().into_owned()
+    }
+}

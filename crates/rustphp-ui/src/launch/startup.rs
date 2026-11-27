@@ -2,6 +2,8 @@
 //! checked project until acceptance, and confirms only after endpoint publication.
 use super::window_owner::WindowOwnerLifetime;
 use crate::app::IdeApp;
+#[cfg(test)]
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_cli::{
     args::{GlobalOptions, OpenArgs},
     ipc::Server,
@@ -412,7 +414,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             startup.app.actual_current_project_root(),
-            Some(project.canonicalize().unwrap().as_path())
+            Some(project.canonicalize_plain().unwrap().as_path())
         );
         assert_eq!(startup.owner.token().owner(), &original_owner);
         assert!(startup.restore.awaiting_confirmation());
