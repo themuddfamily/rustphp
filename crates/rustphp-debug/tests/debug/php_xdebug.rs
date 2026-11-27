@@ -25,6 +25,26 @@ fn php() -> Option<PathBuf> {
 struct Run {
     backend: DbgpBackend,
     child: ChildGuard,
+    /// The connected engine's version (`<engine version="3.5.3">`).
+    engine_version: String,
+}
+
+/// Whether an Xdebug `version` ("3.2.0", "3.4.0beta1") is at least `major.minor`.
+fn xdebug_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|part| part.parse::<u32>().ok());
+    let found = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    found >= (major, minor)
+}
+
+#[test]
+fn xdebug_versions_compare_numerically() {
+    assert!(xdebug_at_least("3.3.0", 3, 3));
+    assert!(xdebug_at_least("3.10.1", 3, 3));
+    assert!(xdebug_at_least("3.4.0beta1", 3, 3));
+    assert!(!xdebug_at_least("3.2.0", 3, 3));
+    assert!(!xdebug_at_least("", 3, 3));
 }
 
 fn start(script: &Path, mapper: PathMapper, options: DbgpOptions) -> Option<Run> {
@@ -55,10 +75,12 @@ fn start(script: &Path, mapper: PathMapper, options: DbgpOptions) -> Option<Run>
         incoming.connection.init.idekey.as_deref(),
         Some("RUSTPHP-TEST")
     );
+    let engine_version = incoming.connection.init.engine_version.clone();
     let backend = DbgpBackend::new(incoming.connection, mapper, options).unwrap();
     Some(Run {
         backend,
         child: ChildGuard(child),
+        engine_version,
     })
 }
 
@@ -442,7 +464,16 @@ fn method_breakpoints_on_call_and_return() {
     wait_stop(b);
     let (name, _) = top_line(b);
     assert_eq!(name, "vendor_double");
-    assert_eq!(b.evaluate("$twice", Some(1), "watch").unwrap().value, "10");
+    // Xdebug 3.3+ keeps the returning function's locals visible at a return
+    // breakpoint; older engines (Ubuntu 24.04 ships 3.2) report them unset.
+    if xdebug_at_least(&run.engine_version, 3, 3) {
+        assert_eq!(b.evaluate("$twice", Some(1), "watch").unwrap().value, "10");
+    } else {
+        eprintln!(
+            "Xdebug {} predates locals at return breakpoints (3.3); skipped the value check",
+            run.engine_version
+        );
+    }
     b.disconnect(true);
 }
 
@@ -521,7 +552,17 @@ fn pause_through_the_control_socket() {
         .unwrap();
     let _guard = ChildGuard(child);
     let incoming = listener.next_timeout(Duration::from_secs(20)).unwrap();
-    assert!(incoming.connection.init.ctrl_socket.is_some());
+    // The control socket arrived in Xdebug 3.3 (older engines pause with a
+    // DBGp `break`, covered by the backend's fallback, not by this test).
+    let version = incoming.connection.init.engine_version.clone();
+    if !xdebug_at_least(&version, 3, 3) {
+        eprintln!("skipped: Xdebug {version} has no control socket (needs 3.3+)");
+        return;
+    }
+    assert!(
+        incoming.connection.init.ctrl_socket.is_some(),
+        "Xdebug {version} on Linux advertises xdebug:ctrl_socket"
+    );
     let mut b = DbgpBackend::new(
         incoming.connection,
         PathMapper::default(),

@@ -275,14 +275,20 @@ fn coverage_runs_script_when_coverage_is_installed() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("prog.py");
         std::fs::write(&script, SCRIPT).unwrap();
-        let err = run_with_coverage(
+        // The default run uses the bundled coverage.py; only an explicit
+        // "use the interpreter's coverage" run needs the package installed.
+        let err = run_with_coverage_opts(
             3,
             &RunConfig::for_script(&script),
             Some(&interpreter(&py)),
             dir.path(),
+            &CoverageOptions {
+                bundled: false,
+                ..CoverageOptions::default()
+            },
         )
         .err()
-        .expect("error without coverage");
+        .expect("an interpreter-coverage run without coverage installed is refused");
         assert!(err.to_string().contains("pip install coverage"), "{err}");
         return;
     }
