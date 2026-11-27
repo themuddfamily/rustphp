@@ -52,6 +52,13 @@ pub type Overlays = BTreeMap<PathBuf, String>;
 fn check(cancel: &CancellationToken) -> Result<(), String> {
     cancel.check().map_err(|e| e.to_string())
 }
+/// The canonical path in the ordinary spelling (`C:\x`, not the Windows verbatim `\\?\C:\x`):
+/// it is shown to the user and passed to PHP.
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map(rustphp_core::vfs::without_verbatim_prefix)
+        .map_err(|e| e.to_string())
+}
 fn read(path: &Path, overlays: &Overlays) -> Result<String, String> {
     if let Some(text) = overlays.get(path) {
         if text.len() > 512 * 1024 {
@@ -76,7 +83,13 @@ pub fn discover(
     cancel: &CancellationToken,
 ) -> Result<Inventory, String> {
     check(cancel)?;
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let root = canonical(root)?;
+    // Editor overlays are keyed by the paths the editor uses; compare them in the
+    // canonical spelling of the scanned files (symlinked or, on Windows, 8.3 short roots).
+    let overlays: &Overlays = &overlays
+        .iter()
+        .map(|(path, text)| (rustphp_core::vfs::normalize_path(path), text.clone()))
+        .collect();
     let mut stamps = BTreeMap::new();
     for relative in [
         "composer.json",
@@ -155,7 +168,7 @@ pub fn discover(
             warnings.push(format!("Migration symlink not scanned: {}", path.display()));
             continue;
         }
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        let canonical = canonical(&path)?;
         if !canonical.starts_with(&root) {
             warnings.push(format!(
                 "Migration path outside project not scanned: {}",
