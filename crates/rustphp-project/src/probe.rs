@@ -320,6 +320,9 @@ mod tests {
             command_output(child("timeout"), Duration::from_millis(100)),
             Err(ProbeError::TimedOut)
         );
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // Far below the fixture's 20 s: the timed-out child is killed and reaped. Windows
+        // process creation of this large test executable takes longer under load.
+        let bound = Duration::from_secs(if cfg!(windows) { 10 } else { 3 });
+        assert!(started.elapsed() < bound);
     }
 }

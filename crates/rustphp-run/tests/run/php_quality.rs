@@ -37,7 +37,10 @@ fn project() -> Option<(tempfile::TempDir, PathBuf)> {
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/Sample.php"), SAMPLE).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(fixture.join("vendor"), root.join("vendor")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(fixture.join("vendor"), root.join("vendor")).unwrap();
     // Layered sources with Rector and Deptrac configurations.
     let layered = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/php_quality/project");
     for name in [

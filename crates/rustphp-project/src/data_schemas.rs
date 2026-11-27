@@ -169,33 +169,34 @@ fn resolve_local_ref<'a>(
 #[cfg(test)]
 mod fixtures {
     use super::*;
+    use crate::test_paths::{abs, file_url};
     #[test]
     fn local_mappings_override_document_schema_and_keep_uri_identity() {
         let mappings = vec![("*.json".into(), "schemas/local.json".into())];
         assert_eq!(
             resource(
                 r#"{"$schema":"https://json.schemastore.org/package.json"}"#,
-                Path::new("/work/package.json"),
+                &abs("/work/package.json"),
                 &mappings,
-                Some(Path::new("/work"))
+                Some(abs("/work").as_path())
             )
             .as_deref(),
-            Some("file:///work/schemas/local.json")
+            Some(file_url("/work/schemas/local.json").as_str())
         );
         assert_eq!(
             resource(
                 "{\n\"$schema\":\"schema.json\",\n incomplete",
-                Path::new("/work/data.json"),
+                &abs("/work/data.json"),
                 &[],
                 None
             )
             .as_deref(),
-            Some("file:///work/schema.json")
+            Some(file_url("/work/schema.json").as_str())
         );
     }
     #[test]
     fn composer_lock_has_offline_nested_schema_with_mapping_precedence() {
-        let path = Path::new("/work/composer.lock");
+        let path = &abs("/work/composer.lock");
         let schema_uri = resource("{\"packages\": []}", path, &[], None).unwrap();
         assert_eq!(schema_uri, "rustphp://schemas/composer-lock");
         let schema = schema(&schema_uri, &builtin_values()).unwrap();
@@ -215,7 +216,7 @@ mod fixtures {
                 None
             )
             .as_deref(),
-            Some("file:///work/schema.json")
+            Some(file_url("/work/schema.json").as_str())
         );
     }
     #[test]

@@ -594,22 +594,15 @@ mod tests {
     }
     #[test]
     fn virtualenv_and_uv_preserve_argument_boundaries() {
-        let root = Path::new("/project space");
+        let root = &crate::test_paths::abs("/project space");
+        let custom = crate::test_paths::abs_str("/project space/custom env");
         let p = plan(&request(root, Manager::Virtualenv)).unwrap();
         assert_eq!(
             p.commands[0].args,
-            vec![
-                "-m",
-                "venv",
-                "--system-site-packages",
-                "/project space/custom env"
-            ]
+            vec!["-m", "venv", "--system-site-packages", custom.as_str()]
         );
         let p = plan(&request(root, Manager::Uv)).unwrap();
-        assert_eq!(
-            p.commands[0].args.last().unwrap(),
-            "/project space/custom env"
-        );
+        assert_eq!(p.commands[0].args.last().unwrap(), &custom);
         assert!(p.commands[0]
             .args
             .contains(&"--system-site-packages".into()));
@@ -644,15 +637,15 @@ mod tests {
     }
     #[test]
     fn existing_and_system_never_install_or_create() {
-        let mut request = request(Path::new("/project"), Manager::Virtualenv);
+        let mut request = request(&crate::test_paths::abs("/project"), Manager::Virtualenv);
         request.existing = true;
         request.install = true;
         assert!(plan(&request).unwrap().commands.is_empty());
         request.manager = Manager::System;
-        request.location = "/custom/python".into();
+        request.location = crate::test_paths::abs("/custom/python");
         assert_eq!(
             plan(&request).unwrap().interpreter,
-            Path::new("/custom/python")
+            crate::test_paths::abs("/custom/python")
         );
     }
     #[test]

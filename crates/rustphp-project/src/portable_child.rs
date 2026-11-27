@@ -178,11 +178,16 @@ impl Drains {
                         if stop.load(Ordering::Acquire) {
                             break;
                         }
+                        // Read `finished` before peeking: the leader's output is in the pipe
+                        // before `finished` is set, so only an empty peek made after seeing
+                        // it may end the drain. (Checking it after an empty peek lost
+                        // output written while the peek waited.)
+                        let finishing = finished.load(Ordering::Acquire);
                         match ready(&pipe)? {
                             #[cfg(windows)]
                             Ready::End => break,
                             Ready::Empty => {
-                                if finished.load(Ordering::Acquire) {
+                                if finishing {
                                     break;
                                 }
                                 continue;
@@ -317,6 +322,8 @@ fn supervised_observed(
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+    /// How long the `slow-writer` fixture keeps its inherited stdout busy.
+    const SLOW_WRITER: Duration = Duration::from_secs(if cfg!(windows) { 8 } else { 3 });
     use std::{fs, path::Path};
 
     #[test]
@@ -419,7 +426,7 @@ mod portable_tests {
                 )
                 .unwrap();
                 let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(3) {
+                while start.elapsed() < SLOW_WRITER {
                     if std::io::stdout().write_all(b"x").is_err() {
                         break;
                     }
@@ -475,18 +482,27 @@ mod portable_tests {
     fn descendant_output_after_parent_exit_is_retired_before_pipe_drain() {
         let dir = tempfile::tempdir().unwrap();
         let pid = dir.path().join("pid");
+        // The descendant writes for SLOW_WRITER, so finishing well before that proves it was
+        // retired at the leader's exit. Windows needs more for the leader itself: it starts two
+        // copies of this test executable (process creation and on-access scanning are slower).
+        let (deadline, bound) = if cfg!(windows) {
+            (Duration::from_secs(6), Duration::from_millis(7500))
+        } else {
+            (Duration::from_millis(500), Duration::from_secs(2))
+        };
+        assert!(bound < SLOW_WRITER);
         let start = Instant::now();
         let result = supervised(
             &mut fake("descendant", &pid),
             &CancellationToken::new(),
-            Duration::from_millis(500),
+            deadline,
             16 * 1024 * 1024,
         );
         let (stdout, stderr) =
             result.expect("normal leader exit retires inherited-pipe descendants");
         assert!(stdout.len() <= 16 * 1024 * 1024);
         assert!(stderr.len() <= 16 * 1024 * 1024);
-        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(start.elapsed() < bound);
         retired(&pid);
     }
     fn heartbeat_stopped(pid: &Path) {

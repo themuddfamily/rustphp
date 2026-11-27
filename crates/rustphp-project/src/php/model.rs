@@ -377,37 +377,42 @@ impl PhpInterpreters {
 mod tests {
     use super::super::remote::*;
     use super::*;
+    use crate::test_paths::{abs, abs_str};
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
 
     fn line(i: &PhpInterpreter, a: &[&str], cwd: Option<&str>) -> CommandLine {
-        i.command_line(Path::new("/home/u/app"), &args(a), cwd.map(Path::new))
+        i.command_line(&abs("/home/u/app"), &args(a), cwd.map(abs).as_deref())
             .unwrap()
     }
 
     #[test]
     fn local_interpreter_passes_config_and_options() {
-        let mut php = PhpInterpreter::local("PHP 8.4", "/usr/bin/php8.4");
-        php.config_file = Some("/etc/php/custom.ini".into());
+        let mut php = PhpInterpreter::local("PHP 8.4", abs("/usr/bin/php8.4"));
+        php.config_file = Some(abs_str("/etc/php/custom.ini"));
         php.options = vec![IniDirective::new("memory_limit", "-1")];
         php.debugger_extension = Some("xdebug.so".into());
-        let run = line(&php, &["/home/u/app/index.php"], Some("/home/u/app"));
-        assert_eq!(run.program, PathBuf::from("/usr/bin/php8.4"));
+        let run = line(
+            &php,
+            &[abs_str("/home/u/app/index.php").as_str()],
+            Some("/home/u/app"),
+        );
+        assert_eq!(run.program, abs("/usr/bin/php8.4"));
         assert_eq!(
             run.args,
             args(&[
                 "-c",
-                "/etc/php/custom.ini",
+                abs_str("/etc/php/custom.ini").as_str(),
                 "-d",
                 "memory_limit=-1",
-                "/home/u/app/index.php"
+                abs_str("/home/u/app/index.php").as_str()
             ])
         );
-        assert_eq!(run.cwd, Some(PathBuf::from("/home/u/app")));
+        assert_eq!(run.cwd, Some(abs("/home/u/app")));
         let debug = php
-            .command_line_with(Path::new("/home/u/app"), &[], None, true)
+            .command_line_with(&abs("/home/u/app"), &[], None, true)
             .unwrap();
         assert_eq!(debug.args[2..4], args(&["-d", "zend_extension=xdebug.so"]));
     }
@@ -418,13 +423,13 @@ mod tests {
             image: "php:8.3-cli".into(),
             docker: None,
             network: Some("backend".into()),
-            volumes: vec!["/data:/data:ro".into()],
+            volumes: vec![format!("{}:/data:ro", abs_str("/data"))],
             run_options: "--add-host db:10.0.0.2 -e 'APP_ENV=test'".into(),
         });
         let php = PhpInterpreter::remote("Docker", target, "php");
         let run = line(
             &php,
-            &["/home/u/app/bin/run.php", "-v"],
+            &[abs_str("/home/u/app/bin/run.php").as_str(), "-v"],
             Some("/home/u/app/bin"),
         );
         assert_eq!(run.program, PathBuf::from("docker"));
@@ -437,9 +442,9 @@ mod tests {
                 "--network",
                 "backend",
                 "-v",
-                "/home/u/app:/opt/project",
+                format!("{}:/opt/project", abs_str("/home/u/app")).as_str(),
                 "-v",
-                "/data:/data:ro",
+                format!("{}:/data:ro", abs_str("/data")).as_str(),
                 "-w",
                 "/opt/project/bin",
                 "--add-host",
@@ -454,21 +459,21 @@ mod tests {
             ])
         );
         assert_eq!(
-            php.map_to_local(Path::new("/home/u/app"), "/opt/project/src/A.php"),
-            Some(PathBuf::from("/home/u/app/src/A.php"))
+            php.map_to_local(&abs("/home/u/app"), "/opt/project/src/A.php"),
+            Some(abs("/home/u/app/src/A.php"))
         );
     }
 
     #[test]
     fn docker_extra_bind_mounts_map_paths_and_explicit_roots_win() {
-        let root = Path::new("/home/u/app");
+        let root = &abs("/home/u/app");
         let mut php = PhpInterpreter::remote(
             "Docker mounts",
             PhpTarget::Docker(DockerTarget {
                 image: "php:8.3-cli".into(),
                 volumes: vec![
-                    "/home/u/app:/srv/app:ro".into(),
-                    "/home/u/shared:/srv/shared".into(),
+                    format!("{}:/srv/app:ro", abs_str("/home/u/app")),
+                    format!("{}:/srv/shared", abs_str("/home/u/shared")),
                     "cache_data:/var/cache".into(),
                 ],
                 ..Default::default()
@@ -486,7 +491,7 @@ mod tests {
         );
         assert_eq!(
             php.map_to_local(root, "/srv/shared/Shared.php"),
-            Some(PathBuf::from("/home/u/shared/Shared.php"))
+            Some(abs("/home/u/shared/Shared.php"))
         );
         let run = php
             .command_line(
@@ -495,10 +500,8 @@ mod tests {
                 Some(root),
             )
             .unwrap();
-        assert!(run
-            .args
-            .windows(2)
-            .any(|pair| pair[0] == "-v" && pair[1] == "/home/u/app:/srv/app:ro"));
+        assert!(run.args.windows(2).any(|pair| pair[0] == "-v"
+            && pair[1] == format!("{}:/srv/app:ro", abs_str("/home/u/app")).as_str()));
         assert!(run
             .args
             .windows(2)
@@ -515,30 +518,34 @@ mod tests {
         let mut compose = ComposeTarget {
             service: "app".into(),
             compose_files: vec![
-                "/home/u/app/docker-compose.yml".into(),
-                "/home/u/app/docker-compose.dev.yml".into(),
+                abs("/home/u/app/docker-compose.yml").into(),
+                abs("/home/u/app/docker-compose.dev.yml").into(),
             ],
             project_name: Some("shop".into()),
             mode: ComposeMode::Exec,
-            env_files: vec!["/home/u/app/.env.docker".into()],
+            env_files: vec![abs("/home/u/app/.env.docker").into()],
             docker: Some("/usr/bin/docker".into()),
         };
         let mut php = PhpInterpreter::remote("Compose", PhpTarget::Compose(compose.clone()), "php");
-        php.path_mappings = vec![PathMapping::new("/home/u/app", "/var/www/html")];
-        let exec = line(&php, &["/home/u/app/artisan", "list"], Some("/home/u/app"));
+        php.path_mappings = vec![PathMapping::new(abs("/home/u/app"), "/var/www/html")];
+        let exec = line(
+            &php,
+            &[abs_str("/home/u/app/artisan").as_str(), "list"],
+            Some("/home/u/app"),
+        );
         assert_eq!(exec.program, PathBuf::from("/usr/bin/docker"));
         assert_eq!(
             exec.args,
             args(&[
                 "compose",
                 "-f",
-                "/home/u/app/docker-compose.yml",
+                abs_str("/home/u/app/docker-compose.yml").as_str(),
                 "-f",
-                "/home/u/app/docker-compose.dev.yml",
+                abs_str("/home/u/app/docker-compose.dev.yml").as_str(),
                 "-p",
                 "shop",
                 "--env-file",
-                "/home/u/app/.env.docker",
+                abs_str("/home/u/app/.env.docker").as_str(),
                 "exec",
                 "-T",
                 "-w",
@@ -550,7 +557,7 @@ mod tests {
                 "list"
             ])
         );
-        assert_eq!(exec.cwd, Some(PathBuf::from("/home/u/app")));
+        assert_eq!(exec.cwd, Some(abs("/home/u/app")));
         compose.mode = ComposeMode::Run;
         compose.compose_files.clear();
         compose.env_files.clear();
@@ -721,10 +728,10 @@ mod tests {
             ..Default::default()
         };
         let mut php = PhpInterpreter::remote("SSH", PhpTarget::Ssh(ssh.clone()), "/usr/bin/php");
-        php.path_mappings = vec![PathMapping::new("/home/u/app", "/srv/app")];
+        php.path_mappings = vec![PathMapping::new(abs("/home/u/app"), "/srv/app")];
         let run = line(
             &php,
-            &["-r", "echo 'hi';", "/home/u/app/x y.php"],
+            &["-r", "echo 'hi';", abs_str("/home/u/app/x y.php").as_str()],
             Some("/home/u/app"),
         );
         assert_eq!(run.program, PathBuf::from("ssh"));
@@ -767,13 +774,17 @@ mod tests {
         let php = PhpInterpreter::remote(
             "Vagrant",
             PhpTarget::Vagrant(VagrantTarget {
-                vagrantfile_dir: "/home/u/app".into(),
+                vagrantfile_dir: abs("/home/u/app").into(),
                 machine: Some("web".into()),
                 provider: Some("libvirt".into()),
             }),
             "php",
         );
-        let run = line(&php, &["/home/u/app/index.php"], Some("/home/u/app/public"));
+        let run = line(
+            &php,
+            &[abs_str("/home/u/app/index.php").as_str()],
+            Some("/home/u/app/public"),
+        );
         assert_eq!(run.program, PathBuf::from("vagrant"));
         assert_eq!(
             run.args,
@@ -786,7 +797,7 @@ mod tests {
                 "-T"
             ])
         );
-        assert_eq!(run.cwd, Some(PathBuf::from("/home/u/app")));
+        assert_eq!(run.cwd, Some(abs("/home/u/app")));
         assert_eq!(
             run.env,
             [(

@@ -569,8 +569,8 @@ mod tests {
     }
     #[test]
     fn stopped_unrelated_volume_only_and_remote_daemon_inputs_never_guess_mappings() {
-        let root = Path::new("/project");
-        let config = Path::new("/project/.ddev/config.yaml");
+        let root = &crate::test_paths::abs("/project");
+        let config = &crate::test_paths::abs("/project/.ddev/config.yaml");
         let env = DevEnvironment {
             kind: DevEnvironmentKind::Ddev,
             config: config.into(),
@@ -634,8 +634,8 @@ mod tests {
     }
     #[test]
     fn discovery_uses_only_context_ps_and_inspect_contracts() {
-        let root = Path::new("/project");
-        let config = Path::new("/project/.ddev/config.yaml");
+        let root = &crate::test_paths::abs("/project");
+        let config = &crate::test_paths::abs("/project/.ddev/config.yaml");
         let env = DevEnvironment {
             kind: DevEnvironmentKind::Ddev,
             config: config.into(),

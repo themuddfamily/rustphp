@@ -743,8 +743,15 @@ pub fn undefined_path_variables(project: &Path, other_macro: &dyn Fn(&str) -> bo
 /// part: a Windows verbatim project path (`\\?\C:\…`, from `canonicalize`)
 /// does not treat `/` as a separator.
 fn resolve(project: &Path, stored: &Path) -> PathBuf {
-    if stored.is_absolute() {
+    // On Windows `\opt\python` (and `/`) is rooted but not absolute: it is on the
+    // project's drive, not inside the project.
+    if stored.is_absolute() || stored.has_root() {
         let mut out = PathBuf::new();
+        if !stored.is_absolute() {
+            if let Some(prefix @ Component::Prefix(_)) = project.components().next() {
+                out.push(prefix.as_os_str());
+            }
+        }
         for c in stored.components() {
             match c {
                 Component::CurDir => {}
@@ -862,7 +869,7 @@ mod tests {
         let path = ProjectModel::path_for(dir.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let metadata = serde_json::json!({
-            "modules": [{"content_root": ".", "name": "web", "sdk": "/opt/python", "language_level": null}],
+            "modules": [{"content_root": ".", "name": "web", "sdk": crate::test_paths::abs_str("/opt/python"), "language_level": null}],
             "language_level": [3, 13],
             "future": {"enabled": true},
             "source_roots": ["old"]
@@ -998,43 +1005,67 @@ mod tests {
 
     #[test]
     fn relative_paths_resolve_lexically() {
+        // A rooted path is never inside the project (Windows: on the project's drive).
+        let rooted = resolve(&crate::test_paths::abs("/w/proj"), Path::new("/opt/python"));
+        assert_eq!(rooted, crate::test_paths::abs("/opt/python"));
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("../shared/./lib")),
-            PathBuf::from("/w/shared/lib")
+            resolve(
+                &crate::test_paths::abs("/w/proj"),
+                Path::new("../shared/./lib")
+            ),
+            crate::test_paths::abs("/w/shared/lib")
         );
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("/abs/dir")),
-            PathBuf::from("/abs/dir")
+            resolve(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/abs/dir")
+            ),
+            crate::test_paths::abs("/abs/dir")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/w/proj")),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/w/proj")
+            ),
             PathBuf::from(".")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/w/proj/a/b")),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/w/proj/a/b")
+            ),
             PathBuf::from("a/b")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/w/other/x")),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/w/other/x")
+            ),
             PathBuf::from("../other/x")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/opt/lib")),
-            PathBuf::from("/opt/lib"),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/opt/lib")
+            ),
+            crate::test_paths::abs("/opt/lib"),
             "only the root in common"
         );
         // Files written on Windows (or edited by hand) may use backslashes; parts are joined one by one.
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("..\\shared\\lib")),
-            PathBuf::from("/w/shared/lib")
+            resolve(
+                &crate::test_paths::abs("/w/proj"),
+                Path::new("..\\shared\\lib")
+            ),
+            crate::test_paths::abs("/w/shared/lib")
         );
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("src//pkg/")),
-            PathBuf::from("/w/proj/src/pkg")
+            resolve(&crate::test_paths::abs("/w/proj"), Path::new("src//pkg/")),
+            crate::test_paths::abs("/w/proj/src/pkg")
         );
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new(".")),
-            PathBuf::from("/w/proj")
+            resolve(&crate::test_paths::abs("/w/proj"), Path::new(".")),
+            crate::test_paths::abs("/w/proj")
         );
     }
 

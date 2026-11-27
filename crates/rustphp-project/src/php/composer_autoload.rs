@@ -494,7 +494,8 @@ mod tests {
 
     #[test]
     fn autoload_sections_are_read() {
-        let root = Path::new("/p");
+        use crate::test_paths::{abs, abs_str};
+        let root = &abs("/p");
         let text = r#"{
             "require": {"php": "^8.2", "ext-mbstring": "*", "ext-Intl": "*", "laravel/framework": "^11"},
             "require-dev": {"ext-xdebug": "*"},
@@ -523,27 +524,27 @@ mod tests {
         assert_eq!(
             psr4,
             [
-                ("", "/p/src".to_string(), false),
-                ("App", "/p/app".to_string(), false),
+                ("", abs_str("/p/src"), false),
+                ("App", abs_str("/p/app"), false),
                 (
                     "Database\\Factories",
-                    "/p/database/factories".to_string(),
+                    abs_str("/p/database/factories"),
                     false
                 ),
-                ("Database\\Factories", "/p/lib/factories".to_string(), false),
-                ("Tests", "/p/tests".to_string(), true),
+                ("Database\\Factories", abs_str("/p/lib/factories"), false),
+                ("Tests", abs_str("/p/tests"), true),
             ]
         );
         assert_eq!(autoload.psr0[0].prefix, "Legacy_");
-        assert_eq!(autoload.classmap, [PathBuf::from("/p/database/seeds")]);
-        assert_eq!(autoload.files, [PathBuf::from("/p/helpers.php")]);
-        assert_eq!(autoload.vendor_dir, PathBuf::from("/p/libs/vendor"));
-        assert_eq!(autoload.include_path, [PathBuf::from("/p/lib")]);
+        assert_eq!(autoload.classmap, [abs("/p/database/seeds")]);
+        assert_eq!(autoload.files, [abs("/p/helpers.php")]);
+        assert_eq!(autoload.vendor_dir, abs("/p/libs/vendor"));
+        assert_eq!(autoload.include_path, [abs("/p/lib")]);
         assert_eq!(autoload.required_extensions, ["intl", "mbstring", "xdebug"]);
         assert!(ComposerAutoload::parse(root, "[1]").is_none());
         assert_eq!(
             ComposerAutoload::parse(root, "{}").unwrap().vendor_dir,
-            PathBuf::from("/p/vendor")
+            abs("/p/vendor")
         );
     }
 

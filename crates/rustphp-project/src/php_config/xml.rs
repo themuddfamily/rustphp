@@ -38,6 +38,22 @@ pub fn declared_schema(source: &str) -> Option<String> {
 /// The schema of a PHP tool configuration file: the declared location
 /// (relative to the file, or a URL), else the XSD the tool ships in
 /// `vendor/` when it is installed. `None` for other files.
+/// `dir` joined with a `/`-separated relative path, one segment at a time, so the result
+/// uses the platform's separator (`C:\p\vendor\phpunit\…`, not `C:\p\vendor/phpunit/…`).
+fn join_relative(dir: &Path, relative: &str) -> PathBuf {
+    if Path::new(relative).is_absolute() {
+        return PathBuf::from(relative);
+    }
+    let mut path = dir.to_path_buf();
+    for segment in relative
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+    {
+        path.push(segment);
+    }
+    path
+}
+
 pub fn schema_for(source: &str, path: &Path) -> Option<String> {
     let tool = tool_of(path)?;
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -45,7 +61,7 @@ pub fn schema_for(source: &str, path: &Path) -> Option<String> {
         if declared.contains("://") {
             return Some(declared);
         }
-        return Some(dir.join(declared).to_string_lossy().into_owned());
+        return Some(join_relative(dir, &declared).to_string_lossy().into_owned());
     }
     let candidates: &[&str] = match tool {
         "phpunit" => &["vendor/phpunit/phpunit/phpunit.xsd"],
@@ -54,7 +70,7 @@ pub fn schema_for(source: &str, path: &Path) -> Option<String> {
     };
     candidates
         .iter()
-        .map(|c| dir.join(c))
+        .map(|c| join_relative(dir, c))
         .find(|p: &PathBuf| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -72,7 +88,11 @@ pub fn validation_schema(source: &str, document: &Path, explicit: &str) -> Resul
     } else {
         explicit.to_owned()
     };
-    let path = if let Ok(url) = url::Url::parse(&schema) {
+    // `C:\x.xsd` parses as a URL with the scheme `c`: a one-letter scheme is a drive.
+    let path = if let Some(url) = url::Url::parse(&schema)
+        .ok()
+        .filter(|url| url.scheme().len() > 1)
+    {
         if url.scheme() != "file" {
             return Err(format!(
                 "Cannot validate against remote XSD ({schema}); download it and select a local file"
@@ -91,20 +111,21 @@ pub fn validation_schema(source: &str, document: &Path, explicit: &str) -> Resul
     if !path.is_file() {
         return Err(format!("XSD file not found: {}", path.display()));
     }
-    path.canonicalize()
+    crate::canonicalize_plain(&path)
         .map_err(|error| format!("Cannot resolve XSD {}: {error}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_paths::{abs, abs_str};
 
     #[test]
     fn finds_declared_and_vendor_schemas() {
-        assert_eq!(tool_of(Path::new("/p/phpunit.xml.dist")), Some("phpunit"));
-        assert_eq!(tool_of(Path::new("/p/.phpcs.xml")), Some("phpcs"));
-        assert_eq!(tool_of(Path::new("/p/pom.xml")), None);
-        assert!(is_xml_dist(Path::new("/p/phpunit.xml.dist")));
+        assert_eq!(tool_of(&abs("/p/phpunit.xml.dist")), Some("phpunit"));
+        assert_eq!(tool_of(&abs("/p/.phpcs.xml")), Some("phpcs"));
+        assert_eq!(tool_of(&abs("/p/pom.xml")), None);
+        assert!(is_xml_dist(&abs("/p/phpunit.xml.dist")));
         let src = r#"<?xml version="1.0"?>
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd" bootstrap="vendor/autoload.php">"#;
@@ -113,12 +134,12 @@ mod tests {
             Some("vendor/phpunit/phpunit/phpunit.xsd")
         );
         assert_eq!(
-            schema_for(src, Path::new("/p/phpunit.xml")).as_deref(),
-            Some("/p/vendor/phpunit/phpunit/phpunit.xsd")
+            schema_for(src, &abs("/p/phpunit.xml")).as_deref(),
+            Some(abs_str("/p/vendor/phpunit/phpunit/phpunit.xsd").as_str())
         );
         let url = r#"<psalm xsi:noNamespaceSchemaLocation='https://getpsalm.org/schema/config'>"#;
         assert_eq!(
-            schema_for(url, Path::new("/p/psalm.xml")).as_deref(),
+            schema_for(url, &abs("/p/psalm.xml")).as_deref(),
             Some("https://getpsalm.org/schema/config")
         );
         let dir = tempfile::tempdir().unwrap();

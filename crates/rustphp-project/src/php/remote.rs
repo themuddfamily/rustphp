@@ -219,13 +219,23 @@ fn compose_local_path(base: &Path, source: &str) -> PathBuf {
 
 fn compose_volume(value: &serde_json::Value) -> Option<(&str, &str)> {
     let (source, target) = if let Some(short) = value.as_str() {
-        let mut fields = short.split(':');
-        let pair = (fields.next()?, fields.next()?);
+        // `SOURCE:TARGET[:MODE]`, where a Windows source starts with a drive
+        // (`C:\app:/var/www:ro`, `C:/app:/var/www`).
+        let bytes = short.as_bytes();
+        let drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\');
+        let offset = if drive { 2 } else { 0 };
+        let separator = short[offset..].find(':')? + offset;
+        let source = &short[..separator];
+        let mut fields = short[separator + 1..].split(':');
+        let target = fields.next()?;
         let _mode = fields.next();
         if fields.next().is_some() {
             return None;
         }
-        pair
+        (source, target)
     } else {
         let object = value.as_object()?;
         if object
@@ -694,7 +704,7 @@ impl PhpTarget {
 
 /// Windows' verbatim forms (`\\?\C:\x`, `\\?\UNC\server\share\x`, as returned by
 /// `canonicalize`) in their ordinary spelling (`C:\x`, `\\server\share\x`).
-fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     if let Some(rest) = path
         .strip_prefix(r"\\?\UNC\")
         .or_else(|| path.strip_prefix("//?/UNC/"))
@@ -1325,6 +1335,26 @@ mod tests {
             .is_ok(),
             "legacy empty user remains the default"
         );
+    }
+
+    #[test]
+    fn compose_short_volumes_keep_windows_drive_sources() {
+        // Drive sources are host paths on Windows only.
+        for (short, source, target, windows_only) in [
+            (r"C:\app:/var/www:ro", r"C:\app", "/var/www", true),
+            ("C:/app:/var/www", "C:/app", "/var/www", true),
+            ("./src:/srv/app:ro", "./src", "/srv/app", false),
+        ] {
+            let expected = (cfg!(windows) || !windows_only).then_some((source, target));
+            assert_eq!(
+                compose_volume(&serde_json::json!(short)),
+                expected,
+                "{short}"
+            );
+        }
+        let posix = serde_json::json!("/home/u/app:/srv/app");
+        assert_eq!(compose_volume(&posix).is_some(), !cfg!(windows));
+        assert_eq!(compose_volume(&serde_json::json!("a:b:c:d")), None);
     }
 
     #[test]

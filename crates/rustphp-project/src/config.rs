@@ -1631,7 +1631,7 @@ mod tests {
         );
         assert_eq!(
             unittest_cli_args(&s(&root.join("tests/./unit")), root),
-            ["discover", "-s", &s(&root.join("tests/unit"))]
+            ["discover", "-s", &s(&root.join("tests").join("unit"))]
         );
         // A package is discovered from the first directory above it that is not one.
         assert_eq!(
@@ -1639,7 +1639,7 @@ mod tests {
             [
                 "discover",
                 "-s",
-                &s(&root.join("pkg/tests")),
+                &s(&root.join("pkg").join("tests")),
                 "-t",
                 &s(root)
             ]
