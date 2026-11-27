@@ -475,7 +475,8 @@ fn startup_code_environment_and_kernel_requests() {
     .unwrap();
     let mut nb = notebook(&[
         "FROM_STARTUP",
-        "import os\nos.getcwd() == os.path.realpath(%r)",
+        // Both sides real: on Windows the temp dir may be an 8.3 short name (`RUNNER~1`).
+        "import os\nos.path.realpath(os.getcwd()) == os.path.realpath(%r)",
         "values = [1, 2]",
     ]);
     nb.cells[1].source = nb.cells[1]

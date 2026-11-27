@@ -605,11 +605,33 @@ fn process_alive(pid: u32) -> bool {
         // Signal 0 only checks; EPERM (another user's process) still means alive.
         unsafe { libc_kill_check(pid as i32) }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_process_alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
     }
+}
+
+/// A process that cannot be opened because it does not exist is dead; any other
+/// failure (access denied: another user's process) counts as alive.
+#[cfg(all(feature = "python", windows))]
+fn windows_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, STILL_ACTIVE},
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
+    }
+    let mut code = 0u32;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+    unsafe { CloseHandle(handle) };
+    ok == 0 || code == STILL_ACTIVE as u32
 }
 
 #[cfg(all(feature = "python", unix, not(target_os = "linux")))]

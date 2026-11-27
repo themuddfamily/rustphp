@@ -221,7 +221,9 @@ fn command_lines_for_coverage_and_debug() {
     .unwrap();
     assert_eq!(program, PathBuf::from("/usr/bin/php"));
     let runner = root
-        .join("vendor/bin/phpunit")
+        .join("vendor")
+        .join("bin")
+        .join("phpunit")
         .to_string_lossy()
         .into_owned();
     assert_eq!(
@@ -262,7 +264,9 @@ fn command_lines_for_coverage_and_debug() {
     assert!(args.contains(&"-dxdebug.client_port=9003".to_string()));
     assert!(!args.contains(&"-dzend_extension=xdebug".to_string()));
     assert!(args.contains(&"--colors=never".to_string()));
-    assert!(args.iter().any(|a| a.ends_with("vendor/bin/pest")));
+    assert!(args
+        .iter()
+        .any(|a| Path::new(a).ends_with("vendor/bin/pest")));
     // PCOV already loaded (php.ini): no second `extension=pcov` (a PHP warning).
     options.debug = None;
     let (_, args, _) = command_args(

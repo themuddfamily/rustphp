@@ -64,7 +64,12 @@ impl Bridge {
                     }
                     match listener.accept() {
                         Ok((socket, peer)) => {
-                            if !peer.ip().is_loopback() || owners.workers.len() >= 8 {
+                            // Windows: an accepted socket inherits the listener's
+                            // non-blocking mode; the relay uses timeouts instead.
+                            if !peer.ip().is_loopback()
+                                || owners.workers.len() >= 8
+                                || socket.set_nonblocking(false).is_err()
+                            {
                                 drop(socket);
                                 continue;
                             }

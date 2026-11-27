@@ -154,6 +154,10 @@ pub fn mapping_local_root(project_root: &Path, mapping: &Mapping) -> PathBuf {
     if as_path.is_absolute() {
         return normalize_local(as_path);
     }
+    if as_path.has_root() {
+        // Windows: a rooted driveless path (`\shared\lib`) is on the project's drive.
+        return normalize_local(&project_root.join(as_path));
+    }
     let mut abs = project_root.to_path_buf();
     for seg in local
         .split(['/', '\\'])

@@ -180,6 +180,8 @@ mod tests {
                 format!(r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="{root}"><xs:complexType><xs:attribute name="version" type="xs:integer" use="required"/><xs:anyAttribute namespace="##other" processContents="lax"/></xs:complexType></xs:element></xs:schema>"###),
             )
             .unwrap();
+            // The result is canonical (Windows: long names, not a `RUNNER~1` temp spelling).
+            let schema = crate::canonicalize_plain(&schema).unwrap();
             let declared = format!(
                 r#"<{root} xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="{vendor}" version="1"/>"#
             );
