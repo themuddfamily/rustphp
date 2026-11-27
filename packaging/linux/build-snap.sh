@@ -5,7 +5,9 @@
 # Usage: packaging/linux/build-snap.sh [--out DIR] [snapcraft options...]
 #   --out DIR   output directory (default: <target dir>/snap)
 #   e.g. --destructive-mode to build on this machine (an Ubuntu 24.04 host) instead of in an
-#   LXD or Multipass instance, or --use-lxd.
+#   LXD or Multipass instance, or --use-lxd. Destructive mode installs the build-packages
+#   and the rustup snap on the host (snapcraft's rust plugin), and uses a private
+#   RUSTUP_HOME/CARGO_HOME under the target directory so the host's toolchains are untouched.
 #
 # snapcraft expects snap/snapcraft.yaml in the project root, so the script stages a copy of
 # the repository (without target/ and .git) in <target dir>/snap-staging with the file
@@ -56,7 +58,19 @@ fi
 tar -C "$ROOT" "${EXCLUDES[@]}" -cf - . | tar -C "$STAGE" -xf -
 cp packaging/linux/snap/snapcraft.yaml "$STAGE/snap/snapcraft.yaml"
 
-(cd "$STAGE" && snapcraft ${ARGS[@]+"${ARGS[@]}"})
+# Destructive mode builds on this machine. snapcraft's rust plugin does not see a rustup
+# toolchain from inside the snapcraft snap, so it installs the rustup snap and runs
+# `rustup update stable && rustup default stable`, which would change the host's ~/.rustup.
+# Give it private RUSTUP_HOME/CARGO_HOME under the target directory instead (deleted with it);
+# set RUSTPHP_SNAP_HOST_RUSTUP=1 to use the host's toolchains deliberately.
+for arg in ${ARGS[@]+"${ARGS[@]}"}; do
+  if [[ $arg == --destructive-mode && -z ${RUSTPHP_SNAP_HOST_RUSTUP:-} ]]; then
+    export RUSTUP_HOME="$TARGET_DIR/snap-rustup" CARGO_HOME="$TARGET_DIR/snap-cargo"
+    mkdir -p -- "$RUSTUP_HOME" "$CARGO_HOME"
+    echo "build-snap: destructive mode: private RUSTUP_HOME=$RUSTUP_HOME, CARGO_HOME=$CARGO_HOME" >&2
+  fi
+done
+(cd "$STAGE" && snapcraft pack ${ARGS[@]+"${ARGS[@]}"})
 found=0
 for snap in "$STAGE"/*.snap; do
   [[ -f $snap ]] || continue

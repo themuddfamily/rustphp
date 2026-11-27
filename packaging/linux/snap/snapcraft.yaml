@@ -8,7 +8,7 @@
 # Store publishes them; locally, install with `sudo snap install --classic --dangerous`.
 #
 # Like the .deb, the binary uses the host's C library and graphics stack (no ELF patching),
-# so it runs on systems at least as new as the core22 build base (glibc 2.35, Ubuntu 22.04).
+# so it runs on systems at least as new as the core24 build base (glibc 2.39, Ubuntu 24.04).
 name: rustphp
 title: RustPHP
 summary: PHP IDE written in Rust
@@ -23,9 +23,10 @@ base: core24
 confinement: classic
 license: Apache-2.0
 icon: packaging/linux/rustphp.svg
-architectures:
-  - build-on: amd64
-  - build-on: arm64
+# core24 replaces `architectures` with `platforms`; each entry builds on and for itself.
+platforms:
+  amd64:
+  arm64:
 
 apps:
   rustphp:
@@ -62,7 +63,9 @@ parts:
         *) craftctl set grade=stable ;;
       esac
     override-build: |
-      cargo build --locked --release -p rustphp --features native-web-preview
+      # An inherited CARGO_TARGET_DIR (destructive-mode builds keep the host environment)
+      # would put the binary elsewhere: build into the part's own target directory.
+      cargo build --locked --release -p rustphp --features native-web-preview --target-dir target
       install -Dm755 target/release/rustphp "$CRAFT_PART_INSTALL/bin/rustphp"
       python3 packaging/update-notices.py --packaged "$CRAFT_PART_INSTALL/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustphp"
