@@ -57,6 +57,10 @@ fi
 [ "$route" = direct ] && run_cargo "$@"
 
 rel="${PWD#"$top"}"
+# The build checkout has its OWN target dir: cargo names path-crate artifacts the
+# same in every checkout and bakes CARGO_MANIFEST_DIR into them, so sharing
+# /root/rustphp/target let main reuse binaries that point at another tree.
+export CARGO_TARGET_DIR="${RUSTPHP_BUILD_TARGET:-$build-target}"
 mkdir -p "$build"
 exec 9>"$build.lock"
 if ! flock -n 9; then

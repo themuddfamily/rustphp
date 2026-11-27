@@ -161,10 +161,17 @@ Use `scripts/dev/wt-cargo.sh <cargo args>` from any worktree. It takes a lock an
 mirrors the worktree into `$RUSTPHP_BUILD_DIR` (default `/tmp/rustpy-work/build`)
 with `rsync --checksum`, without preserving mtimes, so only changed files look new
 to cargo. Then it runs cargo there against the shared target. Builds were already
-serialised by cargo's target lock, so nothing is lost in parallelism. Every agent
-must use the same build dir: building directly in a worktree or the main checkout
-against the same target brings the reuse problem back. Paths in panics and
-debuginfo then point into the build checkout (same relative layout).
+serialised by cargo's target lock, so nothing is lost in parallelism. Paths in
+panics and debuginfo then point into the build checkout (same relative layout).
+
+The build checkout must use its **own** target dir, not the main checkout's: the
+agent wrapper (`scripts/dev/agent-cargo.sh`) sets `CARGO_TARGET_DIR` to
+`$RUSTPHP_BUILD_DIR-target` (default `/root/.cache/rustphp-build-target`). On
+2026-11-27 a verification in the main checkout reused `rustphp-core` test binaries
+compiled earlier in a since-deleted worktree against the shared target: they still
+read packaging files through that worktree's baked-in `CARGO_MANIFEST_DIR` and 8
+identity tests failed with "No such file". Two target dirs (main checkout, build
+checkout) cost one extra copy of the executables, about 10 GB at today's footprint.
 
 ## Dynamic linking for tests (evaluated, not adopted)
 
