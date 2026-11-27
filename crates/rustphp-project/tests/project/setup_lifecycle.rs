@@ -1,4 +1,4 @@
-#[cfg(any(feature = "python", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "python", target_os = "linux")))]
 use rustphp_core::CancellationToken;
 #[cfg(feature = "python")]
 use rustphp_project::setup::{
@@ -6,7 +6,7 @@ use rustphp_project::setup::{
 };
 #[cfg(any(feature = "python", target_os = "linux"))]
 use rustphp_project::setup::{CommandSpec, CommandTask};
-#[cfg(all(unix, any(feature = "python", target_os = "linux")))]
+#[cfg(any(feature = "python", target_os = "linux"))]
 use std::path::Path;
 #[cfg(any(feature = "python", target_os = "linux"))]
 use std::time::{Duration, Instant};

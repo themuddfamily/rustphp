@@ -497,6 +497,12 @@ mod tests {
         }
         println!("RUSTPHP_CONPTY_STDOUT");
         eprintln!("RUSTPHP_CONPTY_STDERR");
+        // Deliberately never waited on: the supervisor's job object must end this
+        // grandchild with the tree, which is what the fixture checks.
+        #[expect(
+            clippy::zombie_processes,
+            reason = "the supervised tree's job object reaps it"
+        )]
         let _descendant = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", PRODUCER, "--nocapture", "--test-threads=1"])
             .env("RUSTPHP_WINDOWS_PTY_GRANDCHILD", "1")

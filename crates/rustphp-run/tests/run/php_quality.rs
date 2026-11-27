@@ -5,6 +5,8 @@
 //! `vendor/bin`); skipped when it is missing. Each test works in a scratch
 //! project inside the fixture (`src/Sample.php`, layered `src/Domain` and
 //! `src/Infrastructure`, `psalm.xml`, `rector.php`, `deptrac.yaml`).
+//! Unix only: the scratch project links the fixture's `vendor` with a symlink.
+#![cfg(unix)]
 use std::path::{Path, PathBuf};
 
 use rustphp_run::php::quality::{

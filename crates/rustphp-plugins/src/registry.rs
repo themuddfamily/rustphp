@@ -717,6 +717,7 @@ pub(crate) fn read_bundle_file(path: &Path) -> Result<Vec<u8>, PluginError> {
 /// Unix permission bits for an installed plugin file: `rwxr-xr-x` for
 /// programs, `rw-r--r--` for everything else (never setuid/setgid/sticky or
 /// writable by group or others).
+#[cfg(unix)]
 pub(crate) const fn installed_mode(executable: bool) -> u32 {
     if executable {
         0o755
@@ -759,7 +760,7 @@ fn copy_plugin_file(file: &PluginFile, target: &Path, budget: u64) -> Result<u64
     #[cfg(unix)]
     let executable = {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if file.inode != Some((meta.dev(), meta.ino())) {
+        if file.inode != (meta.dev(), meta.ino()) {
             return Err(changed());
         }
         meta.permissions().mode() & 0o100 != 0
@@ -800,8 +801,9 @@ pub(crate) struct PluginFile {
     /// `/`-separated path relative to the plugin directory.
     pub rel: String,
     pub path: PathBuf,
-    /// Device and inode the walk saw (Unix), to notice a file swapped before copying.
-    pub inode: Option<(u64, u64)>,
+    /// Device and inode the walk saw, to notice a file swapped before copying.
+    #[cfg(unix)]
+    pub inode: (u64, u64),
 }
 
 /// Lists the files of a plugin directory (sorted), refusing symbolic links,
@@ -865,14 +867,15 @@ fn walk(
                     MAX_TOTAL_BYTES / (1024 * 1024)
                 )));
             }
-            #[cfg(unix)]
-            let inode = {
-                use std::os::unix::fs::MetadataExt;
-                Some((meta.dev(), meta.ino()))
-            };
-            #[cfg(not(unix))]
-            let inode = None;
-            out.push(PluginFile { rel, path, inode });
+            out.push(PluginFile {
+                rel,
+                path,
+                #[cfg(unix)]
+                inode: {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.dev(), meta.ino())
+                },
+            });
             if out.len() > MAX_FILES {
                 return Err(PluginError::invalid(format!(
                     "the plugin has more than {MAX_FILES} files"

@@ -652,6 +652,12 @@ unsafe fn libc_kill(pid: i32, sig: i32) {
     unsafe { kill(pid, sig) };
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+}
+
 #[cfg(feature = "python")]
 fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
     std::thread::spawn(move || {
@@ -940,10 +946,4 @@ mod tests {
         assert!(HELPER_SOURCE.contains("##rustphp-console##"));
         assert!(VALUE_ENGINE_SOURCE.contains("def execute("));
     }
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
 }
