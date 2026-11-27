@@ -187,10 +187,13 @@ fn real_wsl_xdebug_targets_the_windows_host_with_the_ide_port_and_key() {
         xdebug_log.contains(&format!("{host}:{port}")),
         "Xdebug connects to the Windows host {host}:{port}: {xdebug_log}"
     );
+    // The planned command runs the mapped script with the IDE key and port.
     let remote = wsl_path(&root.to_string_lossy()).unwrap();
+    let planned = line.args.join(" ");
     assert!(
-        xdebug_log.contains(&format!("{remote}/debugged.php"))
-            || xdebug_log.contains("debugged.php"),
-        "{xdebug_log}"
+        planned.contains(&format!("{remote}/debugged.php")),
+        "{planned}"
     );
+    assert!(planned.contains("RUSTPHP-WSL"), "{planned}");
+    assert!(planned.contains(&port.to_string()), "{planned}");
 }
