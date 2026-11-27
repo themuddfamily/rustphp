@@ -263,6 +263,8 @@ fn newest_snapshot_spans_formats_and_counts_spx_pairs_once() {
     filetime_set(&older, old);
     for name in [format!("{SPX_KEY}.json"), format!("{SPX_KEY}.txt.gz")] {
         std::fs::copy(fixtures().join(&name), dir.path().join(&name)).unwrap();
+        // Windows' copy keeps the checked-out fixture's modification time.
+        filetime_set(&dir.path().join(&name), std::time::SystemTime::now());
     }
     assert_eq!(
         snapshots::newest_snapshot(dir.path(), std::time::UNIX_EPOCH),

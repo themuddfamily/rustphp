@@ -49,7 +49,10 @@ fn standalone_static_config_formats_and_class_declarations() {
             "Version001"
         );
         let cfg = plan(&inv, Action::Status).unwrap();
-        assert_eq!(cfg.working_dir.as_deref(), Some(dir.path()));
+        assert_eq!(
+            cfg.working_dir.as_deref(),
+            Some(canonical(dir.path()).unwrap().as_path())
+        );
         assert_eq!(
             cfg.type_options.unwrap().arguments,
             vec![
@@ -66,7 +69,7 @@ fn symfony_config_console_and_exact_command_argv() {
         "migrations.yaml",
         "migrations_paths:\n  'App\\Migrations': migrations\n",
     );
-    let root = dir.path();
+    let root = &canonical(dir.path()).unwrap();
     std::fs::remove_file(root.join("migrations.yaml")).unwrap();
     std::fs::create_dir_all(root.join("config/packages")).unwrap();
     std::fs::write(root.join("config/packages/doctrine_migrations.yaml"),"doctrine_migrations:\n  migrations_paths:\n    'App\\Migrations': '%kernel.project_dir%/migrations'\n").unwrap();
@@ -147,7 +150,7 @@ fn composer_bin_dir_and_explicit_class_inventory() {
         "migrations.php",
         r#"<?php use App\Migrations\Version001 as V; return ['migrations'=>[V::class]];"#,
     );
-    let root = dir.path();
+    let root = &canonical(dir.path()).unwrap();
     std::fs::write(root.join("composer.json"),r#"{"config":{"bin-dir":"tools"},"autoload":{"psr-4":{"App\\Migrations\\":"migrations/"}}}"#).unwrap();
     std::fs::create_dir(root.join("tools")).unwrap();
     std::fs::write(root.join("tools/doctrine-migrations"), "<?php").unwrap();
@@ -173,6 +176,8 @@ fn dynamic_ambiguous_unsaved_stale_and_cancelled_inputs_fail_closed() {
         "migrations.yaml",
         "migrations_paths:\n  'App\\Migrations': migrations\n",
     );
+    // The un-canonicalized temporary root (an 8.3 short name on Windows CI): overlays keyed
+    // by the editor's spelling still apply.
     let root = dir.path();
     let inv = inventory(root);
     std::fs::write(

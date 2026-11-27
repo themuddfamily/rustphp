@@ -64,6 +64,9 @@ fn remote_setup() -> Remote {
     );
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q", "-b", "main"]);
+    // The fixtures compare LF text: no line-ending conversion from a global
+    // core.autocrlf (true on Windows CI runners).
+    git(&seed, &["config", "core.autocrlf", "false"]);
     write(&seed, "a.py", "line1\nline2\nline3\n");
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-q", "-m", "initial"]);
@@ -75,7 +78,19 @@ fn remote_setup() -> Remote {
     let url = format!("file://{}", bare.display());
     git(&seed, &["remote", "add", "origin", &url]);
     git(&seed, &["push", "-q", "origin", "main", "feature"]);
-    git(tmp.path(), &["clone", "-q", "-b", "main", &url, "work"]);
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "-c",
+            "core.autocrlf=false",
+            "-b",
+            "main",
+            &url,
+            "work",
+        ],
+    );
     for (k, v) in [("user.name", "Ann"), ("user.email", "ann@example.com")] {
         git(&work, &["config", k, v]);
     }

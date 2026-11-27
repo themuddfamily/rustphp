@@ -208,7 +208,7 @@ fn dedup(routes: Vec<Route>) -> Vec<Route> {
 /// Additional paths may be relative or absolute. Bundle aliases map `@Alias/...`
 /// to a configured import root; arbitrary service/expression resources stay unknown.
 fn capture_graph(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, String)]) -> Graph {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical(root).unwrap_or_else(|_| root.to_path_buf());
     let mut graph = Graph {
         root: root.clone(),
         env: settings.effective_route_environment().into(),
@@ -225,7 +225,7 @@ fn capture_graph(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, 
     };
     for (alias, path) in settings.route_import_roots.iter().take(32) {
         let path = root.join(path);
-        if let Ok(path) = std::fs::canonicalize(path) {
+        if let Ok(path) = canonical(&path) {
             graph
                 .aliases
                 .insert(alias.trim_start_matches('@').to_string(), path);
@@ -234,7 +234,7 @@ fn capture_graph(root: &Path, settings: &SymfonySettings, overlays: &[(PathBuf, 
     // Registered bundles (`config/bundles.php`) located through the Composer
     // PSR-4 map, as `Kernel::locateResource` does; explicit roots win.
     for (alias, path) in super::scan::bundle_roots(&root) {
-        if let Ok(path) = std::fs::canonicalize(path) {
+        if let Ok(path) = canonical(&path) {
             graph.aliases.entry(alias).or_insert(path);
         }
     }
@@ -422,20 +422,13 @@ fn normalize(root: &Path, path: &Path) -> PathBuf {
     } else {
         root.join(path)
     };
-    if let Ok(canonical) = std::fs::canonicalize(&path) {
-        return canonical;
-    }
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            part => out.push(part.as_os_str()),
-        }
-    }
-    out
+    // Existing ancestors are canonicalized (so overlays of unsaved files and glob
+    // patterns compare with captured files), in the ordinary spelling on Windows:
+    // the verbatim `\\?\C:\` prefix contains a `?` that would read as a wildcard.
+    rustphp_core::vfs::normalize_path(&path)
+}
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(rustphp_core::vfs::without_verbatim_prefix)
 }
 struct Graph {
     root: PathBuf,
@@ -460,7 +453,7 @@ impl Graph {
         let wildcard = text.find(['*', '?', '{']);
         let (scan, boundary, target) = if let Some(at) = wildcard {
             let prefix = &text[..at];
-            let lexical = if prefix.ends_with('/') {
+            let lexical = if prefix.ends_with(std::path::is_separator) {
                 PathBuf::from(prefix)
             } else {
                 Path::new(prefix)
@@ -714,11 +707,7 @@ impl Graph {
                                     &path.parent().unwrap_or(&self.root).join(excluded),
                                 );
                                 let exclusion = exclusion.to_string_lossy();
-                                glob(&exclusion, &candidate)
-                                    || candidate.starts_with(&format!(
-                                        "{}/",
-                                        exclusion.trim_end_matches('/')
-                                    ))
+                                glob(&exclusion, &candidate) || p.starts_with(exclusion.as_ref())
                             })
                         })
                         .cloned()
@@ -742,12 +731,22 @@ impl Graph {
         dedup(routes)
     }
 }
+/// Matches a path against a glob pattern. Windows paths are compared in their
+/// `/`-separated form, so `*` stays within one path segment and `**/` spans segments
+/// there as well.
 fn glob(pattern: &str, text: &str) -> bool {
+    if cfg!(windows) {
+        glob_slashed(&pattern.replace('\\', "/"), &text.replace('\\', "/"))
+    } else {
+        glob_slashed(pattern, text)
+    }
+}
+fn glob_slashed(pattern: &str, text: &str) -> bool {
     if pattern.len() > 4096 || text.len() > 4096 || pattern.matches("**/").count() > 16 {
         return false;
     }
     if let Some(at) = pattern.find("**/") {
-        if glob(&format!("{}{}", &pattern[..at], &pattern[at + 3..]), text) {
+        if glob_slashed(&format!("{}{}", &pattern[..at], &pattern[at + 3..]), text) {
             return true;
         }
     }
@@ -755,7 +754,7 @@ fn glob(pattern: &str, text: &str) -> bool {
     if let Some(open) = pattern.find('{') {
         if let Some(close) = pattern[open..].find('}').map(|i| open + i) {
             return pattern[open + 1..close].split(',').take(32).any(|part| {
-                glob(
+                glob_slashed(
                     &format!("{}{}{}", &pattern[..open], part, &pattern[close + 1..]),
                     text,
                 )

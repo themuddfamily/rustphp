@@ -33,9 +33,10 @@ fn imports_default_and_specific_profile_follow_behat_loader_sequence() {
     assert_eq!(result.suites("ci"), vec!["api", "common"]);
     let profile = &result.profiles["ci"].configuration;
     assert_eq!(profile["suites"]["common"]["contexts"][0], "FinalContext");
+    // `%paths.base%` is substituted textually, as Behat does (`C:\x/features` on Windows).
     assert_eq!(
         profile["suites"]["common"]["paths"][0],
-        root.join("features").to_str().unwrap()
+        format!("{}/features", root.display())
     );
 }
 #[test]

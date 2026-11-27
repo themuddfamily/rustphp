@@ -234,7 +234,7 @@ pub fn runner_script(
         _ if options.parallel && root.join("vendor/bin/paratest").is_file() => "paratest",
         _ => "phpunit",
     };
-    let vendor = root.join("vendor/bin").join(name);
+    let vendor = root.join("vendor").join("bin").join(name);
     if vendor.is_file() {
         return Some(vendor);
     }
@@ -884,7 +884,7 @@ fn report_command(
                 root.join(r)
             }
         })
-        .or_else(|| Some(root.join("vendor/bin").join(name)).filter(|p| p.is_file()))
+        .or_else(|| Some(root.join("vendor").join("bin").join(name)).filter(|p| p.is_file()))
         .or_else(|| which::which(name).ok())
         .with_context(|| {
             format!("{name} not found: install it with Composer (vendor/bin/{name})")

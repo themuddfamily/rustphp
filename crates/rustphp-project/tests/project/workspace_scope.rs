@@ -1,6 +1,14 @@
 use rustphp_project::files::{project_files_in, project_files_in_with_cancel};
 use rustphp_project::{ProjectModel, ProjectScope, WorkspaceSnapshot};
 
+/// A temporary directory and its canonical path: projects and workspaces store canonical
+/// paths (Windows: long names, not the runner's `RUNNER~1` temp spelling).
+fn canonical_tempdir() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = rustphp_project::canonicalize_plain(dir.path()).unwrap();
+    (dir, path)
+}
+
 fn write(path: &std::path::Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -8,10 +16,10 @@ fn write(path: &std::path::Path, text: &str) {
 
 #[test]
 fn saved_models_define_ordered_workspace_imports_and_scopes() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("app");
-    let shared = dir.path().join("shared");
-    let other = dir.path().join("other");
+    let (_guard, dir) = canonical_tempdir();
+    let root = dir.join("app");
+    let shared = dir.join("shared");
+    let other = dir.join("other");
     for path in [
         root.join("src/a.py"),
         root.join("tests/b.py"),
@@ -57,35 +65,35 @@ fn saved_models_define_ordered_workspace_imports_and_scopes() {
 
 #[test]
 fn legacy_copy_migrates_without_writing_and_shared_errors_do_not_fall_back() {
-    let original = tempfile::tempdir().unwrap();
-    let copy = tempfile::tempdir().unwrap();
+    let (_original_dir, original) = canonical_tempdir();
+    let (_copy_dir, copy) = canonical_tempdir();
     let ws = rustphp_settings::Workspace {
-        source_roots: vec![original.path().join("src")],
-        excluded_dirs: vec![original.path().join("vendor")],
+        source_roots: vec![original.join("src")],
+        excluded_dirs: vec![original.join("vendor")],
         ..Default::default()
     };
-    ws.save(original.path()).unwrap();
-    std::fs::create_dir(copy.path().join(".rustphp")).unwrap();
+    ws.save(original.as_path()).unwrap();
+    std::fs::create_dir(copy.join(".rustphp")).unwrap();
     std::fs::copy(
-        rustphp_settings::Workspace::path_for(original.path()),
-        rustphp_settings::Workspace::path_for(copy.path()),
+        rustphp_settings::Workspace::path_for(original.as_path()),
+        rustphp_settings::Workspace::path_for(copy.as_path()),
     )
     .unwrap();
-    let model = WorkspaceSnapshot::try_load(vec![copy.path().into()]).unwrap();
-    assert_eq!(model.source_roots, vec![copy.path().join("src")]);
-    assert_eq!(model.excluded, vec![copy.path().join("vendor")]);
-    assert!(!ProjectModel::exists(copy.path()));
+    let model = WorkspaceSnapshot::try_load(vec![copy.as_path().into()]).unwrap();
+    assert_eq!(model.source_roots, vec![copy.join("src")]);
+    assert_eq!(model.excluded, vec![copy.join("vendor")]);
+    assert!(!ProjectModel::exists(copy.as_path()));
     write(
-        &ProjectModel::path_for(copy.path()),
+        &ProjectModel::path_for(copy.as_path()),
         "<<<<<<< unresolved merge",
     );
-    let error = WorkspaceSnapshot::try_load(vec![copy.path().into()]).unwrap_err();
+    let error = WorkspaceSnapshot::try_load(vec![copy.as_path().into()]).unwrap_err();
     assert!(
         error.contains("project.json") && error.contains("not valid"),
         "{error}"
     );
-    let failed = WorkspaceSnapshot::unavailable(vec![copy.path().into()]);
-    assert_eq!(failed.primary(), Some(copy.path()));
+    let failed = WorkspaceSnapshot::unavailable(vec![copy.as_path().into()]);
+    assert_eq!(failed.primary(), Some(copy.as_path()));
     assert!(failed.roots().is_empty());
     assert!(project_files_in(&failed.scope()).is_empty());
 }

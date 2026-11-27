@@ -490,7 +490,7 @@ mod launch_tests {
         )
         .unwrap()
         .unwrap();
-        let rc = dir.join("bash/rustphp.bashrc");
+        let rc = dir.join("bash").join("rustphp.bashrc");
         assert_eq!(bash.args, args(&["--rcfile", &rc.to_string_lossy(), "-i"]));
         assert!(bash
             .env
@@ -596,7 +596,7 @@ mod launch_tests {
         let fish = launch("fish", &args(&["-l"]), "", None, &dir)
             .unwrap()
             .unwrap();
-        let script = dir.join("fish/rustphp.fish");
+        let script = dir.join("fish").join("rustphp.fish");
         assert_eq!(
             fish.args,
             args(&[

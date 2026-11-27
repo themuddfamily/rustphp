@@ -171,7 +171,9 @@ fn command_lines_and_settings() {
     .unwrap();
     assert_eq!(command.program, PathBuf::from("php"));
     let stan = root
-        .join("vendor/bin/phpstan")
+        .join("vendor")
+        .join("bin")
+        .join("phpstan")
         .to_string_lossy()
         .into_owned();
     let file_arg = file.to_string_lossy().into_owned();
@@ -205,7 +207,7 @@ fn command_lines_and_settings() {
         true,
     )
     .unwrap();
-    assert!(fix.args[0].ends_with("vendor/bin/phpcbf"));
+    assert!(Path::new(&fix.args[0]).ends_with("vendor/bin/phpcbf"));
     assert!(fix.args.contains(&"--standard=PSR12".to_string()));
     // A missing tool is reported.
     assert!(tool_command(

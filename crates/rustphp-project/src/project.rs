@@ -646,6 +646,14 @@ impl ProjectModel {
 /// would pull in every sibling folder or the whole disk) and must not overlap
 /// another content root. Symbolic links are followed for folders that exist.
 pub fn content_root_problem(project: &Path, root: &Path, others: &[PathBuf]) -> Option<String> {
+    // Windows: a rooted driveless root (`\`) is on the project's drive, as [`resolve`] puts it.
+    let on_project_drive;
+    let root = if root.has_root() && !root.is_absolute() {
+        on_project_drive = project.join(root);
+        on_project_drive.as_path()
+    } else {
+        root
+    };
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let (project_real, root_real) = (real(project), real(root));
     let inside = |a: &Path, b: &Path, a_real: &Path, b_real: &Path| {

@@ -330,7 +330,13 @@ mod tests {
         let a = tmp.write("site/a.py", "abc");
         set_mtime(&a, 1_650_000_000);
         tmp.write("site/pkg/m.py", "m");
-        tmp.write("site/pkg/sub dir/it's \"q\".txt", "q");
+        // Windows file names cannot contain `"`.
+        let quoted = if cfg!(windows) {
+            "it's (q).txt"
+        } else {
+            "it's \"q\".txt"
+        };
+        tmp.write(&format!("site/pkg/sub dir/{quoted}"), "q");
         tmp.write(
             &format!("site/{}", crate::config::excluded_fixtures::NESTED),
             "c",
@@ -361,7 +367,7 @@ mod tests {
                 "pkg",
                 "pkg/m.py",
                 "pkg/sub dir",
-                "pkg/sub dir/it's \"q\".txt"
+                &format!("pkg/sub dir/{quoted}")
             ]
         );
         assert!(

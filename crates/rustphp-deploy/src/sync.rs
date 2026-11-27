@@ -976,6 +976,12 @@ mod tests {
         let server = Server::local("m", remote.path())
             .with_mapping("", "/www")
             .with_mapping("tests", "/qa/tests");
+        // An absolute file outside the project (`/elsewhere` is driveless on Windows).
+        let elsewhere = if cfg!(windows) {
+            r"C:\elsewhere\x.py"
+        } else {
+            "/elsewhere/x.py"
+        };
         let mut progress = Vec::new();
         let results = upload_paths(
             &t,
@@ -985,7 +991,7 @@ mod tests {
                 PathBuf::from("pkg"),
                 PathBuf::from("top.py"),
                 project.path().join("tests/t.py"),
-                PathBuf::from("/elsewhere/x.py"),
+                PathBuf::from(elsewhere),
             ],
             |i, n, p| progress.push((i, n, p.to_string())),
         );
@@ -1001,7 +1007,7 @@ mod tests {
                 ("pkg/sub/c.py".to_string(), true),
                 ("top.py".to_string(), true),
                 ("tests/t.py".to_string(), true),
-                ("/elsewhere/x.py".to_string(), false)
+                (elsewhere.to_string(), false)
             ]
         );
         assert!(

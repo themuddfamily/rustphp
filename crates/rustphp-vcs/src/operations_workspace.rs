@@ -552,9 +552,10 @@ impl GitRepo {
     }
     pub fn operation_relative(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let rel = if path.is_absolute() {
-            path.strip_prefix(&self.root)?
+            crate::relative_to_root(&self.root, path)
+                .ok_or_else(|| anyhow::anyhow!("{} is outside the repository", path.display()))?
         } else {
-            path
+            path.to_path_buf()
         };
         anyhow::ensure!(
             !rel.components().any(|c| matches!(

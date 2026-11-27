@@ -344,7 +344,7 @@ enum Request {
 
 /// What a changed `path` asks of the status cache.
 fn classify(root: &Path, path: &Path) -> Request {
-    let Ok(rel) = path.strip_prefix(root) else {
+    let Some(rel) = crate::relative_to_root(root, path) else {
         return Request::Ignore;
     };
     let mut components = rel.components();

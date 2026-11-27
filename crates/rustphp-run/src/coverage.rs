@@ -1183,9 +1183,10 @@ mod tests {
 
     #[test]
     fn cobertura_xml_reports_parse() {
-        let xml = r#"<?xml version="1.0" ?>
+        let xml = format!(
+            r#"<?xml version="1.0" ?>
 <coverage version="7.6" timestamp="1" lines-valid="5" lines-covered="3" line-rate="0.6" branches-covered="1" branches-valid="2" branch-rate="0.5">
-  <sources><source>/proj/src</source></sources>
+  <sources><source>{source}</source></sources>
   <packages><package name="pkg"><classes>
     <class name="mod.py" filename="pkg/mod.py" complexity="0" line-rate="0.6" branch-rate="0.5">
       <methods/>
@@ -1197,13 +1198,16 @@ mod tests {
         <line number="6" hits="0"/>
       </lines>
     </class>
-    <class name="b &amp; c.py" filename="/abs/b.py"><lines><line number="1" hits="2"/></lines></class>
+    <class name="b &amp; c.py" filename="{external}"><lines><line number="1" hits="2"/></lines></class>
   </classes></package></packages>
-</coverage>"#;
-        let r = load_cobertura_xml(xml, Path::new("/root")).unwrap();
+</coverage>"#,
+            source = crate::test_paths::abs_str("/proj/src"),
+            external = crate::test_paths::abs_str("/abs/b.py"),
+        );
+        let r = load_cobertura_xml(&xml, &crate::test_paths::abs("/root")).unwrap();
         assert_eq!(r.files.len(), 2);
         let m = r
-            .file(Path::new("/proj/src/pkg/mod.py"))
+            .file(&crate::test_paths::abs("/proj/src/pkg/mod.py"))
             .expect("resolved against <source>");
         assert_eq!(m.executed, vec![1, 2, 3]);
         assert_eq!(m.missing, vec![4, 6]);
@@ -1211,7 +1215,7 @@ mod tests {
         assert_eq!(m.line_state(2), Some(LineCoverage::Partial));
         assert_eq!((m.num_branches, m.covered_branches), (2, 1));
         assert!(r.branch);
-        assert!(r.file(Path::new("/abs/b.py")).is_some());
+        assert!(r.file(&crate::test_paths::abs("/abs/b.py")).is_some());
         assert!(load_cobertura_xml("<html/>", Path::new("/")).is_err());
     }
 

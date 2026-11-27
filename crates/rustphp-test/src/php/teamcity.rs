@@ -157,7 +157,7 @@ pub fn split_data_set(name: &str) -> (&str, Option<String>) {
 
 fn relative(root: &Path, file: &str) -> String {
     let path = Path::new(file);
-    let text = if path.is_absolute() {
+    let text = if path.has_root() {
         path.strip_prefix(root)
             .map(|rel| rel.to_string_lossy().into_owned())
             .unwrap_or_else(|_| file.to_string())

@@ -115,7 +115,13 @@ mod tests {
     }
     #[test]
     fn remote_parallel_test_debug_preserves_worker_options_and_authoritative_environment() {
-        let root = Path::new("/project");
+        // Arguments are mapped only when they are absolute host paths (`C:\project` on Windows).
+        let root = Path::new(if cfg!(windows) {
+            r"C:\project"
+        } else {
+            "/project"
+        });
+        let runner = root.join("vendor").join("bin").join("pest");
         let mut interpreter = PhpInterpreter::remote(
             "docker",
             PhpTarget::Docker(DockerTarget {
@@ -142,7 +148,7 @@ mod tests {
             &[
                 "-dxdebug.mode=debug".into(),
                 "-dxdebug.start_with_request=yes".into(),
-                "/project/vendor/bin/pest".into(),
+                runner.to_string_lossy().into_owned(),
                 "--teamcity".into(),
                 "--parallel".into(),
                 "--passthru-php=-dmemory_limit=1G".into(),

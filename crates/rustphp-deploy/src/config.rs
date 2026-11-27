@@ -687,10 +687,17 @@ mod tests {
     use super::*;
     use crate::test_util::TempDir;
 
+    /// An absolute local folder (`/mnt/www` is not absolute on Windows).
+    const MOUNT: &str = if cfg!(windows) {
+        r"C:\mnt\www"
+    } else {
+        "/mnt/www"
+    };
+
     fn sample() -> DeploymentConfig {
         DeploymentConfig {
             servers: vec![
-                Server::local("mount", "/mnt/www"),
+                Server::local("mount", MOUNT),
                 Server::new(
                     "prod",
                     ServerKind::Sftp {
@@ -892,7 +899,7 @@ mod tests {
         );
         assert_eq!(
             cfg.server("mount").unwrap().connection_label(),
-            "file:///mnt/www"
+            format!("file://{MOUNT}")
         );
         assert_eq!(
             cfg.server("mirror").unwrap().kind.type_label(),

@@ -471,7 +471,7 @@ mod tests {
         let compiled_twig = cache.join("abcdef.php");
         std::fs::write(
             &compiled_twig,
-            TWIG.replace("TEMPLATE", &twig.display().to_string()),
+            TWIG.replace("TEMPLATE", &twig_string(&twig)),
         )
         .unwrap();
         assert_eq!(twig_debug_info(TWIG), vec![(14, 4), (12, 2), (10, 1)]);
@@ -499,12 +499,20 @@ mod tests {
         std::fs::write(&template_path, text).unwrap();
         let compiled_path = root.join(compiled);
         std::fs::create_dir_all(compiled_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &compiled_path,
-            compiled_text.replace("TEMPLATE", &template_path.display().to_string()),
-        )
-        .unwrap();
+        // Twig writes the path as a double-quoted PHP string; Blade's `PATH` comment is raw.
+        let path = if compiled_text.contains("\"TEMPLATE\"") {
+            twig_string(&template_path)
+        } else {
+            template_path.display().to_string()
+        };
+        std::fs::write(&compiled_path, compiled_text.replace("TEMPLATE", &path)).unwrap();
         (template_path, compiled_path)
+    }
+
+    /// The template path as Twig's compiler escapes it in a double-quoted string
+    /// (Windows backslashes doubled).
+    fn twig_string(path: &Path) -> String {
+        path.display().to_string().replace('\\', "\\\\")
     }
 
     /// Real Laravel 12 output: a Livewire tag expands to 26 lines and

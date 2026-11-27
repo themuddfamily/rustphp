@@ -185,6 +185,62 @@ pub struct CommitFile {
     pub deletions: usize,
 }
 
+/// The working-tree root of a repository spelled like the path the caller opened it with.
+///
+/// libgit2 reports the work directory canonicalized and `/`-separated (on Windows
+/// `C:/Users/name/repo/`, with long names, while a caller may hold `C:\Users\NAME~1\repo`
+/// or a path through a symlink). Paths the repository hands back are joined to this root,
+/// so they must compare equal to the editor's and project's paths: the ancestor of `opened`
+/// that is the work directory is used when it resolves to the same directory; otherwise the
+/// work directory in the platform's ordinary spelling.
+pub(crate) fn root_in_caller_spelling(workdir: &Path, opened: &Path) -> PathBuf {
+    let canonical = rustphp_core::vfs::normalize_path(workdir);
+    if opened.is_absolute() {
+        let opened_canonical = rustphp_core::vfs::normalize_path(opened);
+        if let Ok(inner) = opened_canonical.strip_prefix(&canonical) {
+            let depth = inner.components().count();
+            if let Some(candidate) = opened.ancestors().nth(depth) {
+                if rustphp_core::vfs::normalize_path(candidate) == canonical {
+                    return candidate.to_path_buf();
+                }
+            }
+        }
+    }
+    canonical
+}
+
+/// `path` relative to the work-tree `root`, also when `path` reaches the root through
+/// another spelling (Windows short 8.3 names, `/` separators, a symlinked ancestor).
+pub(crate) fn relative_to_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    let root = rustphp_core::vfs::normalize_path(root);
+    let path = rustphp_core::vfs::normalize_path(path);
+    path.strip_prefix(&root).ok().map(Path::to_path_buf)
+}
+
+/// Platform-neutral absolute paths for tests written with POSIX paths.
+#[cfg(test)]
+pub(crate) mod test_paths {
+    use std::path::PathBuf;
+
+    /// `/work/a` on Unix, `C:\work\a` on Windows (where `/work` is not absolute).
+    pub(crate) fn abs(posix: &str) -> PathBuf {
+        assert!(posix.starts_with('/'), "{posix}");
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", posix.replace('/', "\\")))
+        } else {
+            PathBuf::from(posix)
+        }
+    }
+
+    /// [`abs`] as a string, as it appears in command arguments.
+    pub(crate) fn abs_str(posix: &str) -> String {
+        abs(posix).display().to_string()
+    }
+}
+
 /// A git repository containing the project.
 pub struct GitRepo {
     command_env: GitEnv,
@@ -197,7 +253,7 @@ impl GitRepo {
     /// Finds the repository containing `path` (walking up).
     pub fn discover(path: &Path) -> Option<GitRepo> {
         let repo = Repository::discover(path).ok()?;
-        let root = repo.workdir()?.to_path_buf();
+        let root = root_in_caller_spelling(repo.workdir()?, path);
         let operation_key = repo
             .commondir()
             .canonicalize()
@@ -215,7 +271,7 @@ impl GitRepo {
         let repo = Repository::init(path)?;
         let root = repo
             .workdir()
-            .map(Path::to_path_buf)
+            .map(|workdir| root_in_caller_spelling(workdir, path))
             .unwrap_or_else(|| path.to_path_buf());
         let operation_key = repo
             .commondir()
@@ -248,7 +304,7 @@ impl GitRepo {
     }
 
     fn rel(&self, path: &Path) -> Option<PathBuf> {
-        path.strip_prefix(&self.root).ok().map(Path::to_path_buf)
+        relative_to_root(&self.root, path)
     }
 
     /// Status of every changed/untracked file (ignored files excluded).

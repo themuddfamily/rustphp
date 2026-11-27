@@ -15,7 +15,7 @@ impl GitRepo {
         for entry in self.status()? {
             let status = self
                 .repo
-                .status_file(entry.path.strip_prefix(self.root())?)
+                .status_file(&self.rel(&entry.path).context("File outside repository")?)
                 .unwrap_or(git2::Status::CURRENT);
             if entry.staged {
                 result.push(entry.clone());
@@ -53,15 +53,12 @@ impl GitRepo {
             .show_untracked_content(true)
             .show_binary(true);
         for path in paths {
-            options.pathspec(
-                path.strip_prefix(self.root())
-                    .context("Patch file outside repository")?,
-            );
+            options.pathspec(self.rel(path).context("Patch file outside repository")?);
         }
         for entry in self.status()? {
             if paths.contains(&entry.path) {
                 if let Some(old) = entry.old_path {
-                    options.pathspec(old.strip_prefix(self.root())?);
+                    options.pathspec(self.rel(&old).context("Patch file outside repository")?);
                 }
             }
         }
@@ -160,12 +157,10 @@ impl GitRepo {
         Ok(())
     }
     pub fn workspace_index_text(&self, path: &Path) -> anyhow::Result<String> {
-        let relative = path
-            .strip_prefix(self.root())
-            .context("File outside repository")?;
+        let relative = self.rel(path).context("File outside repository")?;
         let index = self.repo.index()?;
         let entry = index
-            .get_path(relative, 0)
+            .get_path(&relative, 0)
             .context("File is not in the index")?;
         Ok(String::from_utf8(
             self.repo.find_blob(entry.id)?.content().to_vec(),
@@ -178,9 +173,7 @@ impl GitRepo {
         expected: &str,
         replacement: &str,
     ) -> anyhow::Result<()> {
-        let relative = path
-            .strip_prefix(self.root())
-            .context("File outside repository")?;
+        let relative = self.rel(path).context("File outside repository")?;
         if relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
@@ -190,7 +183,7 @@ impl GitRepo {
         let mut index = self.repo.index()?;
         index.read(true)?;
         let entry = index
-            .get_path(relative, 0)
+            .get_path(&relative, 0)
             .context("File is not in the index")?;
         if self.repo.find_blob(entry.id)?.content() != expected.as_bytes() {
             bail!(
@@ -264,14 +257,12 @@ impl GitRepo {
     }
     pub fn workspace_stage(&self, path: &Path) -> anyhow::Result<()> {
         let _operation = crate::RepositoryOperation::enter(self.root(), "Stage change")?;
-        let relative = path
-            .strip_prefix(self.root())
-            .context("File outside repository")?;
+        let relative = self.rel(path).context("File outside repository")?;
         let mut index = self.repo.index()?;
         if path.exists() {
-            index.add_path(relative)?;
+            index.add_path(&relative)?;
         } else {
-            index.remove_path(relative)?;
+            index.remove_path(&relative)?;
         }
         index.write()?;
         Ok(())

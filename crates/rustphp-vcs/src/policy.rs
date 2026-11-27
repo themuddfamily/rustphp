@@ -69,19 +69,40 @@ pub fn configure(value: &VcsPreferences) {
 pub fn current() -> VcsPreferences {
     POLICY.read().map(|p| p.clone()).unwrap_or_default()
 }
+/// The `GIT_CONFIG_COUNT` the command will see: set on the command itself, or
+/// inherited from this process (0 when removed, unset or invalid).
+fn configured_entry_count(command: &std::process::Command) -> usize {
+    let value = match command
+        .get_envs()
+        .find(|(name, _)| *name == std::ffi::OsStr::new("GIT_CONFIG_COUNT"))
+    {
+        Some((_, value)) => value.map(std::ffi::OsStr::to_os_string),
+        None => std::env::var_os("GIT_CONFIG_COUNT"),
+    };
+    value
+        .and_then(|value| value.to_str()?.trim().parse().ok())
+        .unwrap_or(0)
+}
+/// Session authorization headers as environment config entries, appended after any
+/// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` entries the command already carries.
+fn apply_headers(command: &mut std::process::Command, headers: &BTreeMap<String, String>) {
+    if headers.is_empty() {
+        return;
+    }
+    let first = configured_entry_count(command);
+    command.env("GIT_CONFIG_COUNT", (first + headers.len()).to_string());
+    for (index, (origin, header)) in (first..).zip(headers) {
+        command
+            .env(
+                format!("GIT_CONFIG_KEY_{index}"),
+                format!("http.{origin}/.extraheader"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{index}"), header);
+    }
+}
 pub fn apply(command: &mut std::process::Command) {
     if let Ok(headers) = GITHUB_AUTH.read() {
-        if !headers.is_empty() {
-            command.env("GIT_CONFIG_COUNT", headers.len().to_string());
-            for (index, (origin, header)) in headers.iter().enumerate() {
-                command
-                    .env(
-                        format!("GIT_CONFIG_KEY_{index}"),
-                        format!("http.{origin}/.extraheader"),
-                    )
-                    .env(format!("GIT_CONFIG_VALUE_{index}"), header);
-            }
-        }
+        apply_headers(command, &headers);
     }
     let policy = current();
     if matches!(policy.autocrlf.as_str(), "true" | "false" | "input") {
@@ -186,7 +207,9 @@ impl GitRepo {
     }
     pub fn stage(&self, path: &Path) -> anyhow::Result<()> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git stage")?;
-        let rel = path.strip_prefix(&self.root)?;
+        let rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow::anyhow!("{} is outside the repository", path.display()))?;
         Self::run_git_in(
             &self.root,
             &[
@@ -269,8 +292,10 @@ impl GitRepo {
         if !staging_area && self.repo.state() == git2::RepositoryState::Clean {
             // Stage selected untracked files first; --only keeps unrelated index entries out.
             for path in paths {
-                let rel = path.strip_prefix(&self.root)?;
-                if !path.exists() && self.repo.index()?.get_path(rel, 0).is_none() {
+                let rel = self.rel(path).ok_or_else(|| {
+                    anyhow::anyhow!("{} is outside the repository", path.display())
+                })?;
+                if !path.exists() && self.repo.index()?.get_path(&rel, 0).is_none() {
                     continue;
                 }
                 let output = crate::git_command(
@@ -292,7 +317,7 @@ impl GitRepo {
             args.extend(
                 paths
                     .iter()
-                    .filter_map(|p| p.strip_prefix(&self.root).ok())
+                    .filter_map(|p| self.rel(p))
                     .map(|p| p.to_string_lossy().into_owned()),
             );
         }
@@ -324,6 +349,51 @@ mod tests {
         assert!(super::https_origin("https://git.example.test/account/path").is_err());
         assert!(super::https_origin("https://user:secret@git.example.test").is_err());
         assert!(super::https_origin("http://git.example.test").is_err());
+    }
+    #[test]
+    fn authorization_headers_append_to_existing_environment_config() {
+        let env = |command: &std::process::Command, name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new(name))
+                .and_then(|(_, value)| value)
+                .map(|value| value.to_string_lossy().into_owned())
+        };
+        let headers = std::collections::BTreeMap::from([(
+            "https://git.example.test".to_string(),
+            "Authorization: Bearer x".to_string(),
+        )]);
+        let mut command = std::process::Command::new("git");
+        command
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "user.name")
+            .env("GIT_CONFIG_VALUE_0", "Kept")
+            .env("GIT_CONFIG_KEY_1", "core.autocrlf")
+            .env("GIT_CONFIG_VALUE_1", "false");
+        super::apply_headers(&mut command, &headers);
+        assert_eq!(env(&command, "GIT_CONFIG_COUNT").as_deref(), Some("3"));
+        assert_eq!(
+            env(&command, "GIT_CONFIG_KEY_0").as_deref(),
+            Some("user.name")
+        );
+        assert_eq!(
+            env(&command, "GIT_CONFIG_VALUE_1").as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            env(&command, "GIT_CONFIG_KEY_2").as_deref(),
+            Some("http.https://git.example.test/.extraheader")
+        );
+        assert_eq!(
+            env(&command, "GIT_CONFIG_VALUE_2").as_deref(),
+            Some("Authorization: Bearer x")
+        );
+        // A count removed from the command starts the entries at 0.
+        let mut command = std::process::Command::new("git");
+        command.env_remove("GIT_CONFIG_COUNT");
+        super::apply_headers(&mut command, &headers);
+        assert_eq!(env(&command, "GIT_CONFIG_COUNT").as_deref(), Some("1"));
+        assert!(env(&command, "GIT_CONFIG_KEY_0").is_some());
     }
     #[test]
     fn protected_patterns_are_anchored() {
