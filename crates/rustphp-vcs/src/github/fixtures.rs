@@ -157,6 +157,42 @@ fn gitlab_worklogs_use_selected_account_and_nested_repository() {
     assert_eq!(sent[0].body.as_ref().unwrap()["duration"], "60s");
 }
 #[test]
+fn gitlab_merge_sends_a_commit_message_only_when_one_was_written() {
+    let merge = |method: &str, title: &str, message: &str| {
+        let (client, requests) =
+            recorded(Provider::GitLab, vec![(json!({"state":"merged"}), None)]);
+        client
+            .execute(
+                "group/repo",
+                &Operation::Merge {
+                    number: 3,
+                    sha: "abc".into(),
+                    method: method.into(),
+                    title: title.into(),
+                    message: message.into(),
+                },
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        let sent = requests.lock().unwrap();
+        assert_eq!(
+            sent[0].path,
+            "/projects/group%2Frepo/merge_requests/3/merge"
+        );
+        sent[0].body.clone().unwrap()
+    };
+    // An empty message made the live server answer 422 "Branch cannot be merged".
+    let plain = merge("merge", "", "  ");
+    assert_eq!(plain, json!({"sha":"abc","squash":false}));
+    assert_eq!(
+        merge("merge", "Merge greeting", "Adds a name.")["merge_commit_message"],
+        "Merge greeting\n\nAdds a name."
+    );
+    let squash = merge("squash", "Greet by name", "");
+    assert_eq!(squash["squash_commit_message"], "Greet by name");
+    assert!(squash.get("merge_commit_message").is_none());
+}
+#[test]
 fn diff_comments_keep_old_and_new_line_sides() {
     let lines = diff_lines("@@ -3,2 +3,3 @@\n-old\n+new\n+added\n context\n");
     assert_eq!((lines[0].old, lines[0].new), (Some(3), None));

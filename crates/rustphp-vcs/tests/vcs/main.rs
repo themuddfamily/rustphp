@@ -2,6 +2,7 @@
 //! `tests/<name>.rs` is the module `<name>` (test paths are `<name>::…`).
 
 mod configured_builtin_ssh;
+mod configured_gitlab_live;
 mod configured_hg_svn;
 mod configured_hg_svn_extended;
 mod configured_perforce;

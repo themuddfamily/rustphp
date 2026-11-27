@@ -324,7 +324,6 @@ impl Workspace {
                 }
             }
         });
-        ui.label("rustphp Space is discontinued.");
         if busy {
             crate::a11y::spinner(ui);
             if ui.button("Cancel sign-in / request").clicked() {
@@ -516,7 +515,15 @@ impl Workspace {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.heading(format!("#{} {}", details.pull.number, details.pull.title));
-                if ui.link("View PR on GitHub").clicked() {
+                let view = if settings
+                    .active()
+                    .is_some_and(|account| account.provider == Provider::GitLab)
+                {
+                    "View merge request on GitLab"
+                } else {
+                    "View PR on GitHub"
+                };
+                if ui.link(view).clicked() {
                     events.push(Event::OpenUrl(details.pull.html_url.clone()));
                 }
                 if ui.button("Checkout PR branch").clicked() {
