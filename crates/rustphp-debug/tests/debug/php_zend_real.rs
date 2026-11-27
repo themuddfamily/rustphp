@@ -216,14 +216,19 @@ fn zend_cli_session_breakpoints_stack_variables_stepping() {
     assert_eq!(variable(&mut backend, top, "$a"), "2");
     assert_eq!(variable(&mut backend, top, "$b"), "3");
     assert_eq!(backend.evaluate("$a * 10 + $b", Some(top), "repl").unwrap().value, "23");
-    // The caller's array, expanded.
+    // The caller frame ({main}) is listed with a captured-values scope, but
+    // Zend Debugger 9.2 sends no global variables in its stack layers: that
+    // scope is empty (open gap, qa/reverify/zend-real.md). Globals are read
+    // through evaluation in the current frame instead.
     let caller = frames[1].id;
-    let scopes = backend.scopes(caller).unwrap();
-    let vars = backend.variables(scopes[0].reference).unwrap();
-    let items = vars.iter().find(|v| v.name == "$items").expect("$items");
-    assert!(items.reference > 0, "{items:?}");
-    let children = backend.variables(items.reference).unwrap();
-    assert!(children.iter().any(|v| v.name.contains('x') && v.value == "1"), "{children:?}");
+    assert_eq!(backend.scopes(caller).unwrap().len(), 1);
+    assert_eq!(
+        backend
+            .evaluate("$GLOBALS['items']['y'][1]", Some(top), "repl")
+            .unwrap()
+            .value,
+        "3"
+    );
     // Step over: line 5, `$sum` assigned.
     backend.resume(Resume::StepOver).unwrap();
     events_until(&mut backend, stopped);

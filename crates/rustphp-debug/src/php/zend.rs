@@ -871,12 +871,17 @@ impl ZendBackend {
         let status = fields.int().unwrap_or(-1);
         let result = fields.string().unwrap_or_default();
         anyhow::ensure!(status == 0, "cannot evaluate {expression}");
-        // The result is the PHP string returned by serialize().
-        let text = match unserialize(&result) {
-            Some(PhpValue::String(s)) => s,
-            _ => result,
-        };
-        unserialize(&text).ok_or_else(|| anyhow::anyhow!("cannot read the value of {expression}"))
+        // The result is what `serialize()` returned. The real engine (Zend
+        // Debugger 9.2.0) sends it as is (`i:23;`, `s:10:"HELLO ZEND";`); an
+        // engine that wraps it once more as a PHP string is unwrapped only when
+        // the inner text is itself a complete serialized value.
+        match unserialize(&result) {
+            Some(PhpValue::String(inner)) => {
+                Ok(unserialize(&inner).unwrap_or(PhpValue::String(inner)))
+            }
+            Some(value) => Ok(value),
+            None => anyhow::bail!("cannot read the value of {expression}"),
+        }
     }
 
     fn handle_message(&mut self, (kind, payload): Message) {
