@@ -1494,7 +1494,7 @@ mod tests {
 
     #[test]
     fn explicit_skips_preserve_checkpoint_and_do_not_create_attempts() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = checkpoint(dir.path(), &[None]);
         let bytes = std::fs::read(store.path()).unwrap();
         let server = ipc::Server::start_secondary(dir.path()).unwrap();
@@ -1540,7 +1540,7 @@ mod tests {
 
     #[test]
     fn another_authenticated_welcome_blocks_own_welcome_exclusion() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = checkpoint(dir.path(), &[None]);
         let bytes = std::fs::read(store.path()).unwrap();
         let own = ipc::Server::start_secondary(dir.path()).unwrap();
@@ -1562,7 +1562,7 @@ mod tests {
 
     #[test]
     fn corrupt_attempt_journal_preserves_checkpoint_and_runtime_generation() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = checkpoint(dir.path(), &[None]);
         let bytes = std::fs::read(store.path()).unwrap();
         let own = ipc::Server::start_secondary(dir.path()).unwrap();
@@ -1585,7 +1585,7 @@ mod tests {
 
     #[test]
     fn unknown_is_durable_before_spawn_and_failed_submission_is_not_repeated() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -1634,7 +1634,7 @@ mod tests {
     }
     #[test]
     fn resumed_round_never_retries_consumed_owner_and_rejects_changed_primary() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -1689,7 +1689,7 @@ mod tests {
 
     #[test]
     fn resume_rejects_a_different_actual_parent_endpoint_before_submission() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = checkpoint(dir.path(), &[None, None]);
         let own = ipc::Server::start_secondary(dir.path()).unwrap();
         let mut round = round(dir.path(), &own);
@@ -1719,7 +1719,7 @@ mod tests {
 
     #[test]
     fn held_restore_claim_prevents_a_second_startup_without_disk_changes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = checkpoint(dir.path(), &[None]);
         let snapshot = store.load().unwrap();
         let _claim = store
@@ -1744,7 +1744,7 @@ mod tests {
 
     #[test]
     fn missing_checkpoint_roots_remain_observable_and_unmodified() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let missing = dir.path().join("missing");
         let store = checkpoint(dir.path(), &[Some(missing.clone())]);
         let bytes = std::fs::read(store.path()).unwrap();
@@ -1770,7 +1770,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn canonical_duplicate_checkpoint_roots_restore_only_one_logical_window() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let alias = dir.path().join("alias");
@@ -1793,7 +1793,7 @@ mod tests {
 
     #[test]
     fn marker_requires_exact_pending_intent_and_rejects_target_mismatch() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -1870,7 +1870,7 @@ mod tests {
     }
     #[test]
     fn durable_unknown_blocks_a_new_round_after_claim_release() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -2015,7 +2015,7 @@ mod tests {
     #[cfg(unix)]
     fn actual_transport(child_count: usize, short_first_round: bool) -> Vec<Option<PathBuf>> {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let projects: Vec<_> = (0..=child_count)
             .map(|index| dir.path().join(format!("project-{index}")))
             .collect();
@@ -2132,7 +2132,7 @@ mod tests {
     }
     #[test]
     fn restore_checkpoint_preserves_distinct_welcome_logical_owners() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let projects = [dir.path().join("project-0"), dir.path().join("project-1")];
         for project in &projects {
             std::fs::create_dir(project).unwrap();
@@ -2180,7 +2180,7 @@ mod tests {
     #[test]
     fn actual_bounded_restore_resumes_deferred_logical_owners_once() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let projects: Vec<_> = (0..4)
             .map(|index| dir.path().join(format!("project-{index}")))
             .collect();
@@ -2336,7 +2336,7 @@ mod tests {
 
     #[test]
     fn checked_attempt_publication_retains_unknown_fields_and_rejects_stale_bytes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = checkpoint(dir.path(), &[None]);
         let own = ipc::Server::start_secondary(dir.path()).unwrap();
         let round = round(dir.path(), &own);
@@ -2369,7 +2369,7 @@ mod tests {
     }
     #[test]
     fn receipt_nonce_cannot_be_replayed_into_this_restore_round() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -2443,7 +2443,7 @@ mod tests {
 
     #[test]
     fn another_endpoint_at_confirmed_project_does_not_share_runtime_identity() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -2549,7 +2549,7 @@ mod tests {
     }
     #[test]
     fn current_membership_red_retired_child_with_live_authenticated_endpoint() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let (store, round, _own, child) = accepted_pair(dir.path());
         let generation = store.load().unwrap().generation();
         let token = round.confirmed_endpoints.values().next().unwrap().1.clone();
@@ -2570,7 +2570,7 @@ mod tests {
     }
     #[test]
     fn current_membership_red_changed_primary_with_live_authenticated_endpoint() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let (store, round, own, _child) = accepted_pair(dir.path());
         let snapshot = store.load().unwrap();
         let generation = snapshot.generation();

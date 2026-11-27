@@ -539,7 +539,7 @@ impl FileLease {
         self._file.metadata()
     }
     /// Fixture-only access for an explicit kernel unlock; never clones a guard.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn borrowed_file_for_test(&self) -> &File {
         &self._file
     }
@@ -1381,8 +1381,21 @@ impl Forwarded {
         let mut line = String::new();
         loop {
             line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
-                return Ok(());
+            match self.reader.read_line(&mut line) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                // A window that ended without answering closes its documents too.
+                // Unix sees an orderly end of stream; Windows resets the connection
+                // of a killed process.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    return Ok(())
+                }
+                Err(error) => return Err(error),
             }
             match serde_json::from_str::<Response>(line.trim_end()) {
                 Ok(Response::Closed) => return Ok(()),
@@ -2689,7 +2702,7 @@ mod tests {
             &[
                 target("a.py", Some(2)),
                 target("missing.py", None),
-                target("/abs/x.py", None),
+                target(&rustphp_core::test_paths::abs_str("/abs/x.py"), None),
             ],
             dir.path(),
         );
@@ -2702,7 +2715,7 @@ mod tests {
             }
         );
         assert_eq!(t[1].path, dir.path().join("missing.py"));
-        assert_eq!(t[2].path, PathBuf::from("/abs/x.py"));
+        assert_eq!(t[2].path, rustphp_core::test_paths::abs("/abs/x.py"));
     }
 
     #[test]

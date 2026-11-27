@@ -345,8 +345,8 @@ mod tests {
 
     #[test]
     fn php_only_inspection_preserves_native_diagnostics_and_reports() {
-        let project = tempfile::tempdir().unwrap();
-        let output = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let source = project.path().join("Broken.php");
         std::fs::write(
             &source,
@@ -373,8 +373,8 @@ mod tests {
     /// A Composer project outside Git: vendor/ is library code, not inspected.
     #[test]
     fn composer_vendor_is_not_inspected_without_git() {
-        let project = tempfile::tempdir().unwrap();
-        let output = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         std::fs::write(project.path().join("composer.json"), "{}").unwrap();
         std::fs::create_dir_all(project.path().join("vendor/acme/lib")).unwrap();
         std::fs::write(

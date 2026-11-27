@@ -541,6 +541,9 @@ mod tests {
             gate.acquire_shared(deadline()),
             Err(AdmissionError::PreviousQuitPending)
         ));
+        // A Unix lease is an flock; a Windows lease is an unshared handle with no
+        // byte-range lock to release, so closing it (drop) is the release there.
+        #[cfg(unix)]
         os::unlock(lease.borrowed_file_for_test()).unwrap();
         drop(lease);
         gate.acquire_shared(deadline()).unwrap();
