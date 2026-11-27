@@ -1,5 +1,6 @@
 use super::*;
 use crate::php::db::MemorySource;
+use rustphp_core::test_paths::abs;
 use std::sync::Arc;
 fn setup(
     files: &[(&str, &str)],
@@ -8,16 +9,16 @@ fn setup(
     let memory = MemorySource::new();
     let mut php = Vec::new();
     for (path, text) in files {
-        memory.insert(*path, text);
+        memory.insert(abs(path), text);
         if !path.contains("/vendor/") {
-            php.push(PathBuf::from(path))
+            php.push(abs(path))
         }
     }
     let templates = views
         .iter()
         .map(|(path, text)| {
-            memory.insert(*path, text);
-            (PathBuf::from(path), text.to_string())
+            memory.insert(abs(path), text);
+            (abs(path), text.to_string())
         })
         .collect();
     (PhpDb::new(Arc::new(memory)), php, templates)
@@ -31,11 +32,11 @@ fn with_project<T>(
     f: impl FnOnce(&Project<'_>, Graph) -> T,
 ) -> T {
     let config = vec![twig::loader::ConfigInput {
-        path: "/project/config/packages/twig.yaml".into(),
+        path: abs("/project/config/packages/twig.yaml"),
         text: "twig:\n  paths:\n    '%kernel.project_dir%/templates/admin': Admin\n".into(),
     }];
     let loader = twig::loader::discover(&twig::loader::LoaderProject {
-        root: Path::new("/project"),
+        root: &abs("/project"),
         db,
         php_files: php,
         configs: &config,
@@ -43,7 +44,7 @@ fn with_project<T>(
         cancellation: None,
     });
     let project = Project {
-        root: Path::new("/project"),
+        root: &abs("/project"),
         db,
         php_files: php,
         templates,
@@ -86,14 +87,14 @@ fn laravel_alias_named_arguments_first_existing_and_reverse_controller_links() {
     with_project(&db, &files, &templates, true, false, |p, g| {
         let main = g.related(
             p,
-            Path::new("/project/app/Controller.php"),
+            &abs("/project/app/Controller.php"),
             TextSize::new(source.find("index()").unwrap() as u32),
         );
         assert_eq!(main.len(), 1);
         assert!(main[0].location.path.ends_with("home.blade.php"));
         let reverse = g.related(
             p,
-            Path::new("/project/resources/views/home.blade.php"),
+            &abs("/project/resources/views/home.blade.php"),
             0.into(),
         );
         assert!(reverse
@@ -104,7 +105,7 @@ fn laravel_alias_named_arguments_first_existing_and_reverse_controller_links() {
             .any(|h| h.kind == Kind::Template && h.location.path.ends_with("footer.blade.php")));
         let fallback = g.related(
             p,
-            Path::new("/project/app/Controller.php"),
+            &abs("/project/app/Controller.php"),
             TextSize::new(source.find("fallback()").unwrap() as u32),
         );
         assert_eq!(fallback.len(), 1);
@@ -137,7 +138,7 @@ fn symfony_proven_receivers_template_attribute_aliases_formats_and_loader_namesp
     with_project(&db, &files, &templates, false, true, |p, g| {
         let main = g.related(
             p,
-            Path::new("/project/src/Controller.php"),
+            &abs("/project/src/Controller.php"),
             TextSize::new(source.find("index()").unwrap() as u32),
         );
         assert!(
@@ -147,7 +148,7 @@ fn symfony_proven_receivers_template_attribute_aliases_formats_and_loader_namesp
         );
         let annotated = g.related(
             p,
-            Path::new("/project/src/Controller.php"),
+            &abs("/project/src/Controller.php"),
             TextSize::new(source.find("annotated()").unwrap() as u32),
         );
         assert!(
@@ -158,7 +159,7 @@ fn symfony_proven_receivers_template_attribute_aliases_formats_and_loader_namesp
         );
         let reverse = g.related(
             p,
-            Path::new("/project/templates/admin/data.xml.twig"),
+            &abs("/project/templates/admin/data.xml.twig"),
             0.into(),
         );
         assert!(reverse.iter().any(|h| h.kind == Kind::Render));
@@ -187,7 +188,7 @@ fn unrelated_render_methods_shadowed_helpers_route_names_and_literals_do_not_cre
         assert!(g
             .related(
                 p,
-                Path::new("/project/app/Controller.php"),
+                &abs("/project/app/Controller.php"),
                 TextSize::new(source.find("index(").unwrap() as u32)
             )
             .is_empty())
@@ -215,7 +216,7 @@ fn model_migration_edges_use_proven_tables_connections_aliases_and_physical_argu
     with_project(&db, &files, &templates, true, false, |p, g| {
         let hits = g.related(
             p,
-            Path::new("/project/app/User.php"),
+            &abs("/project/app/User.php"),
             TextSize::new(user.find("User").unwrap() as u32),
         );
         assert_eq!(hits.len(), 1, "{hits:?}");
@@ -223,7 +224,7 @@ fn model_migration_edges_use_proven_tables_connections_aliases_and_physical_argu
         assert_eq!(&migration[hits[0].location.range], "'users'");
         let back = g.related(
             p,
-            Path::new("/project/database/migrations/create_users.php"),
+            &abs("/project/database/migrations/create_users.php"),
             0.into(),
         );
         assert!(back
@@ -266,7 +267,7 @@ fn model_migration_edges_survive_polyfilled_interfaces_and_anonymous_migrations(
     with_project(&db, &files, &templates, true, false, |p, g| {
         let hits = g.related(
             p,
-            Path::new("/project/app/Models/Post.php"),
+            &abs("/project/app/Models/Post.php"),
             TextSize::new(post.find("Post extends").unwrap() as u32),
         );
         assert!(
@@ -294,7 +295,7 @@ fn doctrine_canonical_entity_metadata_aliases_associations_and_static_ddl_are_re
     with_project(&db, &files, &templates, false, true, |p, g| {
         let hits = g.related(
             p,
-            Path::new("/project/src/Widget.php"),
+            &abs("/project/src/Widget.php"),
             TextSize::new(entity.find("class Widget").unwrap() as u32),
         );
         assert!(
@@ -326,7 +327,7 @@ fn dynamic_storage_fake_schema_and_sql_data_words_do_not_guess_migrations() {
     );
     with_project(&db, &files, &templates, true, false, |p, g| {
         assert!(g
-            .related(p, Path::new("/project/app/User.php"), 0.into())
+            .related(p, &abs("/project/app/User.php"), 0.into())
             .is_empty())
     });
     assert_eq!(storage::ddl_table("SELECT 'CREATE TABLE widgets'"), None);
@@ -346,7 +347,7 @@ fn unknown_framework_or_loader_context_never_falls_back_to_coincident_paths() {
     );
     with_project(&db, &files, &templates, false, false, |p, g| {
         assert!(g
-            .related(p, Path::new("/project/app/C.php"), 0.into())
+            .related(p, &abs("/project/app/C.php"), 0.into())
             .is_empty())
     });
 }
@@ -379,7 +380,7 @@ fn xml_entity_mapping_uses_native_table_metadata_without_treating_comments_as_re
         let graph = collect(&project);
         let hits = graph.related(
             &project,
-            Path::new("/project/src/Widget.php"),
+            &abs("/project/src/Widget.php"),
             TextSize::new(28),
         );
         assert!(
