@@ -322,6 +322,8 @@ fn supervised_observed(
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+    /// How long the `slow-writer` fixture keeps its inherited stdout busy.
+    const SLOW_WRITER: Duration = Duration::from_secs(if cfg!(windows) { 8 } else { 3 });
     use std::{fs, path::Path};
 
     #[test]
@@ -424,7 +426,7 @@ mod portable_tests {
                 )
                 .unwrap();
                 let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(3) {
+                while start.elapsed() < SLOW_WRITER {
                     if std::io::stdout().write_all(b"x").is_err() {
                         break;
                     }
@@ -480,14 +482,15 @@ mod portable_tests {
     fn descendant_output_after_parent_exit_is_retired_before_pipe_drain() {
         let dir = tempfile::tempdir().unwrap();
         let pid = dir.path().join("pid");
-        // The descendant writes for 3 s, so finishing well before that proves it was retired
-        // at the leader's exit. Windows needs more for the leader itself: it starts two copies
-        // of this test executable (process creation and on-access scanning are slower).
+        // The descendant writes for SLOW_WRITER, so finishing well before that proves it was
+        // retired at the leader's exit. Windows needs more for the leader itself: it starts two
+        // copies of this test executable (process creation and on-access scanning are slower).
         let (deadline, bound) = if cfg!(windows) {
-            (Duration::from_millis(2500), Duration::from_millis(2900))
+            (Duration::from_secs(6), Duration::from_millis(7500))
         } else {
             (Duration::from_millis(500), Duration::from_secs(2))
         };
+        assert!(bound < SLOW_WRITER);
         let start = Instant::now();
         let result = supervised(
             &mut fake("descendant", &pid),
