@@ -1,4 +1,5 @@
 //! System dialog commands, invoked only by a retained background task.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use crate::plain_path::CanonicalizePlain as _;
 use rustphp_core::CancellationToken;
 #[cfg(any(target_os = "linux", test))]
