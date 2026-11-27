@@ -61,8 +61,18 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 /// [`std::fs::canonicalize`] in the ordinary spelling ([`without_verbatim_prefix`]): on
 /// Windows `C:\x` instead of `\\?\C:\x`, so canonical paths compare equal to paths from
 /// editors, URIs, settings and the rest of the IDE.
-pub fn canonicalize_plain(path: &Path) -> io::Result<PathBuf> {
+pub fn canonicalize_plain(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     std::fs::canonicalize(path).map(without_verbatim_prefix)
+}
+
+/// [`canonicalize_plain`] as a method, a drop-in for [`Path::canonicalize`].
+pub trait PlainCanonicalize {
+    fn canonicalize_plain(&self) -> io::Result<PathBuf>;
+}
+impl PlainCanonicalize for Path {
+    fn canonicalize_plain(&self) -> io::Result<PathBuf> {
+        canonicalize_plain(self)
+    }
 }
 
 /// `\\?\C:\x` → `C:\x` and `\\?\UNC\server\share\x` → `\\server\share\x` (Windows; other
@@ -326,6 +336,16 @@ impl Vfs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_canonical_paths_match_normalized_paths() {
+        use super::{normalize_path, PlainCanonicalize};
+        let temp = std::env::temp_dir();
+        let plain = temp.canonicalize_plain().unwrap();
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"), "{plain:?}");
+        assert_eq!(plain, normalize_path(&temp));
+        assert_eq!(super::canonicalize_plain(&plain).unwrap(), plain);
+    }
+
     #[test]
     fn normalized_paths_use_the_ordinary_windows_spelling() {
         use super::{normalize_path, without_verbatim_prefix};
