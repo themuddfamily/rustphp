@@ -1,0 +1,4 @@
+# Pinned data and golden fixtures are read byte for byte (token offsets from PHP's
+# token_get_all, binary-searched tables): never convert their line endings.
+tests/php_lexer/** -text
+examples/support/** -text
