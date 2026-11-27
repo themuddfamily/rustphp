@@ -65,7 +65,11 @@ parts:
     override-build: |
       # An inherited CARGO_TARGET_DIR (destructive-mode builds keep the host environment)
       # would put the binary elsewhere: build into the part's own target directory.
-      cargo build --locked --release -p rustphp --features native-web-preview --target-dir target
+      # Classic snaps are not ELF-patched and must not set LD_LIBRARY_PATH (it would leak into
+      # the PHP, Git and shell processes the IDE starts), so only the rustphp binary gets an
+      # RPATH to the staged libodbc2/libltdl7 (DT_RPATH, which also covers libodbc's own needs).
+      cargo rustc --locked --release -p rustphp --bin rustphp --features native-web-preview --target-dir target -- \
+        -C "link-arg=-Wl,--disable-new-dtags,-rpath,\$ORIGIN/../usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR"
       install -Dm755 target/release/rustphp "$CRAFT_PART_INSTALL/bin/rustphp"
       python3 packaging/update-notices.py --packaged "$CRAFT_PART_INSTALL/usr/share/doc/rustphp/THIRD-PARTY-NOTICES.txt"
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustphp"
