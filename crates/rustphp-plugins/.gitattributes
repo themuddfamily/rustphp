@@ -1,0 +1,4 @@
+# Shipped plugin bundles are verified by SHA-256 and compared with the examples they
+# are packed from: never convert their line endings.
+assets/** -text
+examples/** -text
