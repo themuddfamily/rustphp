@@ -1615,7 +1615,7 @@ mod tests {
             ("vendor/composer/autoload_files.php", autoload),
             ("vendor/acme/pest-plugin-dyn/src/Autoload.php", plugin),
         ]);
-        std::os::unix::fs::symlink(
+        crate::symlink_dir_for_tests(
             fixture.join("vendor/pestphp"),
             dir.path().join("vendor/pestphp"),
         )

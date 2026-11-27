@@ -157,3 +157,16 @@ mod data_archive;
 mod shared_index_download;
 
 mod web_language_protocol;
+
+/// Test fixtures: a directory symlink (`symlink_dir` on Windows, which needs Developer
+/// Mode or the privilege; the fixture tests that use it skip without their tools).
+#[cfg(test)]
+pub(crate) fn symlink_dir_for_tests(
+    original: impl AsRef<std::path::Path>,
+    link: impl AsRef<std::path::Path>,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(original, link);
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(original, link);
+}

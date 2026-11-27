@@ -106,3 +106,5 @@ pub fn scratch_config(path: &Path, project_root: &Path) -> RunConfig {
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+mod wsl_acceptance_tests;

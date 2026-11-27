@@ -21,6 +21,7 @@ pub mod ssh_acceptance;
 pub mod trust;
 pub mod twig;
 pub mod vagrant_acceptance;
+pub mod wsl_acceptance;
 pub mod wordpress;
 pub mod wordpress_config;
 

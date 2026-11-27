@@ -1239,6 +1239,63 @@ mod tests {
             .collect()
     }
 
+    /// Windows, `RUSTPHP_WSL_ACCEPTANCE=1` (see `rustphp_project::php::wsl_acceptance`):
+    /// npm with the project's WSL Node target runs in the distribution for a Windows
+    /// project — `npm install` writes `package-lock.json` into the Windows project and a
+    /// package script runs on Linux in the mapped `/mnt/<drive>` directory.
+    #[cfg(windows)]
+    #[test]
+    fn real_wsl_npm_runs_in_the_distribution_for_a_windows_project() {
+        use rustphp_project::php::wsl_acceptance::WslAcceptance;
+        let Some(wsl) = WslAcceptance::from_env() else {
+            return;
+        };
+        let root = wsl.windows_project("npm");
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"name":"acme-app","version":"1.0.0","private":true,"scripts":{"where":"node -e \"console.log(process.platform + '|' + process.cwd())\""}}"#,
+        )
+        .unwrap();
+        let target = NodeTarget::Wsl {
+            distribution: wsl.distribution.clone(),
+        };
+        let run = |args: &[&str]| {
+            let config = RunConfig {
+                name: "npm".into(),
+                kind: RunConfigKind::Program {
+                    program: "npm".into(),
+                    args: args.iter().map(|a| a.to_string()).collect(),
+                },
+                ..Default::default()
+            };
+            let bound = bind_node_package_launch(config, &target, &root).unwrap();
+            let RunConfigKind::Program { program, args } = bound.kind else {
+                panic!("package manager must remain a program");
+            };
+            assert_eq!(program, PathBuf::from("wsl.exe"));
+            let output = std::process::Command::new(&program)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        run(&["install", "--no-audit", "--no-fund"]);
+        assert!(
+            root.join("package-lock.json").is_file(),
+            "lock file in the Windows project"
+        );
+        let remote = rustphp_project::php::remote::wsl_path(&root.to_string_lossy()).unwrap();
+        let out = run(&["run", "--silent", "where"]);
+        assert!(out.contains(&format!("linux|{remote}")), "{out}");
+    }
+
     #[test]
     fn wsl_package_manager_commands_map_project_and_preserve_arguments() {
         use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};

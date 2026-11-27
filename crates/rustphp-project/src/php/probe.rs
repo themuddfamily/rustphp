@@ -851,6 +851,104 @@ mod tests {
         ));
     }
 
+    /// Windows, `RUSTPHP_WSL_ACCEPTANCE=1` (see `wsl_acceptance`): PHP in a real WSL
+    /// distribution is probed through `wsl.exe` (version, SAPI, Xdebug loaded with
+    /// `-d` options) and scripts run at their mapped paths — a Windows-side project
+    /// through `/mnt/<drive>` (also when the root is canonicalized to `\\?\C:\…`) and
+    /// a project inside the distribution opened as `\\wsl.localhost\<distribution>\…`.
+    #[cfg(windows)]
+    #[test]
+    fn real_wsl_probe_and_mapped_runs() {
+        use super::super::remote::wsl_path;
+        use super::super::wsl_acceptance::{read, WslAcceptance};
+        let Some(wsl) = WslAcceptance::from_env() else {
+            return;
+        };
+        let root = wsl.windows_project("probe");
+        let mut php = wsl.interpreter("WSL PHP");
+        php.options
+            .push(super::super::IniDirective::new("memory_limit", "77M"));
+        let info = probe(&php, &root).unwrap();
+        assert!(info.version.starts_with("8."), "{info:?}");
+        assert_eq!(info.sapi, "cli");
+        assert!(info.xdebug.is_some(), "Xdebug loaded through -d: {info:?}");
+        assert!(matches!(
+            probe_state(&php, &root),
+            InterpreterState::Valid(_)
+        ));
+
+        let script = "<?php echo getcwd(), '|', __FILE__, '|', ini_get('memory_limit'), '|', implode(',', array_slice($argv, 1));";
+        let run = |php: &PhpInterpreter, root: &Path, cwd: &Path| {
+            let line = php
+                .command_line(
+                    root,
+                    &[
+                        root.join("sub")
+                            .join("hello.php")
+                            .to_string_lossy()
+                            .into_owned(),
+                        "it's".into(),
+                        "$HOME".into(),
+                    ],
+                    Some(cwd),
+                )
+                .unwrap();
+            assert_eq!(line.program, Path::new("wsl.exe"));
+            let output = crate::probe::command_output(line.to_command(), REMOTE_TIMEOUT).unwrap();
+            String::from_utf8_lossy(&output).into_owned()
+        };
+        // Windows-side project: /mnt/<drive>/… paths.
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("hello.php"), script).unwrap();
+        let remote = wsl_path(&root.to_string_lossy()).unwrap();
+        assert_eq!(
+            run(&php, &root, &root),
+            format!("{remote}|{remote}/sub/hello.php|77M|it's,$HOME")
+        );
+        assert_eq!(
+            run(&php, &root, &root.join("sub")),
+            format!("{remote}/sub|{remote}/sub/hello.php|77M|it's,$HOME")
+        );
+        // The same project through its canonical (verbatim) path.
+        let canonical = root.canonicalize().unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(
+            run(&php, &canonical, &canonical),
+            format!("{remote}|{remote}/sub/hello.php|77M|it's,$HOME")
+        );
+        // A file the guest writes appears in the Windows project.
+        let guest_file = format!("{remote}/from-guest.txt");
+        let write = format!("var_export(file_put_contents('{guest_file}', 'guest'));");
+        let written =
+            output_with_askpass_helper(&php, &root, &["-r", write.as_str()], None).unwrap();
+        assert_eq!(written, "5");
+        assert_eq!(read(&root.join("from-guest.txt")), "guest");
+
+        // Project inside the distribution, opened as \\wsl.localhost\<distribution>\….
+        let linux = wsl.linux_project("unc");
+        std::fs::create_dir(linux.join("sub")).unwrap();
+        std::fs::write(linux.join("sub").join("hello.php"), script).unwrap();
+        let (_, linux_remote) =
+            super::super::remote::wsl_unc_path(&linux.to_string_lossy()).unwrap();
+        assert!(linux_remote.starts_with("/tmp/rustphp-wsl-acceptance/"));
+        assert_eq!(
+            run(&php, &linux, &linux.join("sub")),
+            format!("{linux_remote}/sub|{linux_remote}/sub/hello.php|77M|it's,$HOME")
+        );
+        wsl.remove_linux_projects();
+
+        // A distribution that does not exist: invalid, not hanging.
+        let mut missing = php.clone();
+        missing.target = super::super::PhpTarget::Wsl(super::super::WslTarget {
+            distribution: "RustPhpNoSuchDistro".into(),
+            user: None,
+        });
+        assert!(matches!(
+            probe_state(&missing, &root),
+            InterpreterState::Invalid(_)
+        ));
+    }
+
     /// `RUSTPHP_SSH_ACCEPTANCE=1`: password authentication against a real
     /// sshd without a TTY. The password is typed through the askpass bridge
     /// from the password safe; a wrong saved password fails after one attempt.
