@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rustphp_core::test_paths::abs;
+
 use rustphp_semantic::php::{MemorySource, PhpDb};
 
 use super::super::{composer::ComposerFacts, inspect_with, registry::UNHANDLED_EXCEPTION, Options};
@@ -43,15 +45,15 @@ function dynamic($worker): void { $worker->load(); }
 fn project() -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
     let source = Arc::new(MemorySource::new());
     source.insert(
-        "/runtime/stubs/Exceptions.php",
+        abs("/runtime/stubs/Exceptions.php"),
         "<?php class Exception {} class RuntimeException extends Exception {}",
     );
-    source.insert("/project/src/source.php", SOURCE);
-    let caller = PathBuf::from("/project/app/caller.php");
+    source.insert(abs("/project/src/source.php"), SOURCE);
+    let caller = abs("/project/app/caller.php");
     source.insert(caller.clone(), CALLER);
     let db = PhpDb::new(source.clone());
     let options = Options {
-        composer: ComposerFacts::parse(Path::new("/project"), "{}").map(Arc::new),
+        composer: ComposerFacts::parse(&abs("/project"), "{}").map(Arc::new),
         ..Default::default()
     };
     (source, db, caller, options)
@@ -59,7 +61,7 @@ fn project() -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
 
 fn method_project() -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
     let (source, db, caller, options) = project();
-    source.insert("/project/src/Worker.php", METHODS);
+    source.insert(abs("/project/src/Worker.php"), METHODS);
     source.insert(caller.clone(), METHOD_CALLER);
     (source, db, caller, options)
 }
@@ -93,17 +95,17 @@ fn crossfile_source_requires_an_explicit_project_root_and_unique_declaration() {
     let (source, db, caller, options) = project();
     assert!(unhandled(&db, &caller, &Options::default()).is_empty());
     let wrong_root = Options {
-        composer: ComposerFacts::parse(Path::new("/other"), "{}").map(Arc::new),
+        composer: ComposerFacts::parse(&abs("/other"), "{}").map(Arc::new),
         ..Default::default()
     };
     assert!(unhandled(&db, &caller, &wrong_root).is_empty());
     let psr_root = Options {
-        root_prefixes: vec![(String::new(), PathBuf::from("/project"))],
+        root_prefixes: vec![(String::new(), abs("/project"))],
         ..Default::default()
     };
     assert_eq!(unhandled(&db, &caller, &psr_root).len(), 1);
 
-    source.insert("/project/src/duplicate.php", DUPLICATE);
+    source.insert(abs("/project/src/duplicate.php"), DUPLICATE);
     assert!(unhandled(&db, &caller, &options).is_empty());
 }
 
@@ -129,12 +131,12 @@ fn known_final_receiver_and_final_method_propagate_only_checked_docs() {
 fn crossfile_methods_require_project_origin_and_unique_nonvirtual_dispatch() {
     let (source, db, caller, options) = method_project();
     assert!(unhandled(&db, &caller, &Options::default()).is_empty());
-    source.insert("/project/src/SecondWorker.php", METHODS);
+    source.insert(abs("/project/src/SecondWorker.php"), METHODS);
     assert!(unhandled(&db, &caller, &options).is_empty());
 
     let (source, db, caller, options) = method_project();
     source.insert(
-        "/project/vendor/Worker.php",
+        abs("/project/vendor/Worker.php"),
         "<?php namespace Vendor; final class Worker { /** @throws \\App\\Checked */ public function load(): void { throw new \\App\\Checked(); } }",
     );
     source.insert(
@@ -153,15 +155,15 @@ fn crossfile_methods_require_project_origin_and_unique_nonvirtual_dispatch() {
 #[test]
 fn ambiguous_global_fallback_and_vendor_and_unresolved_calls_are_skipped() {
     let (source, db, caller, options) = project();
-    source.insert("/project/src/global.php", GLOBAL);
+    source.insert(abs("/project/src/global.php"), GLOBAL);
     assert!(unhandled(&db, &caller, &options).is_empty());
 
     let (source, db, caller, options) = project();
-    source.insert("/project/vendor/vendor.php", VENDOR);
+    source.insert(abs("/project/vendor/vendor.php"), VENDOR);
     let vendor = "<?php namespace App; function run(): void { \\Vendor\\dangerous(); }";
     source.insert(caller.clone(), vendor);
     assert!(unhandled(&db, &caller, &options).is_empty());
-    let vendor_caller = PathBuf::from("/project/vendor/caller.php");
+    let vendor_caller = abs("/project/vendor/caller.php");
     source.insert(vendor_caller.clone(), CALLER);
     assert!(unhandled(&db, &vendor_caller, &options).is_empty());
 
@@ -174,12 +176,12 @@ fn ambiguous_global_fallback_and_vendor_and_unresolved_calls_are_skipped() {
 fn unchecked_configuration_covers_hierarchy_direct_and_propagated_throws_and_fixes() {
     let text = include_str!("../../tests/fixtures/phpdoc-unchecked/policy.php");
     let source = Arc::new(MemorySource::new());
-    source.insert("/runtime/Exceptions.php", "<?php interface Throwable {} class Exception implements Throwable {} class Error implements Throwable {} class RuntimeException extends Exception {}");
-    let path = PathBuf::from("/project/src/policy.php");
+    source.insert(abs("/runtime/Exceptions.php"), "<?php interface Throwable {} class Exception implements Throwable {} class Error implements Throwable {} class RuntimeException extends Exception {}");
+    let path = abs("/project/src/policy.php");
     source.insert(path.clone(), text);
     let db = PhpDb::new(source);
     let mut options = Options {
-        composer: ComposerFacts::parse(Path::new("/project"), "{}").map(Arc::new),
+        composer: ComposerFacts::parse(&abs("/project"), "{}").map(Arc::new),
         ..Default::default()
     };
     let defaults = unhandled(&db, &path, &options);
@@ -225,7 +227,7 @@ fn unchecked_configuration_covers_hierarchy_direct_and_propagated_throws_and_fix
 #[test]
 fn configured_unchecked_hierarchy_filters_documented_cross_file_calls() {
     let (source, db, caller, mut options) = project();
-    source.insert("/project/src/unchecked.php", "<?php namespace App; class Unchecked extends \\Exception {} class Child extends Unchecked {} /** @throws Child */ function customLeaf(): void {} ");
+    source.insert(abs("/project/src/unchecked.php"), "<?php namespace App; class Unchecked extends \\Exception {} class Child extends Unchecked {} /** @throws Child */ function customLeaf(): void {} ");
     source.insert(
         caller.clone(),
         "<?php namespace App; function customCaller(): void { customLeaf(); }",
@@ -243,14 +245,14 @@ const GRAPH_CALLER: &str = include_str!("../../tests/fixtures/phpdoc-graph/calle
 
 fn graph_project() -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
     let source = Arc::new(MemorySource::new());
-    source.insert("/runtime/stubs.php", "<?php interface Throwable {} class Exception implements Throwable {} class Error implements Throwable {} class RuntimeException extends Exception {}");
-    source.insert("/project/src/contracts.php", GRAPH_CONTRACTS);
-    source.insert("/project/lib/bridge.php", GRAPH_BRIDGE);
-    let caller = PathBuf::from("/project/app/caller.php");
+    source.insert(abs("/runtime/stubs.php"), "<?php interface Throwable {} class Exception implements Throwable {} class Error implements Throwable {} class RuntimeException extends Exception {}");
+    source.insert(abs("/project/src/contracts.php"), GRAPH_CONTRACTS);
+    source.insert(abs("/project/lib/bridge.php"), GRAPH_BRIDGE);
+    let caller = abs("/project/app/caller.php");
     source.insert(caller.clone(), GRAPH_CALLER);
     let db = PhpDb::new(source.clone());
     let options = Options {
-        composer: ComposerFacts::parse(Path::new("/project"), "{}").map(Arc::new),
+        composer: ComposerFacts::parse(&abs("/project"), "{}").map(Arc::new),
         ..Default::default()
     };
     (source, db, caller, options)
@@ -307,7 +309,7 @@ fn graph_crosses_many_files_and_old_depth_limit_with_path_scoped_cycles() {
                 ));
             }
         }
-        source.insert(format!("/project/deep/part{file}.php"), &text);
+        source.insert(abs(&format!("/project/deep/part{file}.php")), &text);
     }
     source.insert(
         caller.clone(),
@@ -320,7 +322,7 @@ fn graph_crosses_many_files_and_old_depth_limit_with_path_scoped_cycles() {
     source.insert(caller.clone(), "<?php function firstEntry(): void { \\Pipeline\\cycleA(); } function secondEntry(): void { \\Pipeline\\cycleB(); }");
     assert_eq!(unhandled(&db, &caller, &options).len(), 2);
     source.insert(
-        "/project/lib/bridge.php",
+        abs("/project/lib/bridge.php"),
         &GRAPH_BRIDGE.replace("cycleA(); second();", "cycleA();"),
     );
     assert!(unhandled(&db, &caller, &options).is_empty());
@@ -355,22 +357,22 @@ fn graph_ownership_duplicate_ancestors_and_trait_conflicts_fail_closed() {
         "<?php function caller(): void { \\Pipeline\\second(); }",
     );
     options.composer = ComposerFacts::parse(
-        Path::new("/project"),
+        &abs("/project"),
         "{\"config\":{\"vendor-dir\":\"lib\"}}",
     )
     .map(Arc::new);
     assert!(unhandled(&db, &caller, &options).is_empty());
     options.composer = None;
     options.root_prefixes = vec![
-        ("Client".into(), "/project/app".into()),
-        ("Pipeline".into(), "/project/lib".into()),
-        ("Domain".into(), "/project/src".into()),
+        ("Client".into(), abs("/project/app")),
+        ("Pipeline".into(), abs("/project/lib")),
+        ("Domain".into(), abs("/project/src")),
     ];
     assert_eq!(unhandled(&db, &caller, &options).len(), 1);
-    source.insert("/project/src/duplicate.php", "<?php namespace Domain; class Base { /** @throws Other */ public static function boot() {} }");
+    source.insert(abs("/project/src/duplicate.php"), "<?php namespace Domain; class Base { /** @throws Other */ public static function boot() {} }");
     source.insert(caller.clone(), "<?php function inherited(\\Domain\\FinalChild $worker): void { $worker->load(); \\Domain\\FinalChild::boot(); }");
     assert!(unhandled(&db, &caller, &options).is_empty());
-    source.insert("/project/src/conflict.php", "<?php namespace Domain; trait One { /** @throws Checked */ public static function load() {} } trait Two { /** @throws Other */ public static function load() {} } final class Conflicted { use One, Two; }");
+    source.insert(abs("/project/src/conflict.php"), "<?php namespace Domain; trait One { /** @throws Checked */ public static function load() {} } trait Two { /** @throws Other */ public static function load() {} } final class Conflicted { use One, Two; }");
     source.insert(
         caller.clone(),
         "<?php function conflict(): void { \\Domain\\Conflicted::load(); }",
@@ -388,7 +390,7 @@ fn graph_sees_overlay_edits_and_cancellation_without_cached_partial_contracts() 
     options.cancellation = Some(rustphp_core::CancellationToken::new());
     assert!(!unhandled(&db, &caller, &options).is_empty());
     db.set_overlay(
-        "/project/lib/bridge.php",
+        abs("/project/lib/bridge.php"),
         &GRAPH_BRIDGE.replace("importedLeaf();", ""),
     );
     let problems = unhandled(&db, &caller, &options);
@@ -400,7 +402,7 @@ fn graph_sees_overlay_edits_and_cancellation_without_cached_partial_contracts() 
         }),
         "{problems:?}"
     );
-    db.remove_overlay(Path::new("/project/lib/bridge.php"));
+    db.remove_overlay(&abs("/project/lib/bridge.php"));
     assert!(unhandled(&db, &caller, &options).iter().any(|problem| {
         let range = problem.diagnostic.range;
         &GRAPH_CALLER[usize::from(range.start())..usize::from(range.end())] == "dispatch()"
@@ -425,7 +427,7 @@ fn cancellation_during_cross_file_read_does_not_publish_partial_graph_findings()
             self.source.constant_files(fqn)
         }
         fn read(&self, path: &Path) -> Option<Arc<str>> {
-            if path == Path::new("/project/lib/bridge.php") {
+            if path == &abs("/project/lib/bridge.php") {
                 self.token.cancel();
             }
             self.source.read(path)
@@ -459,7 +461,7 @@ fn declaration_graph_file_budget_fails_closed_without_a_depth_guess() {
                 number - 1
             )
         };
-        source.insert(format!("/project/chain/edge{number}.php"), &text);
+        source.insert(abs(&format!("/project/chain/edge{number}.php")), &text);
     }
     source.insert(
         caller.clone(),
@@ -529,8 +531,8 @@ const RAW_BRIDGE: &str = include_str!("../../tests/fixtures/phpdoc-direct-callee
 
 fn raw_project(caller_text: &str) -> (Arc<MemorySource>, PhpDb, PathBuf, Options) {
     let (source, db, caller, options) = graph_project();
-    source.insert("/project/src/raw.php", RAW_CALLEES);
-    source.insert("/project/lib/raw_bridge.php", RAW_BRIDGE);
+    source.insert(abs("/project/src/raw.php"), RAW_CALLEES);
+    source.insert(abs("/project/lib/raw_bridge.php"), RAW_BRIDGE);
     source.insert(caller.clone(), caller_text);
     (source, db, caller, options)
 }
@@ -618,11 +620,11 @@ fn undocumented_seed_overlays_and_project_ownership_remain_snapshot_scoped() {
     let (source, db, caller, mut options) = raw_project(text);
     assert_eq!(unhandled(&db, &caller, &options).len(), 1);
     db.set_overlay(
-        "/project/src/raw.php",
+        abs("/project/src/raw.php"),
         &RAW_CALLEES.replace("throw (new Checked());", ""),
     );
     assert!(unhandled(&db, &caller, &options).is_empty());
-    db.remove_overlay(Path::new("/project/src/raw.php"));
+    db.remove_overlay(&abs("/project/src/raw.php"));
     assert_eq!(unhandled(&db, &caller, &options).len(), 1);
     options.composer = None;
     assert!(unhandled(&db, &caller, &options).is_empty());

@@ -5,6 +5,7 @@
 
 use super::*;
 use rustphp_semantic::php::MemorySource;
+use rustphp_core::test_paths::abs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -87,7 +88,7 @@ fn db_with(files: &[(PathBuf, String)]) -> PhpDb {
 #[test]
 fn deprecation_fixture_provenance_and_replacement_targets_are_explicit() {
     use rustphp_semantic::php::db::SymbolScope;
-    let path = PathBuf::from("/project/deprecated.php");
+    let path = abs("/project/deprecated.php");
     let source = "<?php utf8_encode('value');";
     let db = db_with(&[(path.clone(), source.into())]);
     let deprecated = db.first_function(&["utf8_encode".into()]).unwrap();
@@ -160,7 +161,7 @@ fn directives(text: &str) -> (Options, Vec<String>) {
             enabled.extend(list.split(',').map(|s| s.trim().to_string()));
         } else if let Some(json) = rest.strip_prefix("composer:") {
             options.composer =
-                composer::ComposerFacts::parse(Path::new("/project"), json.trim()).map(Arc::new);
+                composer::ComposerFacts::parse(&abs("/project"), json.trim()).map(Arc::new);
         }
     }
     (options, enabled)
@@ -171,8 +172,8 @@ fn metadata_insights_use_indexed_files_and_resolved_attributes() {
     let code = &rustphp_index::php::stubs::expand_stub_names(include_str!(
         "../../tests/fixtures/php-metadata-insights/metadata_insights.php"
     ));
-    let path = PathBuf::from("/project/metadata_insights.php");
-    let meta = PathBuf::from("/project/.rustphp.meta.php");
+    let path = abs("/project/metadata_insights.php");
+    let meta = abs("/project/.rustphp.meta.php");
     let metadata = "<?php namespace RUSTPHP_META { expectedReturnValues(\\Fixture\\status(), 'ok', 'error'); exitPoint(\\Fixture\\abort()); }";
     let db = db_with(&[(path.clone(), code.into()), (meta, metadata.into())]);
     let problems = inspect(&db, &path);
@@ -206,12 +207,12 @@ fn metadata_insights_use_indexed_files_and_resolved_attributes() {
 
 #[test]
 fn metadata_insights_ignore_unknown_values_and_unresolved_calls() {
-    let path = PathBuf::from("/project/unknown.php");
+    let path = abs("/project/unknown.php");
     let code = "<?php namespace Fixture; function status() {} if (status() === 'other') {} missing(); echo 1;";
     let meta = "<?php namespace RUSTPHP_META { expectedReturnValues(\\Fixture\\status(), SOME_DYNAMIC_CONSTANT); exitPoint(\\Fixture\\missing()); }";
     let db = db_with(&[
         (path.clone(), code.into()),
-        (PathBuf::from("/project/.rustphp.meta.php"), meta.into()),
+        (abs("/project/.rustphp.meta.php"), meta.into()),
     ]);
     let problems = inspect(&db, &path);
     assert!(!problems.iter().any(|p| matches!(
@@ -225,7 +226,7 @@ fn expected_parameter_values_and_flag_masks() {
     let code = &rustphp_index::php::stubs::expand_stub_names(include_str!(
         "../../tests/fixtures/php-metadata-insights/expected_parameters.php"
     ));
-    let path = PathBuf::from("/project/expected_parameters.php");
+    let path = abs("/project/expected_parameters.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     let diagnostics: Vec<_> = problems
@@ -249,7 +250,7 @@ fn pure_attribute_reports_only_discarded_resolved_results() {
     let code = &rustphp_index::php::stubs::expand_stub_names(include_str!(
         "../../tests/fixtures/php-metadata-insights/pure_calls.php"
     ));
-    let path = PathBuf::from("/project/pure_calls.php");
+    let path = abs("/project/pure_calls.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     let found: Vec<_> = problems
@@ -275,19 +276,19 @@ fn immutable_property_writes_match_golden_and_respect_write_scope() {
     ));
     let expected =
         include_str!("../../tests/fixtures/php-metadata-insights/immutable_property.expected");
-    let path = PathBuf::from("/project/immutable_property.php");
+    let path = abs("/project/immutable_property.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     let immutable: Vec<_> = problems
         .into_iter()
         .filter(|problem| problem.diagnostic.code == IMMUTABLE_PROPERTY_WRITE)
         .collect();
-    assert_eq!(render(code, &immutable), expected);
+    assert_eq!(render(code, &immutable), expected.replace("\r\n", "\n"));
 }
 
 #[test]
 fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
-    let path = PathBuf::from("/project/uncertain.php");
+    let path = abs("/project/uncertain.php");
     let code = &rustphp_index::php::stubs::expand_stub_names("<?php namespace Fixture; use @STUBNS@\\ExpectedValues; function f(#[ExpectedValues(values: [UNKNOWN, 'yes'])] $v): void {} f('no'); f(...$args);");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
@@ -298,7 +299,7 @@ fn expected_parameter_values_ignore_unresolved_constants_and_unpacked_calls() {
 
 #[test]
 fn php_85_pipe_reports_only_below_its_language_level() {
-    let path = PathBuf::from("/project/pipe.php");
+    let path = abs("/project/pipe.php");
     let source = "<?php\n$result = $value |> strtoupper(...);\n$flags = 1 | 2;\n";
     let db = db_with(&[(path.clone(), source.into())]);
     for (level, expected) in [((8, 4), 1), ((8, 5), 0)] {
@@ -331,7 +332,7 @@ fn php_85_pipe_reports_only_below_its_language_level() {
 
 #[test]
 fn php_85_clone_with_reports_only_for_call_like_clone() {
-    let path = PathBuf::from("/project/clone.php");
+    let path = abs("/project/clone.php");
     let source = "<?php\n$copy = clone($source, ['name' => 'new']);\n$old = clone $source;\n$parenthesized = clone ($source);\n$also_old = clone($source);\n";
     let db = db_with(&[(path.clone(), source.into())]);
     for (level, expected) in [((8, 4), 1), ((8, 5), 0)] {
@@ -379,10 +380,7 @@ fn golden_fixtures() {
     for path in names {
         let text =
             rustphp_index::php::stubs::expand_stub_names(&std::fs::read_to_string(&path).unwrap());
-        let virtual_path = PathBuf::from(format!(
-            "/project/{}",
-            path.file_name().unwrap().to_string_lossy()
-        ));
+        let virtual_path = abs("/project").join(path.file_name().unwrap());
         let db = db_with(&[(virtual_path.clone(), text.clone())]);
         let (options, enabled) = directives(&text);
         let mut problems = inspect_with(&db, &virtual_path, &options);
@@ -396,7 +394,10 @@ fn golden_fixtures() {
             std::fs::write(&expected_path, &actual).unwrap();
             continue;
         }
-        let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
+        // A Windows checkout may convert the golden file to CRLF.
+        let expected = std::fs::read_to_string(&expected_path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         if actual != expected {
             failures.push(format!(
                 "{}:\n--- expected\n{expected}--- actual\n{actual}",
@@ -432,7 +433,7 @@ fn every_php_inspection_is_registered_with_a_description() {
 #[test]
 fn parenthesized_checked_throw_adds_phpdoc_without_rewriting_the_method() {
     let text = include_str!("../../tests/fixtures/php-inspections/phpdoc_parenthesized_throws.php");
-    let path = PathBuf::from("/project/phpdoc_parenthesized_throws.php");
+    let path = abs("/project/phpdoc_parenthesized_throws.php");
     let db = db_with(&[(path.clone(), text.into())]);
     let problems = inspect(&db, &path);
     let throws: Vec<_> = problems
@@ -463,7 +464,7 @@ fn parenthesized_checked_throw_adds_phpdoc_without_rewriting_the_method() {
 #[test]
 fn local_call_throws_fix_documents_only_the_callers_missing_the_tag() {
     let text = include_str!("../../tests/fixtures/php-inspections/phpdoc_called_throws.php");
-    let path = PathBuf::from("/project/phpdoc_called_throws.php");
+    let path = abs("/project/phpdoc_called_throws.php");
     let db = db_with(&[(path.clone(), text.into())]);
     let problems = inspect(&db, &path);
     let throws: Vec<_> = problems
@@ -487,7 +488,7 @@ fn local_call_throws_fix_documents_only_the_callers_missing_the_tag() {
 #[test]
 fn multihop_documented_exceptions_stop_at_catches_and_fix_only_one_caller() {
     let text = include_str!("../../tests/fixtures/php-inspections/phpdoc_multihop_throws.php");
-    let path = PathBuf::from("/project/phpdoc_multihop_throws.php");
+    let path = abs("/project/phpdoc_multihop_throws.php");
     let db = db_with(&[(path.clone(), text.into())]);
     let problems = inspect(&db, &path);
     let throws: Vec<_> = problems
@@ -510,7 +511,7 @@ fn multihop_documented_exceptions_stop_at_catches_and_fix_only_one_caller() {
 #[test]
 fn propagation_crosses_old_four_edge_limit_and_stops_on_unseeded_cycles() {
     let text = "<?php\nclass Checked extends \\Exception {}\n/** @throws Checked */\nfunction f0(): void { throw new Checked(); }\nfunction f1(): void { f0(); }\nfunction f2(): void { f1(); }\nfunction f3(): void { f2(); }\nfunction f4(): void { f3(); }\nfunction f5(): void { f4(); }\nfunction cycleA(): void { cycleB(); }\nfunction cycleB(): void { cycleA(); }\n";
-    let path = PathBuf::from("/project/throw_depth.php");
+    let path = abs("/project/throw_depth.php");
     let db = db_with(&[(path.clone(), text.into())]);
     let problems = inspect(&db, &path);
     let rendered = render(text, &problems);
@@ -526,12 +527,12 @@ fn propagation_crosses_old_four_edge_limit_and_stops_on_unseeded_cycles() {
 #[test]
 fn unknown_and_dynamic_calls_do_not_claim_propagated_exceptions() {
     let text = "<?php\nnamespace CallDocs;\nfunction dynamic(callable $callback): void { $callback(); }\nfunction missing(): void { unknownLocalFunction(); }\n";
-    let path = PathBuf::from("/project/phpdoc_dynamic_calls.php");
+    let path = abs("/project/phpdoc_dynamic_calls.php");
     let db = db_with(&[(path.clone(), text.into())]);
     assert!(inspect(&db, &path)
         .iter()
         .all(|problem| problem.diagnostic.code != UNHANDLED_EXCEPTION));
-    let external = PathBuf::from("/project/external_throw.php");
+    let external = abs("/project/external_throw.php");
     let external_text = "<?php namespace CallDocs; /** @throws \\Exception */ function external(): void { throw new \\Exception(); }";
     let local = "<?php namespace CallDocs; function local(): void { external(); }";
     let db = db_with(&[
@@ -547,7 +548,7 @@ fn unknown_and_dynamic_calls_do_not_claim_propagated_exceptions() {
 #[test]
 fn unknown_and_dynamic_thrown_classes_do_not_claim_a_phpdoc_type() {
     let text = "<?php\nfunction existing(\\Throwable $error): void { throw $error; }\nfunction dynamic(string $class): void { throw new $class(); }\nfunction unknown(): void { throw (new NotIndexedException()); }\n";
-    let path = PathBuf::from("/project/dynamic_throws.php");
+    let path = abs("/project/dynamic_throws.php");
     let db = db_with(&[(path.clone(), text.into())]);
     assert!(inspect(&db, &path)
         .iter()
@@ -557,7 +558,7 @@ fn unknown_and_dynamic_thrown_classes_do_not_claim_a_phpdoc_type() {
 #[test]
 fn quick_fixes_apply_cleanly() {
     let text = "<?php\nnamespace A;\n\nuse B\\Unused;\n\nfunction f(int $a): bool\n{\n    return $a == 1;\n}\n";
-    let path = PathBuf::from("/project/fix.php");
+    let path = abs("/project/fix.php");
     let db = db_with(&[(path.clone(), text.to_string())]);
     let problems = inspect(&db, &path);
     let apply = |code: &str| {
@@ -697,7 +698,7 @@ fn apply(text: &str, edits: &[(rustphp_core::TextRange, String)]) -> String {
 fn intention(source: &str, title: &str, level: Option<(u8, u8)>) -> Option<String> {
     let at = source.find("<|>").expect("caret marker");
     let text = source.replace("<|>", "");
-    let path = PathBuf::from("/project/intention.php");
+    let path = abs("/project/intention.php");
     let db = db_with(&[(path.clone(), text.clone())]);
     let options = Options {
         level,
@@ -857,19 +858,19 @@ fn composer_json_reports_lock_and_install_state() {
 #[test]
 fn composer_dependencies_of_php_code() {
     let source = "<?php\nnamespace App;\n\nfunction f() {\n    new \\Dev\\Tool();\n    new \\Trans\\Thing();\n    new \\Main\\Lib();\n    return mb_strlen('x');\n}\n";
-    let path = PathBuf::from("/project/src/f.php");
+    let path = abs("/project/src/f.php");
     let files = vec![
         (path.clone(), source.to_string()),
         (
-            PathBuf::from("/project/vendor/dev/tool/src/Tool.php"),
+            abs("/project/vendor/dev/tool/src/Tool.php"),
             "<?php\nnamespace Dev;\nclass Tool {}\n".into(),
         ),
         (
-            PathBuf::from("/project/vendor/trans/thing/src/Thing.php"),
+            abs("/project/vendor/trans/thing/src/Thing.php"),
             "<?php\nnamespace Trans;\nclass Thing {}\n".into(),
         ),
         (
-            PathBuf::from("/project/vendor/main/lib/src/Lib.php"),
+            abs("/project/vendor/main/lib/src/Lib.php"),
             "<?php\nnamespace Main;\nclass Lib {}\n".into(),
         ),
     ];
@@ -880,7 +881,7 @@ fn composer_dependencies_of_php_code() {
     }
     let db = PhpDb::new(Arc::new(source_db));
     let facts = composer::ComposerFacts::parse(
-        Path::new("/project"),
+        &abs("/project"),
         r#"{"require": {"main/lib": "*"}, "require-dev": {"dev/tool": "*"}, "autoload": {"psr-4": {"App\\": "src/"}}}"#,
     )
     .unwrap();
@@ -1019,8 +1020,8 @@ fn sprintf_conversion_rejects_unknown_integers_and_complex_expressions() {
 
 #[test]
 fn create_member_in_another_project_file() {
-    let main = PathBuf::from("/project/src/Main.php");
-    let user = PathBuf::from("/project/src/User.php");
+    let main = abs("/project/src/Main.php");
+    let user = abs("/project/src/User.php");
     let user_text = "<?php\nnamespace App;\n\nclass User\n{\n    public function name(): string { return ''; }\n}\n";
     let code = "<?php\nnamespace App;\n\nfunction f(User $u) {\n    $u->ac<|>tivate();\n}\n";
     let at = code.find("<|>").unwrap();
@@ -1219,10 +1220,10 @@ fn psr4_filename_mismatch_offers_a_safe_move_alongside_class_rename() {
 #[test]
 fn psr4_checks_use_source_root_prefixes_without_composer() {
     let source = "<?php\nnamespace Shop\\Wrong;\n\nfinal class Cart\n{\n}\n";
-    let path = PathBuf::from("/project/lib/Billing/Cart.php");
+    let path = abs("/project/lib/Billing/Cart.php");
     let db = db_with(&[(path.clone(), source.to_string())]);
     let options = Options {
-        root_prefixes: vec![("Shop".into(), PathBuf::from("/project/lib"))],
+        root_prefixes: vec![("Shop".into(), abs("/project/lib"))],
         ..Default::default()
     };
     let messages: Vec<String> = inspect_with(&db, &path, &options)
@@ -1239,16 +1240,16 @@ fn psr4_checks_use_source_root_prefixes_without_composer() {
 #[test]
 fn psr4_inspection_prefers_edited_source_prefix_over_composer() {
     let source = include_str!("../../tests/fixtures/php-psr4/Cart.php");
-    let path = PathBuf::from("/project/src/Billing/Cart.php");
+    let path = abs("/project/src/Billing/Cart.php");
     let db = db_with(&[(path.clone(), source.to_string())]);
     let composer = composer::ComposerFacts::parse(
-        Path::new("/project"),
+        &abs("/project"),
         r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
     )
     .unwrap();
     let options = Options {
         composer: Some(Arc::new(composer)),
-        root_prefixes: vec![("Shop".into(), PathBuf::from("/project/src"))],
+        root_prefixes: vec![("Shop".into(), abs("/project/src"))],
         ..Default::default()
     };
     let messages: Vec<String> = inspect_with(&db, &path, &options)
@@ -1266,19 +1267,19 @@ fn psr4_inspection_prefers_edited_source_prefix_over_composer() {
 fn project_wide_inspections_without_golden_fixtures() {
     let files = vec![
         (
-            PathBuf::from("/project/src/Dup.php"),
+            abs("/project/src/Dup.php"),
             "<?php\nnamespace App;\nclass Dup {}\n".to_string(),
         ),
         (
-            PathBuf::from("/project/src/Copy.php"),
+            abs("/project/src/Copy.php"),
             "<?php\nnamespace App;\nclass Dup {}\nclass Extra {}\n".to_string(),
         ),
         (
-            PathBuf::from("/project/vendor/acme/lib/src/Hidden.php"),
+            abs("/project/vendor/acme/lib/src/Hidden.php"),
             "<?php\nnamespace Acme;\n/** @internal */\nclass Hidden {}\n".to_string(),
         ),
         (
-            PathBuf::from("/project/src/Use.php"),
+            abs("/project/src/Use.php"),
             "<?php\nnamespace App;\nfunction f() {\n    return new \\Acme\\Hidden();\n}\n"
                 .to_string(),
         ),
@@ -1411,7 +1412,7 @@ class Complete {
 
 #[test]
 fn compact_extract_symbol_evidence_keeps_variable_inspections_enabled() {
-    let path = Path::new("/project/symbols.php");
+    let path = &abs("/project/symbols.php");
     let check = |text: &str| {
         let files = MemorySource::new();
         files.insert(path, text);
@@ -1496,7 +1497,7 @@ fn compact_extract_symbol_evidence_keeps_variable_inspections_enabled() {
 #[test]
 fn custom_compact_extract_functions_do_not_get_builtin_variable_privileges() {
     let files = MemorySource::new();
-    let path = Path::new("/project/custom-symbols.php");
+    let path = &abs("/project/custom-symbols.php");
     files.insert(path,"<?php namespace App; function compact($name): array {return [];} function extract($data): void {} function f($unused) {compact('unused'); extract(['created'=>1]); echo $created;}");
     let db = PhpDb::new(Arc::new(files));
     let messages = inspect(&db, path)
@@ -1561,7 +1562,7 @@ function outside(PrivateDto $private, ProtectedDto $protected) {
 }
 "#,
     );
-    let path = PathBuf::from("/project/immutable_scopes.php");
+    let path = abs("/project/immutable_scopes.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     let names: Vec<_> = problems
@@ -1632,7 +1633,7 @@ class Promoted {
 }
 "#,
     );
-    let path = PathBuf::from("/project/immutable_policies.php");
+    let path = abs("/project/immutable_policies.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     let names: Vec<_> = problems
@@ -1671,7 +1672,7 @@ function mutateStatic() {
 function reference(&$value) {}
 "#,
     );
-    let path = PathBuf::from("/project/immutable_static.php");
+    let path = abs("/project/immutable_static.php");
     let db = db_with(&[(path.clone(), code.into())]);
     let problems = inspect(&db, &path);
     let writes: Vec<_> = problems
@@ -1721,7 +1722,7 @@ mod generic_defaults_variance_tests;
 
 #[test]
 fn runtime_methods_introduced_after_the_level_are_reported() {
-    let path = PathBuf::from("/project/lazy.php");
+    let path = abs("/project/lazy.php");
     let source = "<?php\n$d = new \\DateTimeImmutable();\n$micro = $d->getMicrosecond();\n$stamp = $d->getTimestamp();\n";
     let db = db_with(&[(path.clone(), source.into())]);
     for (level, expected) in [((8, 3), 1), ((8, 4), 0)] {

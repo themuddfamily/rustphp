@@ -185,7 +185,9 @@ mod tests {
                 )
             })
             .collect();
-        let expected = std::fs::read_to_string(fixtures.join("subtype_rules.expected")).unwrap();
+        let expected = std::fs::read_to_string(fixtures.join("subtype_rules.expected"))
+            .unwrap()
+            .replace("\r\n", "\n");
         assert_eq!(actual.join("\n"), expected.trim_end());
     }
     #[test]

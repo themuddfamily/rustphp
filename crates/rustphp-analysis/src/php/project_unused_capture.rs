@@ -26,6 +26,7 @@
 //! TAR and ZIP Phar libraries are frozen from captured bytes, with Dependency
 //! provenance and canonical phar:// entry paths. Arbitrary/nested archives are
 //! unavailable. Loader stubs and serialized metadata are never executed.
+use rustphp_core::vfs::PlainCanonicalize as _;
 #[path = "project_unused_capture_archive.rs"]
 mod archive;
 #[path = "project_unused_capture_include_paths.rs"]
@@ -684,7 +685,7 @@ impl Reader<'_> {
         let before = stamp(path)?;
         if let Some(meta) = &before {
             if meta.kind == 2 {
-                let resolved = path.canonicalize().map_err(|e| {
+                let resolved = path.canonicalize_plain().map_err(|e| {
                     error(CaptureErrorKind::Symlink, Some(path.into()), e.to_string())
                 })?;
                 if !self.allowed.iter().any(|root| resolved.starts_with(root)) {
@@ -721,7 +722,7 @@ impl Reader<'_> {
             }
         }
         let physical = if path.exists() {
-            path.canonicalize().ok()
+            path.canonicalize_plain().ok()
         } else {
             None
         };
@@ -856,7 +857,7 @@ fn composer_roots(
                         }
                         let root = absolute(base, Path::new(value))?;
                         let root = if root.exists() {
-                            root.canonicalize().map_err(|e| {
+                            root.canonicalize_plain().map_err(|e| {
                                 error(CaptureErrorKind::Incomplete, Some(root), e.to_string())
                             })?
                         } else {
@@ -914,7 +915,7 @@ pub fn capture(
     cancellation: &CancellationToken,
 ) -> Result<Capture, CaptureError> {
     check(cancellation)?;
-    let root = scope.root.canonicalize().map_err(|e| {
+    let root = scope.root.canonicalize_plain().map_err(|e| {
         error(
             CaptureErrorKind::Incomplete,
             Some(scope.root.clone()),
@@ -928,7 +929,7 @@ pub fn capture(
         } else {
             absolute(&root, &source_root)?
         };
-        project_roots.push(p.canonicalize().map_err(|e| {
+        project_roots.push(p.canonicalize_plain().map_err(|e| {
             error(
                 CaptureErrorKind::Incomplete,
                 Some(p),
@@ -951,11 +952,11 @@ pub fn capture(
     for (path, text) in &overlays {
         let p = absolute(&root, path)?;
         let p = if p.exists() {
-            p.canonicalize()
+            p.canonicalize_plain()
                 .map_err(|e| error(CaptureErrorKind::Incomplete, Some(p), e.to_string()))?
         } else if let Some(parent) = p.parent().filter(|p| p.exists()) {
             parent
-                .canonicalize()
+                .canonicalize_plain()
                 .map_err(|e| {
                     error(
                         CaptureErrorKind::Incomplete,
@@ -1030,7 +1031,7 @@ pub fn capture(
     let vendor_original = absolute(&root, Path::new(vendor))?;
     reader.baseline(&vendor_original)?;
     let vendor = if vendor_original.exists() {
-        vendor_original.canonicalize().map_err(|e| {
+        vendor_original.canonicalize_plain().map_err(|e| {
             error(
                 CaptureErrorKind::Incomplete,
                 Some(vendor_original.clone()),
@@ -1042,7 +1043,7 @@ pub fn capture(
     };
     let mut allowed = project_roots.clone();
     if vendor.exists() {
-        allowed.push(vendor.canonicalize().map_err(|e| {
+        allowed.push(vendor.canonicalize_plain().map_err(|e| {
             error(
                 CaptureErrorKind::Incomplete,
                 Some(vendor.clone()),
@@ -1095,7 +1096,7 @@ pub fn capture(
                 ));
             };
             let package_root = if package_root.exists() {
-                package_root.canonicalize().map_err(|e| {
+                package_root.canonicalize_plain().map_err(|e| {
                     error(
                         CaptureErrorKind::Incomplete,
                         Some(package_root.clone()),
@@ -1195,7 +1196,7 @@ pub fn capture(
         if metadata.kind == 2 {
             let target = std::fs::read_link(&p)
                 .map_err(|e| error(CaptureErrorKind::Symlink, Some(p.clone()), e.to_string()))?;
-            let canonical = p.canonicalize().map_err(|e| {
+            let canonical = p.canonicalize_plain().map_err(|e| {
                 error(
                     CaptureErrorKind::Symlink,
                     Some(p.clone()),
@@ -1620,7 +1621,7 @@ impl Capture {
             }
             if let Some(target) = &baseline.link_target {
                 if std::fs::read_link(&baseline.path).ok().as_ref() != Some(target)
-                    || baseline.path.canonicalize().ok() != baseline.resolved_link
+                    || baseline.path.canonicalize_plain().ok() != baseline.resolved_link
                 {
                     return Err(error(
                         CaptureErrorKind::Stale,
