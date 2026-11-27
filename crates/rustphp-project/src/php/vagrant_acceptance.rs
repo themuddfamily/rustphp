@@ -1,9 +1,17 @@
 //! Real-Vagrant acceptance environment shared by the PHP consumers' tests.
 //!
 //! Opt in with `RUSTPHP_VAGRANT_ACCEPTANCE=1`. Each test brings up a
-//! disposable machine with Vagrant's **docker provider** in its project
-//! directory (the Vagrantfile directory, synced to `/vagrant`) and destroys
-//! it on drop. The provider runs the box image `rustphp-vagrant-php:8.3`
+//! disposable machine in its project directory (the Vagrantfile directory,
+//! synced to `/vagrant`) and destroys it on drop.
+//!
+//! `RUSTPHP_VAGRANT_PROVIDER` picks the provider: `docker` (default, below) or
+//! `libvirt` — a real KVM virtual machine from the box `RUSTPHP_VAGRANT_BOX`
+//! (default `cloud-image/ubuntu-24.04`, `vagrant box add … --provider libvirt`)
+//! with the project shared over 9p and PHP CLI, Xdebug and Composer installed by
+//! a shell provisioner (Ubuntu packages). libvirt's QEMU runs as an unprivileged
+//! user, so the project directory is made world-writable for the guest's writes.
+//!
+//! Docker provider: The provider runs the box image `rustphp-vagrant-php:8.3`
 //! (`RUSTPHP_VAGRANT_IMAGE`): `php:8.3-cli` with Xdebug, `sshd`, `sudo` and a
 //! `vagrant` user authorized with Vagrant's well-known insecure public keys,
 //! so `has_ssh = true` works and Vagrant replaces the key on first boot.
@@ -31,6 +39,32 @@ use super::{PhpInterpreter, PhpTarget, VagrantTarget};
 
 /// Default box image for the docker provider.
 pub const DEFAULT_IMAGE: &str = "rustphp-vagrant-php:8.3";
+
+/// Default box for the libvirt provider.
+pub const DEFAULT_LIBVIRT_BOX: &str = "cloud-image/ubuntu-24.04";
+
+/// The Vagrant provider of the acceptance machines (`RUSTPHP_VAGRANT_PROVIDER`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Docker,
+    Libvirt,
+}
+
+impl Provider {
+    pub fn from_env() -> Self {
+        match std::env::var("RUSTPHP_VAGRANT_PROVIDER").as_deref() {
+            Ok("libvirt") => Provider::Libvirt,
+            _ => Provider::Docker,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Docker => "docker",
+            Provider::Libvirt => "libvirt",
+        }
+    }
+}
 
 /// Vagrant's published insecure public keys (`keys/vagrant.pub.*` in the
 /// Vagrant distribution); Vagrant swaps them for a generated key on `up`.
@@ -60,15 +94,17 @@ pub fn box_dockerfile() -> String {
 #[derive(Debug)]
 pub struct VagrantAcceptance {
     pub dir: PathBuf,
+    /// The docker image or the libvirt box.
     pub image: String,
+    pub provider: Provider,
 }
 
 /// `vagrant <args>` in `dir`.
-fn vagrant(dir: &Path, args: &[&str]) -> std::process::Output {
+fn vagrant(dir: &Path, provider: Provider, args: &[&str]) -> std::process::Output {
     Command::new("vagrant")
         .args(args)
         .current_dir(dir)
-        .env("VAGRANT_DEFAULT_PROVIDER", "docker")
+        .env("VAGRANT_DEFAULT_PROVIDER", provider.name())
         .output()
         .expect("vagrant")
 }
@@ -83,8 +119,9 @@ impl VagrantAcceptance {
         let version = std::fs::read_to_string("/proc/version").unwrap_or_default();
         if version.to_ascii_lowercase().contains("microsoft") {
             eprintln!(
-                "SKIP: Vagrant treats WSL as Windows-hosted Docker; run in a mount namespace \
-                 with a /proc/version without the WSL marker (see vagrant_acceptance docs)"
+                "SKIP: Vagrant treats WSL as a Windows host (Docker Desktop paths, DrvFs-only \
+                 shared folders); run in a mount namespace with a /proc/version without the \
+                 WSL marker (see vagrant_acceptance docs)"
             );
             return false;
         }
@@ -122,6 +159,9 @@ impl VagrantAcceptance {
         if !Self::enabled() {
             return None;
         }
+        if Provider::from_env() == Provider::Libvirt {
+            return Some(Self::up_libvirt(dir));
+        }
         let image = Self::ensure_image();
         std::fs::write(
             dir.join("Vagrantfile"),
@@ -133,8 +173,9 @@ impl VagrantAcceptance {
         let machine = Self {
             dir: dir.to_path_buf(),
             image,
+            provider: Provider::Docker,
         };
-        let out = vagrant(dir, &["up", "--provider=docker"]);
+        let out = vagrant(dir, Provider::Docker, &["up", "--provider=docker"]);
         assert!(
             out.status.success(),
             "vagrant up: {}{}",
@@ -144,11 +185,55 @@ impl VagrantAcceptance {
         Some(machine)
     }
 
+    /// A libvirt (KVM) machine from [`DEFAULT_LIBVIRT_BOX`] or `RUSTPHP_VAGRANT_BOX`, the
+    /// project shared at `/vagrant` over 9p, PHP CLI + Xdebug + Composer provisioned.
+    fn up_libvirt(dir: &Path) -> Self {
+        let image =
+            std::env::var("RUSTPHP_VAGRANT_BOX").unwrap_or_else(|_| DEFAULT_LIBVIRT_BOX.into());
+        // QEMU (libvirt-qemu) serves the 9p share: it needs to read and write the project.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777))
+                .expect("project permissions");
+        }
+        std::fs::write(dir.join("Vagrantfile"), libvirt_vagrantfile(&image)).expect("Vagrantfile");
+        let machine = Self {
+            dir: dir.to_path_buf(),
+            image,
+            provider: Provider::Libvirt,
+        };
+        let out = vagrant(dir, Provider::Libvirt, &["up", "--provider=libvirt"]);
+        assert!(
+            out.status.success(),
+            "vagrant up: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        machine
+    }
+
+    /// PHP's additional ini directory in the machine.
+    pub fn ini_scan_dir(&self) -> &'static str {
+        match self.provider {
+            Provider::Docker => "/usr/local/etc/php/conf.d",
+            Provider::Libvirt => "/etc/php/8.3/cli/conf.d",
+        }
+    }
+
+    /// The scanned ini file that loads Xdebug in the machine.
+    pub fn xdebug_ini(&self) -> &'static str {
+        match self.provider {
+            Provider::Docker => "docker-php-ext-xdebug.ini",
+            Provider::Libvirt => "20-xdebug.ini",
+        }
+    }
+
     pub fn target(&self) -> VagrantTarget {
         VagrantTarget {
             vagrantfile_dir: self.dir.clone(),
             machine: None,
-            provider: Some("docker".into()),
+            provider: Some(self.provider.name().into()),
         }
     }
 
@@ -160,9 +245,22 @@ impl VagrantAcceptance {
 
 impl Drop for VagrantAcceptance {
     fn drop(&mut self) {
-        let out = vagrant(&self.dir, &["destroy", "-f"]);
+        let out = vagrant(&self.dir, self.provider, &["destroy", "-f"]);
         if !out.status.success() {
             eprintln!("vagrant destroy: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
+}
+
+/// The Vagrantfile of a libvirt acceptance machine.
+pub fn libvirt_vagrantfile(box_name: &str) -> String {
+    format!(
+        "Vagrant.configure(\"2\") do |config|\n  \
+         config.vm.box = \"{box_name}\"\n  \
+         config.vm.synced_folder \".\", \"/vagrant\", type: \"9p\", accessmode: \"mapped\"\n  \
+         config.vm.provider :libvirt do |lv|\n    lv.memory = 2048\n    lv.cpus = 2\n  end\n  \
+         config.vm.provision \"shell\", inline: \"export DEBIAN_FRONTEND=noninteractive; \
+         apt-get update -q && apt-get install -yq php-cli php-xdebug php-xml php-mbstring composer unzip\"\n\
+         end\n"
+    )
 }
