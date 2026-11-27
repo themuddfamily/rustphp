@@ -575,7 +575,9 @@ impl PhpTarget {
             PhpTarget::Vagrant(v) => {
                 vec![PathMapping::new(&v.vagrantfile_dir, VAGRANT_SYNCED_ROOT)]
             }
-            PhpTarget::Wsl(_) => wsl_mapping(project_root).into_iter().collect(),
+            PhpTarget::Wsl(w) => wsl_mapping(project_root, &w.distribution)
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -684,8 +686,46 @@ impl PhpTarget {
     }
 }
 
-/// `C:\work\app` → `/mnt/c/work/app` (WSL automount).
+/// Windows' verbatim forms (`\\?\C:\x`, `\\?\UNC\server\share\x`, as returned by
+/// `canonicalize`) in their ordinary spelling (`C:\x`, `\\server\share\x`).
+fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix("//?/UNC/"))
+    {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix("//?/"))
+    {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
+/// A path inside a WSL distribution as Windows sees it (`\\wsl.localhost\Ubuntu\home\u`,
+/// `\\wsl$\Ubuntu\home\u`): `(distribution, /home/u)`.
+pub fn wsl_unc_path(windows: &str) -> Option<(String, String)> {
+    let plain = without_verbatim_prefix(windows).replace('\\', "/");
+    let rest = plain.strip_prefix("//")?;
+    let (host, rest) = rest.split_once('/')?;
+    if !host.eq_ignore_ascii_case("wsl.localhost") && !host.eq_ignore_ascii_case("wsl$") {
+        return None;
+    }
+    let (distribution, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if distribution.is_empty() {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    Some((distribution.to_string(), format!("/{path}")))
+}
+
+/// `C:\work\app` → `/mnt/c/work/app` (WSL automount); also the verbatim
+/// `\\?\C:\work\app`.
 pub fn wsl_path(windows: &str) -> Option<String> {
+    let windows = without_verbatim_prefix(windows);
+    let windows = windows.as_ref();
     let mut chars = windows.chars();
     let drive = chars.next()?;
     if !drive.is_ascii_alphabetic() || chars.next()? != ':' {
@@ -704,9 +744,20 @@ pub fn wsl_path(windows: &str) -> Option<String> {
     ))
 }
 
-fn wsl_mapping(project_root: &Path) -> Option<PathMapping> {
-    let remote = wsl_path(&project_root.to_string_lossy())?;
-    Some(PathMapping::new(project_root, remote))
+/// The project's WSL path: a drive path through the automount, or a path inside the
+/// selected distribution (`\\wsl.localhost\<distribution>\…`). A project inside another
+/// distribution has no mapping.
+fn wsl_mapping(project_root: &Path, distribution: &str) -> Option<PathMapping> {
+    let text = project_root.to_string_lossy();
+    let local = PathBuf::from(without_verbatim_prefix(&text).as_ref());
+    if let Some((unc_distribution, remote)) = wsl_unc_path(&text) {
+        if !distribution.is_empty() && !unc_distribution.eq_ignore_ascii_case(distribution) {
+            return None;
+        }
+        return Some(PathMapping::new(local, remote));
+    }
+    let remote = wsl_path(&text)?;
+    Some(PathMapping::new(local, remote))
 }
 
 /// Splits `docker run` options like a POSIX shell (quotes, backslashes) without
@@ -1187,6 +1238,42 @@ mod tests {
         assert_eq!(wsl_path(r"C:\work\app").as_deref(), Some("/mnt/c/work/app"));
         assert_eq!(wsl_path("D:").as_deref(), Some("/mnt/d"));
         assert_eq!(wsl_path("/home/u"), None);
+        // `canonicalize` on Windows returns verbatim paths.
+        assert_eq!(
+            wsl_path(r"\\?\C:\work\app").as_deref(),
+            Some("/mnt/c/work/app")
+        );
+        assert_eq!(wsl_path(r"\\wsl.localhost\Ubuntu\home"), None);
+    }
+
+    #[test]
+    fn wsl_unc_paths_map_into_the_selected_distribution() {
+        for path in [
+            r"\\wsl.localhost\Ubuntu\home\dev\app",
+            r"\\wsl$\Ubuntu\home\dev\app\",
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\dev\app",
+            "//wsl.localhost/Ubuntu/home/dev/app",
+        ] {
+            assert_eq!(
+                wsl_unc_path(path),
+                Some(("Ubuntu".into(), "/home/dev/app".into())),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            wsl_unc_path(r"\\wsl.localhost\Ubuntu"),
+            Some(("Ubuntu".into(), "/".into()))
+        );
+        assert_eq!(wsl_unc_path(r"\\server\share\x"), None);
+        assert_eq!(wsl_unc_path(r"C:\work"), None);
+        let root = Path::new(r"\\wsl.localhost\Ubuntu\home\dev\app");
+        let mapping = wsl_mapping(root, "ubuntu").unwrap();
+        assert_eq!(mapping.remote, "/home/dev/app");
+        assert!(wsl_mapping(root, "Debian").is_none());
+        assert_eq!(wsl_mapping(root, "").unwrap().remote, "/home/dev/app");
+        let verbatim = wsl_mapping(Path::new(r"\\?\C:\work\app"), "").unwrap();
+        assert_eq!(verbatim.local, PathBuf::from(r"C:\work\app"));
+        assert_eq!(verbatim.remote, "/mnt/c/work/app");
     }
 
     #[test]
