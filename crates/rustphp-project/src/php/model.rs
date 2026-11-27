@@ -518,12 +518,12 @@ mod tests {
         let mut compose = ComposeTarget {
             service: "app".into(),
             compose_files: vec![
-                abs("/home/u/app/docker-compose.yml").into(),
-                abs("/home/u/app/docker-compose.dev.yml").into(),
+                abs("/home/u/app/docker-compose.yml"),
+                abs("/home/u/app/docker-compose.dev.yml"),
             ],
             project_name: Some("shop".into()),
             mode: ComposeMode::Exec,
-            env_files: vec![abs("/home/u/app/.env.docker").into()],
+            env_files: vec![abs("/home/u/app/.env.docker")],
             docker: Some("/usr/bin/docker".into()),
         };
         let mut php = PhpInterpreter::remote("Compose", PhpTarget::Compose(compose.clone()), "php");
@@ -774,7 +774,7 @@ mod tests {
         let php = PhpInterpreter::remote(
             "Vagrant",
             PhpTarget::Vagrant(VagrantTarget {
-                vagrantfile_dir: abs("/home/u/app").into(),
+                vagrantfile_dir: abs("/home/u/app"),
                 machine: Some("web".into()),
                 provider: Some("libvirt".into()),
             }),
