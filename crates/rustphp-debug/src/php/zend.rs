@@ -131,16 +131,16 @@ impl<'a> Reader<'a> {
 /// before the file name, URI, query and options strings, and reports
 /// `original_url` in the options (`&original_url=…`, decoded); the PDT layout
 /// has no leading integer. Both are accepted.
-fn session_started_fields(payload: &[u8]) -> (String, String, String) {
+fn session_started_fields(payload: &[u8]) -> (String, String, String, String) {
     let mut fields = Reader::new(payload);
     if Reader::new(payload).string().is_none() {
         let _header = fields.int();
     }
-    let _file = fields.string();
+    let file = fields.string().unwrap_or_default();
     let uri = fields.string().unwrap_or_default();
     let query = fields.string().unwrap_or_default();
     let options = fields.string().unwrap_or_default();
-    (uri, query, options)
+    (file, uri, query, options)
 }
 
 /// A received message: `(type, payload)`.
@@ -554,7 +554,7 @@ impl ZendBackend {
             kind == msg::SESSION_STARTED_NOTIFICATION,
             "Zend Debugger: expected the session start, got message {kind}"
         );
-        let (uri, query, options) = session_started_fields(&payload);
+        let (file, uri, query, options) = session_started_fields(&payload);
         let mut request = zend_web::parse_query(&query);
         // Cookie-started sessions report `original_url` only in the options,
         // already decoded (it may contain `&`): take it verbatim.
@@ -586,7 +586,9 @@ impl ZendBackend {
             stepping: None,
             pause_requested: false,
             ended: false,
-            script: uri,
+            // The engine's file path; the URI (web: `/index.php?…`) is only a
+            // fallback when an engine leaves the file empty.
+            script: if file.is_empty() { uri } else { file },
             query,
             request,
         };
@@ -1136,8 +1138,10 @@ impl DebugBackend for ZendBackend {
         self.captured_handles.clear();
         self.captured_bytes = payload.len();
         // ContextManager uses READY for the top; caller i describes frame n-i,
-        // whose captured values belong to native layer i-1. Only caller lines
-        // are zero based. READY lines already follow the backend's 1-based API.
+        // whose captured values belong to native layer i-1. PDT treats caller
+        // lines as zero based, but the real engine (Zend Debugger 9.2.0, PHP
+        // 7.2) sends them one based like READY: `$total = add(2, 3);` on line 8
+        // arrives as 8. Lines are used as sent.
         // https://raw.githubusercontent.com/eclipse-pdt/pdt/763c2a80879ad9fc1c3f712efbb6da2998224179/plugins/org.eclipse.php.debug.core/src/org/eclipse/php/internal/debug/core/zend/model/ContextManager.java
         let (file, line) = self
             .last_stop
@@ -1169,10 +1173,7 @@ impl DebugBackend for ZendBackend {
                 path: self
                     .mapper
                     .to_local(&super::mapping::path_to_uri(&layer.caller_file)),
-                line: usize::try_from(layer.caller_line)
-                    .ok()
-                    .and_then(|n| n.checked_add(1))
-                    .unwrap_or(0),
+                line: usize::try_from(layer.caller_line).unwrap_or(0),
                 code_uri: None,
             });
             self.captured_frames.insert(
@@ -1837,8 +1838,8 @@ mod tests {
         let frames = backend.stack().unwrap();
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[0].line, 4); // READY is already one based.
-        assert_eq!(frames[1].line, 9); // Caller 8 is zero based.
-        assert_eq!(frames[2].line, 2);
+        assert_eq!(frames[1].line, 8); // Caller lines are one based (real engine).
+        assert_eq!(frames[2].line, 1);
         let outermost = backend.scopes(frames[2].id).unwrap().remove(0);
         let outermost = backend.variables(outermost.reference).unwrap();
         assert_eq!(
@@ -2273,7 +2274,8 @@ mod tests {
             .string("debug_session_id=4713&debug_coverage=0")
             .string("&original_url=http://app.test/calc.php?a=1&b=2")
             .0;
-        let (uri, query, options) = session_started_fields(&real);
+        let (file, uri, query, options) = session_started_fields(&real);
+        assert_eq!(file, "/srv/app/calc.php");
         assert_eq!(uri, "/calc.php");
         assert_eq!(query, "debug_session_id=4713&debug_coverage=0");
         assert_eq!(options, "&original_url=http://app.test/calc.php?a=1&b=2");
@@ -2285,7 +2287,7 @@ mod tests {
             .string("")
             .int(PROTOCOL_ID)
             .0;
-        let (uri, query, _) = session_started_fields(&pdt);
+        let (_, uri, query, _) = session_started_fields(&pdt);
         assert_eq!(uri, "/srv/app/calc.php");
         assert_eq!(query, "start_debug=1&debug_session_id=9");
     }
