@@ -271,7 +271,9 @@ fn interrupt_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = ConsoleSession::start(&py, dir.path(), &[], "").unwrap();
     wait_event(&mut s, |e| matches!(e, ConsoleEvent::Ready { .. }));
-    let id = s.exec("import time\ntime.sleep(30)");
+    // Short sleeps: on Windows the interrupt is a Ctrl+Break (SIGBREAK), whose Python
+    // handler runs between bytecodes but does not wake one long blocking `time.sleep`.
+    let id = s.exec("import time\nwhile True: time.sleep(0.05)");
     std::thread::sleep(Duration::from_millis(400));
     s.interrupt();
     let (_, error, _, _, err) = wait_result(&mut s, id);
