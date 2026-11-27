@@ -189,7 +189,7 @@ try {
         $debugHost = null;
         if (isset($environment['XDEBUG_CONFIG']) && preg_match('/(?:^| )(?:client_host|remote_host)=([^ ]+)/D', $environment['XDEBUG_CONFIG'], $match)) { $debugHost = $match[1]; }
         if (isset($environment['QUERY_STRING'])) { parse_str($environment['QUERY_STRING'], $query); if (isset($query['debug_host'])) { $debugHost = $query['debug_host']; } }
-        if (is_string($debugHost)) { foreach ($command as &$arg) { if (preg_match('/^-d(?:xdebug\.client_host|xdebug\.remote_host|zend_debugger\.allow_hosts)=/', $arg)) { $arg = substr($arg, 0, strpos($arg, '=') + 1) . $debugHost; } } unset($arg); }
+        if (is_string($debugHost)) { foreach ($command as &$arg) { if (preg_match('/^-d(?:xdebug\.client_host|xdebug\.remote_host)=/', $arg)) { $arg = substr($arg, 0, strpos($arg, '=') + 1) . $debugHost; } elseif (strpos($arg, '-dzend_debugger.allow_hosts=') === 0) { $arg = '-dzend_debugger.allow_hosts=' . (filter_var($debugHost, FILTER_VALIDATE_IP) ? $debugHost : '127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16'); } } unset($arg); }
     }
     if (!empty($c['debug'])) { unset($environment['XDEBUG_SESSION'], $environment['XDEBUG_TRIGGER'], $environment['QUERY_STRING']); if (isset($environment['XDEBUG_CONFIG'])) { $environment['XDEBUG_CONFIG'] = str_replace('remote_autostart=1', 'remote_autostart=0', $environment['XDEBUG_CONFIG']); } }
     $environment['RUSTPHP_PREVIEW_STATE'] = $state;

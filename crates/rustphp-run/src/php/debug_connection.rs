@@ -94,11 +94,30 @@ pub fn directives(
         DebuggerKind::ZendDebugger => vec![
             "-dxdebug.mode=off".into(),
             "-dxdebug.remote_enable=0".into(),
-            format!("-dzend_debugger.allow_hosts={host}"),
+            format!("-dzend_debugger.allow_hosts={}", zend_allow_hosts(host)),
             "-dzend_debugger.expose_remotely=always".into(),
         ],
     })
 }
+
+/// `zend_debugger.allow_hosts` for an IDE at `client_host`. The engine accepts
+/// only IP/CIDR lists (Zend Debugger 9.2 rejects a name: "Host '…' is not
+/// allowed to open debug sessions"). An IP becomes `<ip>/32` (IPv6: `/128`); a
+/// name such as `host.docker.internal` resolves only inside the container, so
+/// loopback and the private ranges Docker, WSL and VM gateways use are allowed.
+pub fn zend_allow_hosts(client_host: &str) -> String {
+    match client_host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+    {
+        Ok(std::net::IpAddr::V4(ip)) => format!("{ip}/32"),
+        Ok(std::net::IpAddr::V6(ip)) => format!("{ip}/128"),
+        Err(_) => ZEND_PRIVATE_ALLOW_HOSTS.to_string(),
+    }
+}
+
+/// Loopback and private IPv4 ranges (see [`zend_allow_hosts`]).
+pub const ZEND_PRIVATE_ALLOW_HOSTS: &str = "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
 
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))

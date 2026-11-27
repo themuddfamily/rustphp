@@ -5,3 +5,4 @@ mod php_dbgp_recorded;
 mod php_live_dbgp;
 mod php_web_validation_live;
 mod php_xdebug;
+mod php_zend_real;

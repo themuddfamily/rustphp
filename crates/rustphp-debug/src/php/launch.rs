@@ -72,7 +72,7 @@ pub fn debug_environment(
         }
         DebuggerKind::ZendDebugger => {
             php_args.extend([
-                format!("-dzend_debugger.allow_hosts={client_host}"),
+                format!("-dzend_debugger.allow_hosts={}", zend_allow_hosts(client_host)),
                 "-dzend_debugger.expose_remotely=always".to_string(),
             ]);
             env.push((
@@ -87,6 +87,8 @@ pub fn debug_environment(
     env.push(("COMPOSER_ALLOW_XDEBUG".to_string(), "1".to_string()));
     DebugEnvironment { php_args, env }
 }
+
+pub use rustphp_run::php::debug_connection::zend_allow_hosts;
 
 /// The host a remote interpreter reaches the IDE on.
 pub fn client_host_for(target: &rustphp_project::php::PhpTarget) -> &'static str {
@@ -190,6 +192,19 @@ mod tests {
         assert!(x2
             .php_args
             .contains(&"-dxdebug.remote_host=host.docker.internal".to_string()));
+        // The engine takes IP/CIDR lists only (real Zend Debugger 9.2 rejects names).
+        assert_eq!(zend_allow_hosts("127.0.0.1"), "127.0.0.1/32");
+        assert_eq!(zend_allow_hosts("::1"), "::1/128");
+        let docker = debug_environment(
+            DebuggerKind::ZendDebugger,
+            "host.docker.internal",
+            10137,
+            "K",
+            None,
+        );
+        assert!(docker
+            .php_args
+            .contains(&"-dzend_debugger.allow_hosts=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16".to_string()));
         let zend = debug_environment(DebuggerKind::ZendDebugger, "127.0.0.1", 10137, "K", None);
         assert!(zend
             .env
