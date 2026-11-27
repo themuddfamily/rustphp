@@ -674,10 +674,21 @@ mod tests {
         std::fs::write(root.path().join("readme.txt"), "").unwrap();
         let backdate = |dir: &Path| {
             let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-            std::fs::File::open(dir)
-                .unwrap()
-                .set_modified(past)
-                .unwrap();
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            // Windows opens a directory handle only with backup semantics, and setting
+            // its times needs attribute-write access.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                options
+                    .read(false)
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options.open(dir).unwrap().set_modified(past).unwrap();
         };
         backdate(root.path());
         assert!(!is_php_project(root.path()));

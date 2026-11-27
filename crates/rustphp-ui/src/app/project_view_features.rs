@@ -1304,7 +1304,7 @@ impl IdeApp {
         let root = project.root.clone();
         #[cfg(feature = "python")]
         let analysis = project.analysis.clone();
-        let target = std::fs::canonicalize(target).map_err(|error| error.to_string())?;
+        let target = crate::plain_path::canonicalize(target).map_err(|error| error.to_string())?;
         if !target.is_dir() {
             return Err("Destination is not a directory".into());
         }

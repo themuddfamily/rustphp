@@ -114,7 +114,7 @@ fn read_configs(root: &Path) -> (BTreeMap<PathBuf, String>, bool) {
             complete = false;
             break;
         }
-        if let Ok(canonical) = dir.canonicalize() {
+        if let Ok(canonical) = dir.canonicalize_plain() {
             if !seen.insert(canonical) {
                 continue;
             }

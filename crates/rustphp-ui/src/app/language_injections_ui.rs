@@ -533,7 +533,10 @@ impl IdeApp {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error),
             }
-            if !metadata.canonicalize()?.starts_with(root.canonicalize()?) {
+            if !metadata
+                .canonicalize_plain()?
+                .starts_with(root.canonicalize_plain()?)
+            {
                 return Err(std::io::Error::other(
                     "Debugger metadata directory escapes the project",
                 ));
@@ -544,7 +547,10 @@ impl IdeApp {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error),
             }
-            if !directory.canonicalize()?.starts_with(root.canonicalize()?) {
+            if !directory
+                .canonicalize_plain()?
+                .starts_with(root.canonicalize_plain()?)
+            {
                 return Err(std::io::Error::other(
                     "Debugger snapshot directory escapes the project",
                 ));

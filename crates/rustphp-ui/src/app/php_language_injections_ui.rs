@@ -90,7 +90,7 @@ impl Baseline {
         };
         if meta.len() != self.len
             || meta.modified().ok() != self.modified
-            || self.path.canonicalize().ok().as_ref() != Some(&self.canonical)
+            || self.path.canonicalize_plain().ok().as_ref() != Some(&self.canonical)
         {
             return false;
         }
@@ -171,7 +171,7 @@ impl FrozenSource {
         if !before.is_file() {
             return self.fail();
         }
-        let canonical = path.canonicalize().ok()?;
+        let canonical = path.canonicalize_plain().ok()?;
         if before.len() > MAX_TOTAL as u64 {
             return self.fail();
         }
@@ -186,7 +186,7 @@ impl FrozenSource {
         let after = std::fs::metadata(path).ok()?;
         if before.len() != after.len()
             || before.modified().ok() != after.modified().ok()
-            || path.canonicalize().ok().as_ref() != Some(&canonical)
+            || path.canonicalize_plain().ok().as_ref() != Some(&canonical)
         {
             return self.fail();
         }

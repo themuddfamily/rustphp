@@ -1,5 +1,6 @@
 //! Explicit acceptance of the same framework shell action used by the Console UI.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use std::time::{Duration, Instant};
 
 struct ShellFixture {
@@ -98,13 +99,13 @@ fn execute_snapshot(fixture: &mut ShellFixture, name: &str, code: &str) -> serde
             );
             assert_eq!(
                 PathBuf::from(result["cwd"].as_str().unwrap())
-                    .canonicalize()
+                    .canonicalize_plain()
                     .unwrap(),
                 fixture
                     .root
                     .path()
                     .join("working directory")
-                    .canonicalize()
+                    .canonicalize_plain()
                     .unwrap()
             );
             assert_eq!(result["environment"], "selected-environment-π");

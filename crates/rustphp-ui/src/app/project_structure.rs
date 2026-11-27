@@ -74,7 +74,7 @@ fn parse_content_root(
         None => project.join(raw),
     };
     let path = path
-        .canonicalize()
+        .canonicalize_plain()
         .map_err(|_| format!("{} does not exist", path.display()))?;
     if !path.is_dir() {
         return Err(format!("{} is not a folder", path.display()));
@@ -748,7 +748,7 @@ mod tests {
     #[test]
     fn php_project_marks_test_roots_without_activating_python_sdk() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let tests = root.join("tests");
         std::fs::create_dir(&tests).unwrap();
         let mut app = IdeApp::new(Settings::default(), Some(root.clone()));
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn changing_source_prefix_invalidates_php_namespace_inspections() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let src = root.join("src");
         std::fs::create_dir(&src).unwrap();
         std::fs::write(
@@ -817,8 +817,8 @@ mod tests {
         for d in ["app/tests/unit", "app/src", "shared/lib", "app/.git"] {
             std::fs::create_dir_all(base.join(d)).unwrap();
         }
-        let root = root.canonicalize().unwrap();
-        let shared = base.join("shared").canonicalize().unwrap();
+        let root = root.canonicalize_plain().unwrap();
+        let shared = base.join("shared").canonicalize_plain().unwrap();
         let mut model = ProjectModel::default();
         assert_eq!(
             parse_content_root("../shared", &root, &model),

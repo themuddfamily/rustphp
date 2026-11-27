@@ -203,7 +203,7 @@ fn walk(
     suffixes: &[&str],
     cancel: &CancellationToken,
 ) -> Result<Vec<PathBuf>, TaskError> {
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.into());
+    let canonical = root.canonicalize_plain().unwrap_or_else(|_| root.into());
     let mut queue = vec![(root.to_path_buf(), 0)];
     let mut seen = BTreeSet::new();
     let mut files = Vec::new();
@@ -214,7 +214,7 @@ fn walk(
         if depth > 24 || seen.len() >= 2048 || files.len() >= 2048 {
             return Err("Related Symbol file discovery limit exceeded".into());
         }
-        let current = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        let current = dir.canonicalize_plain().unwrap_or_else(|_| dir.clone());
         if !current.starts_with(&canonical) || !seen.insert(current) {
             continue;
         }

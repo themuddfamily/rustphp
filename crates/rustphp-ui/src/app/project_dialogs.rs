@@ -1093,7 +1093,9 @@ impl IdeApp {
             }
         }
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-        let root = root.canonicalize().map_err(|error| error.to_string())?;
+        let root = root
+            .canonicalize_plain()
+            .map_err(|error| error.to_string())?;
         if st.git_init {
             if let Some(file) = template
                 .files
@@ -1558,8 +1560,11 @@ mod tests {
             "the project structure can be committed"
         );
         for shared in rustphp_project::project::SHARED_FILES {
+            // Directory entries ("inspectionProfiles/") are checked as directories: a
+            // trailing separator is not kept by Windows paths.
+            let name = shared.trim_end_matches('/');
             assert!(
-                !ignored(&format!(".rustphp/{shared}"), false),
+                !ignored(&format!(".rustphp/{name}"), name != shared),
                 "{shared} can be shared with a team"
             );
         }
@@ -1600,9 +1605,12 @@ mod tests {
             builder.add_line(None, line).unwrap();
         }
         let gitignore = builder.build().unwrap();
+        // Directory entries ("inspectionProfiles/") are checked as directories: a
+        // trailing separator is not kept by Windows paths.
         let ignored = |name: &str| {
+            let file = name.trim_end_matches('/');
             gitignore
-                .matched_path_or_any_parents(Path::new("/p/.rustphp").join(name), false)
+                .matched_path_or_any_parents(Path::new("/p/.rustphp").join(file), file != name)
                 .is_ignore()
         };
         for shared in rustphp_project::project::SHARED_FILES

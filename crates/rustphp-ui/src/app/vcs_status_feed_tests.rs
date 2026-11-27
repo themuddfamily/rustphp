@@ -20,7 +20,9 @@ fn git(repo: &GitRepo, args: &[&str]) {
 /// A committed repository with `files` PHP files over 100 folders.
 fn repository(files: usize) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap().join("work");
+    let root = crate::plain_path::canonicalize(tmp.path())
+        .unwrap()
+        .join("work");
     std::fs::create_dir_all(&root).unwrap();
     let repo = GitRepo::init(&root).unwrap();
     for i in 0..files {

@@ -609,7 +609,7 @@ mod tests {
     fn fake_project(script: &str) -> (tempfile::TempDir, IdeApp, usize, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let tool = root.join("quality.sh");
         std::fs::write(&tool, script).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -791,7 +791,7 @@ mod tests {
             .prefix("qt-save-")
             .tempdir_in(&fixture)
             .unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         crate::symlink_dir_for_tests(fixture.join("vendor"), root.join("vendor")).unwrap();
         Some((dir, root))

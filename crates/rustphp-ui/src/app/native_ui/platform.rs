@@ -1,4 +1,6 @@
 //! System dialog commands, invoked only by a retained background task.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_core::CancellationToken;
 #[cfg(any(target_os = "linux", test))]
 use rustphp_settings::native_ui::LinuxProvider;
@@ -109,7 +111,7 @@ fn checked_provider(path: &Path) -> Result<String, String> {
         );
     }
     let canonical = path
-        .canonicalize()
+        .canonicalize_plain()
         .map_err(|_| "The configured native dialog executable is unavailable")?;
     let metadata = canonical
         .metadata()

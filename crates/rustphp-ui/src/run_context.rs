@@ -8,6 +8,8 @@
 //! markers are shown in test files (`test_*.py`, `*_test.py`, `tests.py`,
 //! files under `tests/`) and for `*TestCase` subclasses in any file.
 
+#[cfg(test)]
+use crate::plain_path::CanonicalizePlain as _;
 use std::path::{Path, PathBuf};
 
 use rustphp_project::{RunConfig, RunConfigKind};
@@ -1057,7 +1059,7 @@ if __name__ == "__main__":
             let p =
                 std::env::temp_dir().join(format!("rustphp-ui-{tag}-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&p).unwrap();
-            ScratchDir(p.canonicalize().unwrap())
+            ScratchDir(p.canonicalize_plain().unwrap())
         }
     }
 

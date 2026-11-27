@@ -1,0 +1,3 @@
+# Fixtures, resources and include_str! inputs are compared byte for byte: check them out
+# with LF line endings on every platform (Windows runners default to core.autocrlf=true).
+* text=auto eol=lf

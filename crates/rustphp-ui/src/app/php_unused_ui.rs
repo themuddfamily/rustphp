@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn publication_owner_rejects_watcher_changes_and_changed_scope() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
         let scope = app.project_scope().unwrap();
         let owner = Owner::capture(&app, scope.clone());
@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn queued_watcher_event_invalidates_publication_before_main_thread_drain() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let app = super::super::php_run_ui::tests::app_with_project(&root);
         let owner = Owner::capture(&app, app.project_scope().unwrap());
         app.fs_revision
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn publication_owner_rejects_new_unsaved_editor() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("entry.php");
         std::fs::write(&path, "<?php function kept() {} kept();").unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn batch_keeps_cross_file_callers_and_handles_blade_as_external_input() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         std::fs::create_dir(root.join(".rustphp")).unwrap();
         std::fs::write(
             root.join(".rustphp/unused-code.json"),

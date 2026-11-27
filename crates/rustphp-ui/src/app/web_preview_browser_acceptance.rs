@@ -2,6 +2,7 @@
 //! capability preview host, through the App's configured-browser launch path.
 //! This does not substitute for native Wry/WebKitGTK engine acceptance.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
@@ -472,8 +473,8 @@ fn acceptance(kind: Kind, variable: &str, protocol: Protocol) {
     let detected = browser::detect_program(&stock)
         .unwrap_or_else(|| panic!("{} not detected on PATH", stock.program));
     assert_eq!(
-        detected.canonicalize().unwrap().parent(),
-        binary.canonicalize().unwrap().parent(),
+        detected.canonicalize_plain().unwrap().parent(),
+        binary.canonicalize_plain().unwrap().parent(),
         "detected {} is not the admitted installation",
         detected.display()
     );
@@ -549,8 +550,8 @@ fn acceptance(kind: Kind, variable: &str, protocol: Protocol) {
     let port = await_port(&mut app, 0, protocol, &profile);
     let pid = app.run_panel.sessions[0].process_id().unwrap();
     assert_eq!(
-        std::fs::canonicalize(format!("/proc/{pid}/exe")).unwrap(),
-        binary.canonicalize().unwrap()
+        crate::plain_path::canonicalize(format!("/proc/{pid}/exe")).unwrap(),
+        binary.canonicalize_plain().unwrap()
     );
     eprintln!(
         "Actual configured browser launch: {}",
