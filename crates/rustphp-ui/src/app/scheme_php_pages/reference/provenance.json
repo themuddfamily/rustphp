@@ -55,22 +55,6 @@
     }
   ],
   "inputs": {
-    "php-combined.markup.php": {
-      "sha256": "3db49007c6c43eac69909800f5e76c38c54395f8b702a3e56bb507af696bc74c",
-      "utf8_bytes": 2973
-    },
-    "php-combined.plain.php": {
-      "sha256": "c49cdc69f39178075800823b79a9c8c29be7c25997ddf42a159bf2c8f8d8ceb8",
-      "utf8_bytes": 1561
-    },
-    "twig.demo.twig": {
-      "sha256": "894fa3185b67ca338382c8f36c07c34ba9e5061bf736937d9b1ea1c2fee5e05f",
-      "utf8_bytes": 283
-    },
-    "blade.demo.blade.php": {
-      "sha256": "4b6a87a071bb6523895ca1be36660f7c038ea3e04b4c86b24be54b4aedd89a19",
-      "utf8_bytes": 149
-    },
     "php-marker-map.json": {
       "sha256": "ab940bcf7633ce35ec8a7ded29a5c775addcd88778d3f022258c57f5c824934d",
       "utf8_bytes": 3227
@@ -80,13 +64,12 @@
       "utf8_bytes": 16796
     }
   },
-  "phpdoc": "uses same combined PHP sample; no separate color-page registration",
+  "phpdoc": "the reference registers one combined PHP/PHPDoc colour page; RustPHP's PHPDoc page reuses its own combined PHP sample",
   "rainbow": {
     "stop_count": 5,
     "interpolated_between": 4,
     "temp_count": 21,
     "rendered_tokens": 22,
-    "midpoint_duplicate": "Color#3",
     "helper_class_sha256": "798489d017b08277d9805ea323bafd743dc475e6cc1a72c288b50afb7f36f4d0",
     "color_generator_class_sha256": "8a398193efec3f99f56e0676f7140f87bf620c2b0f8deee483767ed16af106d4",
     "analysis_bundle_sha256": "31a9cae9b675f6f9ae44213da08a009efc2340dac56d2832149b9f75cda11cc5"
@@ -96,14 +79,84 @@
     "Twig": 9,
     "Blade": 6
   },
-  "marker_strip": "Only exact opening/closing names in php-marker-map.json removed; HTML a/p and PHP open tag retained.",
+  "marker_strip": "RustPHP's own sample (demo/php.markup.php) uses the marker names of php-marker-map.json; only those exact paired markers are removed",
   "extraction": "Static data extraction and independent text substitution; no JVM/plugin/GUI execution.",
-  "content_scope": "Short functional color-settings example data, English attribute descriptors and provenance only; no product binaries or decompiled implementation.",
-  "palette_scope": "Exact reference text and canonical attribute identities. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as reference-IDE palette-output parity.",
+  "content_scope": "Attribute identities, English descriptors and the attribute sets the reference colour pages exercise (demo_coverage). The reference demo text is not distributed: RustPHP's demo text (demo/) is original and covers at least those attributes.",
+  "palette_scope": "Canonical attribute identities only. Preview RGB values come from the selected RustPHP scheme; dynamic rainbow colors are not claimed as reference-IDE palette-output parity.",
   "blade_attribute_key_construction": {
     "class_entry": "plugins/blade/lib/blade.jar!/php/blade/highlighter/BladeHighlighter.class",
     "class_sha256": "5716c718f13516980a3a281307587cf7580e7d2f189131a6d66ce0b7ee9b6009",
     "prefix": "BLADE_",
     "note": "BladeHighlighter.create constructs canonical external names by prefixing the descriptor field suffix with BLADE_. Raw field suffixes remain compatibility aliases, not canonical keys. No product implementation is distributed."
+  },
+  "demo_coverage": {
+    "PHP": [
+      "DOC_METHOD_IDENTIFIER",
+      "DOC_TEMPLATE_PARAMETER",
+      "DQL_EXPR",
+      "DQL_PLACEHOLDER",
+      "GOTO_LABEL",
+      "PHP_ALIAS_REFERENCE",
+      "PHP_ATTRIBUTE",
+      "PHP_BRACES",
+      "PHP_BRACKETS",
+      "PHP_CLASS",
+      "PHP_COMMA",
+      "PHP_COMMENT",
+      "PHP_CONCATENATION",
+      "PHP_CONSTANT",
+      "PHP_DOC_COMMENT_ID",
+      "PHP_DOC_IDENTIFIER",
+      "PHP_DOC_PARAMETER",
+      "PHP_DOC_PROPERTY_IDENTIFIER",
+      "PHP_DOC_TAG",
+      "PHP_DOC_VAR",
+      "PHP_ESCAPE_SEQUENCE",
+      "PHP_EXEC_COMMAND_ID",
+      "PHP_FUNCTION",
+      "PHP_FUNCTION_CALL",
+      "PHP_HEREDOC_CONTENT",
+      "PHP_HEREDOC_ID",
+      "PHP_IDENTIFIER",
+      "PHP_INSTANCE_FIELD",
+      "PHP_INSTANCE_METHOD",
+      "PHP_INTERFACE",
+      "PHP_KEYWORD",
+      "PHP_MARKUP_ID",
+      "PHP_NAMED_ARGUMENT",
+      "PHP_NUMBER",
+      "PHP_OPERATION_SIGN",
+      "PHP_PARAMETER",
+      "PHP_PARENTHESES",
+      "PHP_PREDEFINED SYMBOL",
+      "PHP_PRIMITIVE_TYPE_HINT",
+      "PHP_PRIVATE_INSTANCE_FIELD",
+      "PHP_PROTECTED_INSTANCE_FIELD",
+      "PHP_SCRIPTING_BACKGROUND",
+      "PHP_SEMICOLON",
+      "PHP_STATIC_FIELD",
+      "PHP_STATIC_METHOD",
+      "PHP_STRING",
+      "PHP_TAG",
+      "PHP_THIS_VAR",
+      "PHP_VAR",
+      "PHP_VAR_VAR"
+    ],
+    "Blade": [
+      "BLADE_COMMENT",
+      "BLADE_DIRECTIVE",
+      "BLADE_TEXT_BLOCK_BOUNDARY",
+      "PHP_PARENTHESES",
+      "PHP_STRING",
+      "PHP_VAR"
+    ],
+    "Twig": [
+      "TWIG_BRACKETS",
+      "TWIG_COMMENT",
+      "TWIG_KEYWORD",
+      "TWIG_NUMBER",
+      "TWIG_OPERATION_SIGN",
+      "TWIG_STRING"
+    ]
   }
 }

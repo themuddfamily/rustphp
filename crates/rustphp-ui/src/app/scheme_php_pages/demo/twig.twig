@@ -1,0 +1,7 @@
+{# Tools on the wall #}
+{% set hooks = [3, {"spare": 'yes'}] %}
+{% for tool in rack.tools if tool.weight > 2 %}
+    <li>{{ tool.name|upper }} ({{ loop.index + 1 }})</li>
+{% else %}
+    <li>{{ "empty" ~ ' rack' }}</li>
+{% endfor %}

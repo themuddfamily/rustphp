@@ -77,13 +77,22 @@ fn semantic_demo() -> &'static RenderedDemo {
     })
 }
 
-const PHP_MARKUP: &str = include_str!("scheme_php_pages/reference/php-combined.markup.php");
-pub(super) const PHP_DEMO: &str = include_str!("scheme_php_pages/reference/php-combined.plain.php");
-// the reference IDE registers one combined PHP/PHPDoc page. RustPHP's additional
-// PHPDoc page reuses that exact reference text, never a fabricated sample.
-pub(super) const PHPDOC_DEMO: &str = PHP_DEMO;
-const BLADE_DEMO: &str = include_str!("scheme_php_pages/reference/blade.demo.blade.php");
-const TWIG_DEMO: &str = include_str!("scheme_php_pages/reference/twig.demo.twig");
+// RustPHP's own samples (scheme_php_pages/demo/). They exercise at least the
+// attributes the reference colour pages do (`demo_coverage` in the provenance);
+// the reference demo text itself is not distributed.
+const PHP_MARKUP: &str = include_str!("scheme_php_pages/demo/php.markup.php");
+const BLADE_DEMO: &str = include_str!("scheme_php_pages/demo/blade.blade.php");
+const TWIG_DEMO: &str = include_str!("scheme_php_pages/demo/twig.twig");
+/// The PHP sample without its markers. The reference registers one combined
+/// PHP/PHPDoc page; RustPHP's PHPDoc page shows the same sample.
+pub(super) fn php_demo() -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        demo_markup::parse(PHP_MARKUP, &marker_bindings())
+            .map(|parsed| parsed.text)
+            .unwrap_or_else(|_| PHP_MARKUP.to_owned())
+    })
+}
 const MARKER_DATA: &str = include_str!("scheme_php_pages/reference/php-marker-map.json");
 #[cfg(test)]
 const REFERENCE_DESCRIPTORS: &str =
@@ -128,8 +137,7 @@ impl LanguagePage {
     }
     fn demo(self) -> &'static str {
         match self {
-            Self::Php => PHP_DEMO,
-            Self::PhpDoc => PHPDOC_DEMO,
+            Self::Php | Self::PhpDoc => php_demo(),
             Self::Blade => BLADE_DEMO,
             Self::Twig => TWIG_DEMO,
         }
@@ -395,10 +403,6 @@ mod tests {
             assert_eq!(manifest["bundled_plugins"][plugin], "263.7307.117");
         }
         for (name, text) in [
-            ("php-combined.markup.php", PHP_MARKUP),
-            ("php-combined.plain.php", PHP_DEMO),
-            ("twig.demo.twig", TWIG_DEMO),
-            ("blade.demo.blade.php", BLADE_DEMO),
             ("php-marker-map.json", MARKER_DATA),
             ("attribute-descriptors.json", REFERENCE_DESCRIPTORS),
         ] {
@@ -413,24 +417,18 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(PHP_DEMO.len(), 1561);
-        assert_eq!(TWIG_DEMO.len(), 283);
-        assert_eq!(BLADE_DEMO.len(), 149);
     }
     #[test]
-    fn combined_phpdoc_sample_is_exact_after_only_descriptor_proven_marker_removal() {
+    fn combined_phpdoc_sample_drops_only_its_paired_markers() {
         let parsed = demo_markup::parse(PHP_MARKUP, &marker_bindings()).unwrap();
-        assert_eq!(parsed.text, PHP_DEMO);
-        assert_eq!(PHPDOC_DEMO, PHP_DEMO);
-        assert!(PHP_DEMO.contains("<a href=\"mailto:\">user@host.dom</a>"));
-        assert!(PHP_DEMO.contains("<p><?php echo \"Hello, world!\"?></p>"));
-        assert!(PHP_DEMO.contains("id <= :id"));
+        assert_eq!(parsed.text, php_demo());
+        assert_eq!(LanguagePage::PhpDoc.demo(), LanguagePage::Php.demo());
+        // HTML and PHP tags are sample text, not markers.
+        assert!(php_demo().contains("<b>racks</b>"));
+        assert!(php_demo().contains("<span><?php echo 'Open'; ?></span>"));
         for (name, _) in marker_bindings() {
-            assert!(!PHP_DEMO.contains(&format!("<{name}>")));
+            assert!(!php_demo().contains(&format!("<{name}>")), "{name}");
         }
-        assert_eq!(PHP_DEMO.matches("Color#3").count(), 2);
-        assert_eq!(reference_manifest()["rainbow"]["temp_count"], 21);
-        assert_eq!(reference_manifest()["rainbow"]["rendered_tokens"], 22);
         assert!(std::ptr::eq(
             LanguagePage::Php.rendered(),
             LanguagePage::PhpDoc.rendered()
@@ -532,6 +530,40 @@ mod tests {
             "BLADE_"
         );
     }
+    /// RustPHP's own samples show every attribute the reference colour pages
+    /// exercise (recorded as `demo_coverage`, attribute identities only).
+    #[test]
+    fn own_samples_exercise_every_attribute_the_reference_pages_do() {
+        for (page, name) in [
+            (LanguagePage::Php, "PHP"),
+            (LanguagePage::Blade, "Blade"),
+            (LanguagePage::Twig, "Twig"),
+        ] {
+            let demo = page.rendered();
+            let shown: std::collections::BTreeSet<&str> = demo
+                .segments
+                .iter()
+                .flat_map(|s| [s.foreground, s.background])
+                .flatten()
+                .flat_map(|tag| {
+                    PHP_REFERENCE_ATTRIBUTE_KEYS
+                        .iter()
+                        .filter(move |(_, t, _)| *t == tag)
+                        .map(|(key, _, _)| *key)
+                })
+                .collect();
+            let expected = reference_manifest()["demo_coverage"][name]
+                .as_array()
+                .unwrap_or_else(|| panic!("demo_coverage {name}"));
+            assert!(!expected.is_empty(), "{name}");
+            let missing: Vec<&str> = expected
+                .iter()
+                .map(|key| key.as_str().unwrap())
+                .filter(|key| !shown.contains(key))
+                .collect();
+            assert!(missing.is_empty(), "{name} sample misses {missing:?}");
+        }
+    }
     #[test]
     fn reference_spans_are_nonoverlapping_complete_utf8_partitions() {
         for page in [
@@ -559,9 +591,9 @@ mod tests {
                     && &demo.text[std::ops::Range::<usize>::from(s.range)] == text
             })
         };
-        assert!(contains("$abc", HighlightTag::PhpDocParameter));
-        assert!(contains("TValue", HighlightTag::PhpDocTemplateParameter));
-        assert!(contains("$magic", HighlightTag::PhpDocProperty));
+        assert!(contains("$tool", HighlightTag::PhpDocParameter));
+        assert!(contains("TTool", HighlightTag::PhpDocTemplateParameter));
+        assert!(contains("$racks", HighlightTag::PhpDocProperty));
         assert!(demo
             .segments
             .iter()
