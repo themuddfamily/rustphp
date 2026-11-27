@@ -39,11 +39,17 @@ fn trim_remote(remote: &str) -> &str {
 
 /// The remote spelling of `local` through the most specific mapping.
 pub fn map_to_remote(mappings: &[PathMapping], local: &Path) -> Option<String> {
+    // `\\?\C:\x` (from `canonicalize`) and `C:\x` are the same path; `Path` compares the
+    // verbatim and ordinary prefixes as different components.
+    let plain =
+        |path: &Path| PathBuf::from(without_verbatim_prefix(&path.to_string_lossy()).as_ref());
+    let local = plain(local);
     let mapping = mappings
         .iter()
-        .filter(|m| local.starts_with(&m.local))
+        .filter(|m| local.starts_with(plain(&m.local)))
         .max_by_key(|m| m.local.components().count())?;
-    let relative = local.strip_prefix(&mapping.local).ok()?;
+    let mapping_local = plain(&mapping.local);
+    let relative = local.strip_prefix(&mapping_local).ok()?;
     let mut out = trim_remote(&mapping.remote).to_string();
     for part in relative.components() {
         if !out.ends_with('/') {
@@ -1271,6 +1277,16 @@ mod tests {
         assert_eq!(mapping.remote, "/home/dev/app");
         assert!(wsl_mapping(root, "Debian").is_none());
         assert_eq!(wsl_mapping(root, "").unwrap().remote, "/home/dev/app");
+        // Verbatim paths of files and directories map like their ordinary spelling.
+        let mappings = [PathMapping::new(r"C:\work\app", "/mnt/c/work/app")];
+        assert_eq!(
+            map_to_remote(&mappings, Path::new(r"\\?\C:\work\app\sub\a.php")).as_deref(),
+            if cfg!(windows) {
+                Some("/mnt/c/work/app/sub/a.php")
+            } else {
+                None
+            }
+        );
         let verbatim = wsl_mapping(Path::new(r"\\?\C:\work\app"), "").unwrap();
         assert_eq!(verbatim.local, PathBuf::from(r"C:\work\app"));
         assert_eq!(verbatim.remote, "/mnt/c/work/app");
