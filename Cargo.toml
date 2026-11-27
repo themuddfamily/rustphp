@@ -10,7 +10,7 @@ exclude = ["vendor/eframe", "vendor/egui_glow", "vendor/accesskit_atspi_common",
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/rustphp/rustphp"
+repository = "https://github.com/themuddfamily/rustphp"
 rust-version = "1.95"
 
 [workspace.dependencies]
@@ -77,8 +77,6 @@ regex = "1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
 unicode-ident = "1"
-memchr = "2"
-bitflags = "2"
 dirs = "6"
 
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -93,12 +91,10 @@ similar = "3"
 chrono = "0.4"
 egui = "0.36"
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence", "accesskit"] }
-egui_extras = { version = "0.36", features = ["syntect"] }
 # macOS only: the "open documents" Apple Event handler (rustphp-ui/src/macos_open.rs).
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL"] }
 pretty_assertions = "1"
-insta = "1"
 tempfile = "3"
 lsp-server = "0.10"
 lsp-types = "0.97"
