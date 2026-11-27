@@ -19,3 +19,9 @@ To run it (owner, from the repository root):
 
 Afterwards, if it printed "archiving it": `gh auth refresh -s delete_repo` then
 `gh repo delete themuddfamily/rustphp-acceptance-20261127 --yes`.
+
+## Run 2026-11-27 (by the user, opt-in)
+`configured_github_live::github_account_share_clone_pull_request_reviews_issue_gist_merge_and_cleanup` passed in 38 s against the
+user's account: private repository created, pushed and cloned, pull request #1 listed with diff, review comments read back,
+issue #2 found with links resolving, secret gist created and deleted, #1 merged. The repository could not be deleted (token lacks
+`delete_repo`), so the test archived it; manual deletion is left to the user.
