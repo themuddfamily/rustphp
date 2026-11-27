@@ -1921,6 +1921,23 @@ impl IdeApp {
     }
 }
 
+/// Lines of the run targets of a Python file (tests, main guard, doctests, `#%%` cells).
+fn python_run_lines_in(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    text: &str,
+    parse: &rustphp_syntax::Parse,
+) -> Vec<usize> {
+    let mut lines: Vec<usize> = run_context::gutter_targets_in(root, path, text, parse)
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect();
+    lines.extend(crate::editor::console_code::cell_marker_lines(text));
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2609,21 +2626,4 @@ mod rerun_tests {
             "nothing is saved"
         );
     }
-}
-
-/// Lines of the run targets of a Python file (tests, main guard, doctests, `#%%` cells).
-fn python_run_lines_in(
-    root: &std::path::Path,
-    path: &std::path::Path,
-    text: &str,
-    parse: &rustphp_syntax::Parse,
-) -> Vec<usize> {
-    let mut lines: Vec<usize> = run_context::gutter_targets_in(root, path, text, parse)
-        .into_iter()
-        .map(|(l, _)| l)
-        .collect();
-    lines.extend(crate::editor::console_code::cell_marker_lines(text));
-    lines.sort_unstable();
-    lines.dedup();
-    lines
 }

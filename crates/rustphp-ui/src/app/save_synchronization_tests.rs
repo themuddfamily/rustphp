@@ -121,6 +121,10 @@ fn deactivation_saves_named_files_but_never_prompts_untitled_or_readonly() {
         permissions.set_mode(permissions.mode() | 0o200);
     }
     #[cfg(not(unix))]
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows: clears only the read-only attribute"
+    )]
     permissions.set_readonly(false);
     std::fs::set_permissions(&fixture.path, permissions).unwrap();
 }
