@@ -163,7 +163,7 @@ impl IdeApp {
                         ui.label(crate::i18n::tr_static("The helper is generated locally; it never installs files in your web root or contacts a server."));
                     }
                     Err(error) => {
-                        if self.php_browser_helper.zend && self.php_browser_helper.cookie_value.is_empty() {
+                        if self.php_browser_helper.zend && self.php_browser_helper.cookies.trim().is_empty() {
                             ui.label(crate::i18n::tr_static("Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one."));
                         } else {
                             ui.colored_label(ui.visuals().error_fg_color, error);
