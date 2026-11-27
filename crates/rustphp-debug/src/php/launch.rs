@@ -72,7 +72,10 @@ pub fn debug_environment(
         }
         DebuggerKind::ZendDebugger => {
             php_args.extend([
-                format!("-dzend_debugger.allow_hosts={}", zend_allow_hosts(client_host)),
+                format!(
+                    "-dzend_debugger.allow_hosts={}",
+                    zend_allow_hosts(client_host)
+                ),
                 "-dzend_debugger.expose_remotely=always".to_string(),
             ]);
             env.push((
@@ -202,9 +205,10 @@ mod tests {
             "K",
             None,
         );
-        assert!(docker
-            .php_args
-            .contains(&"-dzend_debugger.allow_hosts=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16".to_string()));
+        assert!(docker.php_args.contains(
+            &"-dzend_debugger.allow_hosts=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+                .to_string()
+        ));
         let zend = debug_environment(DebuggerKind::ZendDebugger, "127.0.0.1", 10137, "K", None);
         assert!(zend
             .env

@@ -287,9 +287,12 @@ mod tests {
         assert!(cookie.starts_with("start_debug=1; debug_host=10.0.0.5; debug_port=10137"));
         for (name, value) in trigger.cookies() {
             assert!(!name.is_empty());
-            assert!(!value
-                .chars()
-                .any(|c| matches!(c, ';' | ' ' | '"' | ',' | '\\')), "{name}={value}");
+            assert!(
+                !value
+                    .chars()
+                    .any(|c| matches!(c, ';' | ' ' | '"' | ',' | '\\')),
+                "{name}={value}"
+            );
         }
         // The engine side reads the same parameters back.
         let request = parse_query(&cookie.replace("; ", "&"));

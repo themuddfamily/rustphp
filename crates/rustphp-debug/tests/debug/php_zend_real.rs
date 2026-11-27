@@ -146,7 +146,11 @@ fn run_to(backend: &mut ZendBackend, path: &Path, line: usize) {
         backend.resume(Resume::Continue).unwrap();
         events_until(backend, stopped);
     }
-    panic!("never stopped at {}:{line}: {:?}", path.display(), backend.stack());
+    panic!(
+        "never stopped at {}:{line}: {:?}",
+        path.display(),
+        backend.stack()
+    );
 }
 
 fn variable(backend: &mut ZendBackend, frame: i64, name: &str) -> String {
@@ -215,7 +219,13 @@ fn zend_cli_session_breakpoints_stack_variables_stepping() {
     let top = frames[0].id;
     assert_eq!(variable(&mut backend, top, "$a"), "2");
     assert_eq!(variable(&mut backend, top, "$b"), "3");
-    assert_eq!(backend.evaluate("$a * 10 + $b", Some(top), "repl").unwrap().value, "23");
+    assert_eq!(
+        backend
+            .evaluate("$a * 10 + $b", Some(top), "repl")
+            .unwrap()
+            .value,
+        "23"
+    );
     // The caller frame ({main}) is listed with a captured-values scope, but
     // Zend Debugger 9.2 sends no global variables in its stack layers: that
     // scope is empty (open gap, qa/reverify/zend-real.md). Globals are read
@@ -233,7 +243,11 @@ fn zend_cli_session_breakpoints_stack_variables_stepping() {
     backend.resume(Resume::StepOver).unwrap();
     events_until(&mut backend, stopped);
     let frames = backend.stack().unwrap();
-    assert_eq!((frames[0].name.as_str(), frames[0].line), ("add", 5), "{frames:?}");
+    assert_eq!(
+        (frames[0].name.as_str(), frames[0].line),
+        ("add", 5),
+        "{frames:?}"
+    );
     assert_eq!(variable(&mut backend, frames[0].id, "$sum"), "5");
     // Step out to the caller, then run to the end.
     backend.resume(Resume::StepOut).unwrap();
@@ -256,8 +270,18 @@ fn zend_cli_session_breakpoints_stack_variables_stepping() {
     backend.disconnect(false);
 }
 
+/// The `php -S` process, stopped and reaped on drop.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Starts `php -S` in the container with the debugger allowed to reach the IDE.
-fn web_server(container: &Container, port: u16) -> Child {
+fn web_server(container: &Container, port: u16) -> Server {
     let launch = debug_environment(
         DebuggerKind::ZendDebugger,
         "host.docker.internal",
@@ -268,21 +292,30 @@ fn web_server(container: &Container, port: u16) -> Child {
     let mut args: Vec<&str> = vec!["php"];
     args.extend(launch.php_args.iter().map(String::as_str));
     args.extend(["-S", "127.0.0.1:8080", "-t", REMOTE_ROOT]);
-    let child = container
-        .exec(&[], &args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let server = Server(
+        container
+            .exec(&[], &args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     // Wait until the server accepts connections.
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let ok = container
-            .exec(&[], &["php", "-r", "$s=@fsockopen('127.0.0.1',8080);echo $s?'up':'';"])
+            .exec(
+                &[],
+                &[
+                    "php",
+                    "-r",
+                    "$s=@fsockopen('127.0.0.1',8080);echo $s?'up':'';",
+                ],
+            )
             .output()
             .unwrap();
         if String::from_utf8_lossy(&ok.stdout) == "up" {
-            return child;
+            return server;
         }
         assert!(Instant::now() < deadline, "php -S never started");
         std::thread::sleep(Duration::from_millis(100));
@@ -320,9 +353,19 @@ fn web_session(
     )]);
     let mut backend = ZendBackend::handshake(stream, mapper).expect("Zend handshake");
     assert_eq!(backend.script, format!("{REMOTE_ROOT}/index.php"));
-    assert_eq!(backend.session_id(), Some(expected_session), "{:?}", backend.query);
+    assert_eq!(
+        backend.session_id(),
+        Some(expected_session),
+        "{:?}",
+        backend.query
+    );
     if let Some(url) = expected_original_url {
-        assert_eq!(backend.request.original_url.as_deref(), Some(url), "{:?}", backend.query);
+        assert_eq!(
+            backend.request.original_url.as_deref(),
+            Some(url),
+            "{:?}",
+            backend.query
+        );
     }
     let index = local_root.join("index.php");
     let results = backend.set_breakpoints(
@@ -337,7 +380,11 @@ fn web_session(
     events_until(&mut backend, stopped);
     run_to(&mut backend, &index, 4);
     let frames = backend.stack().unwrap();
-    assert_eq!(frames[0].path.as_deref(), Some(index.as_path()), "{frames:?}");
+    assert_eq!(
+        frames[0].path.as_deref(),
+        Some(index.as_path()),
+        "{frames:?}"
+    );
     assert_eq!(variable(&mut backend, frames[0].id, "$name"), "\"zend\"");
     assert_eq!(
         backend
@@ -361,18 +408,23 @@ fn zend_web_sessions_from_the_query_and_the_toolbar_cookie() {
     let local_root: PathBuf = local.path().canonicalize().unwrap();
     let container = Container::start(&image, &local_root);
     let listener = ZendListener::bind(0, false).unwrap();
-    let mut server = web_server(&container, listener.port());
+    let _server = web_server(&container, listener.port());
     // The IDE's "Start Debugger" URL: start_debug query with session and original URL.
     let original = "http://app.test/index.php?name=zend";
     let trigger = ZendTrigger::new("host.docker.internal", listener.port())
         .unwrap()
         .with_session("4711")
         .with_original_url(original);
-    let url = trigger.url("http://127.0.0.1:8080/index.php?name=zend").unwrap();
+    let url = trigger
+        .url("http://127.0.0.1:8080/index.php?name=zend")
+        .unwrap();
     let mut page = request(&container, &url, None);
     web_session(&listener, &mut page, &local_root, "4711", Some(original));
     let body = page.wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&body.stdout).contains("hello zend"), "{body:?}");
+    assert!(
+        String::from_utf8_lossy(&body.stdout).contains("hello zend"),
+        "{body:?}"
+    );
     // The toolbar cookie instead of the query.
     let cookie = ZendTrigger::new("host.docker.internal", listener.port())
         .unwrap()
@@ -385,6 +437,8 @@ fn zend_web_sessions_from_the_query_and_the_toolbar_cookie() {
     );
     web_session(&listener, &mut page, &local_root, "4712", None);
     let body = page.wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&body.stdout).contains("hello zend"), "{body:?}");
-    let _ = server.kill();
+    assert!(
+        String::from_utf8_lossy(&body.stdout).contains("hello zend"),
+        "{body:?}"
+    );
 }
