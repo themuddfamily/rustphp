@@ -3,6 +3,7 @@
 //! within their configured canonical root.
 //! Contracts: Twig api.html#loaders; Symfony configuration/twig.html and
 //! configuration.html (package/env/when@ ordering).
+use rustphp_core::vfs::PlainCanonicalize as _;
 use super::*;
 use rustphp_syntax::{
     php::{
@@ -196,7 +197,7 @@ fn safe_path(_project: &Path, base: &Path, value: &str) -> Option<PathBuf> {
         suffix.push(ancestor.file_name()?.to_os_string());
         ancestor.pop();
     }
-    let mut actual = ancestor.canonicalize().ok()?;
+    let mut actual = ancestor.canonicalize_plain().ok()?;
     for part in suffix.into_iter().rev() {
         actual.push(part)
     }

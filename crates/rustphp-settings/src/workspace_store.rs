@@ -1060,6 +1060,7 @@ mod os_lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_core::vfs::PlainCanonicalize as _;
     #[cfg(unix)]
     #[test]
     fn dropping_session_lease_releases_lock_while_duplicate_description_lives() {
@@ -1191,7 +1192,7 @@ mod tests {
     #[test]
     fn interpreter_symlinks_preserve_distinct_sdk_authority_and_stale_guards() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let base_python = root.join("base-python");
         std::fs::write(&base_python, b"owned executable identity fixture").unwrap();
         for sdk in ["first-venv", "second-venv"] {
@@ -1202,8 +1203,8 @@ mod tests {
         let first = root.join("first-venv/bin/python");
         let second = root.join("second-venv/bin/python");
         assert_eq!(
-            first.canonicalize().unwrap(),
-            second.canonicalize().unwrap()
+            first.canonicalize_plain().unwrap(),
+            second.canonicalize_plain().unwrap()
         );
         let store = WorkspaceStore::new(&root);
         let initial = store.load().unwrap();

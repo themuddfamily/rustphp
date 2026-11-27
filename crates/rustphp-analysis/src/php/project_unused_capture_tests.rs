@@ -1062,7 +1062,7 @@ fn frozen_native_phar_uses_one_loader_and_canonical_dependency_members() {
     ]);
     phar_file(dir.path(), "tools/library.phar", &bytes);
     let captured = get(dir.path());
-    let archive = dir.path().join("tools/library.phar");
+    let archive = dir.path().join("tools").join("library.phar");
     assert!(captured
         .snapshot
         .archive_aliases

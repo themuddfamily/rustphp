@@ -760,7 +760,7 @@ fn captured_route_files(root: &Path) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut entries_left = 20_000usize;
     while let Some(dir) = stack.pop() {
-        let Ok(canonical) = std::fs::canonicalize(&dir) else {
+        let Ok(canonical) = rustphp_core::vfs::canonicalize_plain(&dir) else {
             continue;
         };
         if !seen.insert(canonical) {

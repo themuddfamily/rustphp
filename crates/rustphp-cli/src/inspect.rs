@@ -3,6 +3,7 @@
 //! inspections, PEP 8, docstrings, regular expressions, grammar and spelling),
 //! PHP files for native inspections and spelling, and Markdown files for grammar
 //! and spelling, then writes the results (see [`crate::report`]).
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -429,7 +430,7 @@ fn collect_files_in(
                     rustphp_vcs::FileStatus::Deleted | rustphp_vcs::FileStatus::Ignored
                 )
             })
-            .map(|e| e.path.canonicalize().unwrap_or(e.path))
+            .map(|e| e.path.canonicalize_plain().unwrap_or(e.path))
             .filter(|p| p.is_file() && scope.contains(p))
             .collect()
     } else {
@@ -737,7 +738,7 @@ pub fn run_with(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let project = match args.project.canonicalize() {
+    let project = match args.project.canonicalize_plain() {
         Ok(p) if p.is_dir() => p,
         Ok(p) => {
             let _ = writeln!(err, "rustphp inspect: {} is not a folder", p.display());
@@ -763,7 +764,7 @@ pub fn run_with(
             } else {
                 project.join(d)
             };
-            match candidate.canonicalize() {
+            match candidate.canonicalize_plain() {
                 Ok(c) if c.is_dir() && c.starts_with(&project) => c,
                 Ok(c) => {
                     let _ = writeln!(

@@ -15,6 +15,7 @@
 //! IDE takes it and rewrites the file; until then a client that reads the stale
 //! file cannot connect (or is rejected by an unrelated program on the reused
 //! port) and retries until its timeout.
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1684,7 +1685,7 @@ pub fn absolute_targets(targets: &[OpenTarget], cwd: &Path) -> Vec<OpenTarget> {
                 cwd.join(&t.path)
             };
             OpenTarget {
-                path: joined.canonicalize().unwrap_or(joined),
+                path: joined.canonicalize_plain().unwrap_or(joined),
                 line: t.line,
                 column: t.column,
             }
@@ -2695,7 +2696,7 @@ mod tests {
         assert_eq!(
             t[0],
             OpenTarget {
-                path: dir.path().join("a.py").canonicalize().unwrap(),
+                path: dir.path().join("a.py").canonicalize_plain().unwrap(),
                 line: Some(2),
                 column: None
             }
@@ -2939,7 +2940,7 @@ mod native_project_host_fixtures {
             _ => panic!("Fresh router lease"),
         };
         router.become_native_project_router().unwrap();
-        let config = directory.path().canonicalize().unwrap();
+        let config = directory.path().canonicalize_plain().unwrap();
         let args = crate::args::OpenArgs {
             new_window: true,
             wait: true,

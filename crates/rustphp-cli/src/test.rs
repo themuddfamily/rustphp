@@ -1,4 +1,5 @@
 //! CI entry point for the IDE's actual test reporter and owned process tree.
+use rustphp_core::vfs::PlainCanonicalize as _;
 use crate::args::TestArgs;
 use rustphp_settings::Settings;
 use rustphp_test::{Framework, Outcome, Summary, TestEvent, TestResult, TestRun, TestRunOptions};
@@ -346,7 +347,7 @@ fn execute(
 ) -> Result<i32, String> {
     let root = args
         .project
-        .canonicalize()
+        .canonicalize_plain()
         .map_err(|error| format!("project: {error}"))?;
     if !root.is_dir() {
         return Err("--project must be a directory".into());

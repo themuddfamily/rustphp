@@ -2053,6 +2053,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_core::vfs::PlainCanonicalize as _;
 
     #[test]
     fn independent_inlay_code_vision_flags_preserve_legacy_and_round_trip() {
@@ -2255,7 +2256,7 @@ mod tests {
     #[test]
     fn trusted_projects_and_locations() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let project = root.join("project");
         std::fs::create_dir(&project).unwrap();
         let mut settings = Settings::default();
