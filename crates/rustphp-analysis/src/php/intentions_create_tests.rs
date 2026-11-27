@@ -1,8 +1,8 @@
 //! Create from usage: class-like files from static calls, constant fetches,
 //! `instanceof`, `catch` and attributes.
 use super::*;
-use rustphp_semantic::php::MemorySource;
 use rustphp_core::test_paths::abs;
+use rustphp_semantic::php::MemorySource;
 use std::sync::Arc;
 
 fn kinds(source: &str, level: (u8, u8)) -> Vec<(String, String)> {

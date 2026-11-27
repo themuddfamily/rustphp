@@ -4,8 +4,8 @@
 //! line; `RUSTPHP_UPDATE_GOLDEN=1` rewrites them). `clean.php` must have none.
 
 use super::*;
-use rustphp_semantic::php::MemorySource;
 use rustphp_core::test_paths::abs;
+use rustphp_semantic::php::MemorySource;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 

@@ -320,7 +320,9 @@ fn excluded_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// The files to look at under `dir`.
 fn walk(dir: &Path, recursive: bool, resolver: &mut StyleResolver) -> Result<Vec<PathBuf>, String> {
     let mut files = if recursive {
-        let canonical = dir.canonicalize_plain().unwrap_or_else(|_| dir.to_path_buf());
+        let canonical = dir
+            .canonicalize_plain()
+            .unwrap_or_else(|_| dir.to_path_buf());
         let excluded = excluded_dirs(&canonical)?;
         rustphp_search::project_files_excluding(dir, &excluded)
             .into_iter()

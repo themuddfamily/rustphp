@@ -356,11 +356,9 @@ fn graph_ownership_duplicate_ancestors_and_trait_conflicts_fail_closed() {
         caller.clone(),
         "<?php function caller(): void { \\Pipeline\\second(); }",
     );
-    options.composer = ComposerFacts::parse(
-        &abs("/project"),
-        "{\"config\":{\"vendor-dir\":\"lib\"}}",
-    )
-    .map(Arc::new);
+    options.composer =
+        ComposerFacts::parse(&abs("/project"), "{\"config\":{\"vendor-dir\":\"lib\"}}")
+            .map(Arc::new);
     assert!(unhandled(&db, &caller, &options).is_empty());
     options.composer = None;
     options.root_prefixes = vec![

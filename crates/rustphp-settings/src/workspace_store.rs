@@ -486,11 +486,14 @@ impl WorkspaceStore {
         stored.map_paths(|p| {
             // `self.project` is normalized; a path spelled through an alias of the
             // root (a symlink, a Windows 8.3 short name) is relative to it too.
-            let relative = p.strip_prefix(&self.project).map(Path::to_path_buf).or_else(|_| {
-                normalize_path(p)
-                    .strip_prefix(&self.project)
-                    .map(Path::to_path_buf)
-            });
+            let relative = p
+                .strip_prefix(&self.project)
+                .map(Path::to_path_buf)
+                .or_else(|_| {
+                    normalize_path(p)
+                        .strip_prefix(&self.project)
+                        .map(Path::to_path_buf)
+                });
             Some(relative.unwrap_or_else(|_| p.into()))
         });
         stored.root = Some(self.project.clone());

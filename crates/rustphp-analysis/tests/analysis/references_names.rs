@@ -1,5 +1,5 @@
-use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_analysis::inspections::{self, InspectionOptions, Problem};
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_semantic::db::Analysis;
 use std::path::Path;
 

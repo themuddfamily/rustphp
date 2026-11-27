@@ -48,25 +48,16 @@ fn symfony_namespaces_main_and_custom_default_keep_declared_precedence() {
             let loader = discover(p);
             assert_eq!(
                 loader.roots("Admin").unwrap(),
-                [
-                    abs("/project/overrides"),
-                    abs("/project/admin")
-                ]
+                [abs("/project/overrides"), abs("/project/admin")]
             );
             assert_eq!(
                 loader.roots("__main__").unwrap(),
-                [
-                    abs("/project/emails"),
-                    abs("/project/views")
-                ]
+                [abs("/project/emails"), abs("/project/views")]
             );
             assert!(loader.roots("admin").is_none());
             let templates = vec![
                 (abs("/project/admin/home.twig"), "fallback".into()),
-                (
-                    abs("/project/overrides/home.twig"),
-                    "first".into(),
-                ),
+                (abs("/project/overrides/home.twig"), "first".into()),
             ];
             assert_eq!(
                 loader.resolve("@Admin/home.twig", &templates).unwrap().1,
@@ -83,10 +74,7 @@ fn selected_environment_and_when_overrides_are_applied_without_mixing_prod() {
         let loader = discover(p);
         assert_eq!(
             loader.roots("Admin").unwrap(),
-            [
-                abs("/project/base"),
-                abs("/project/dev")
-            ]
+            [abs("/project/base"), abs("/project/dev")]
         );
         assert_eq!(
             loader.roots("__main__").unwrap(),
@@ -121,10 +109,7 @@ fn unknown_environment_never_chooses_an_arbitrary_override() {
             let loader = discover(p);
             assert!(loader.roots("__main__").is_none());
             assert!(loader.roots("ProdOnly").is_none());
-            assert_eq!(
-                loader.roots("Shared").unwrap(),
-                [abs("/project/base")]
-            );
+            assert_eq!(loader.roots("Shared").unwrap(), [abs("/project/base")]);
         },
     );
 }
@@ -167,14 +152,8 @@ fn typed_loader_mutations_and_inline_constructor_are_discovered() {
         None,
         |p| {
             let loader = discover(p);
-            assert_eq!(
-                loader.roots("Admin").unwrap(),
-                [abs("/project/admin")]
-            );
-            assert_eq!(
-                loader.roots("__main__").unwrap(),
-                [abs("/project/views")]
-            );
+            assert_eq!(loader.roots("Admin").unwrap(), [abs("/project/admin")]);
+            assert_eq!(loader.roots("__main__").unwrap(), [abs("/project/views")]);
         },
     );
 }
@@ -242,17 +221,11 @@ fn static_yaml_imports_globs_and_sequence_paths_are_bounded() {
             let loader = discover(p);
             assert_eq!(
                 loader.roots("Admin").unwrap(),
-                [
-                    abs("/project/first"),
-                    abs("/project/second")
-                ]
+                [abs("/project/first"), abs("/project/second")]
             );
             assert_eq!(
                 loader.roots("__main__").unwrap(),
-                [
-                    abs("/project/last"),
-                    abs("/project/templates")
-                ]
+                [abs("/project/last"), abs("/project/templates")]
             );
         },
     );
@@ -293,10 +266,7 @@ fn loader_config_overlays_and_php_overlays_are_fresh() {
         &[],
         None,
         |p| {
-            assert_eq!(
-                discover(p).roots("Admin").unwrap(),
-                [abs("/project/first")]
-            );
+            assert_eq!(discover(p).roots("Admin").unwrap(), [abs("/project/first")]);
             p.db.set_overlay(p.root.join("bootstrap.php"),r#"<?php $loader=new \Twig\Loader\FilesystemLoader([],__DIR__);$loader->addPath('changed','Admin');"#);
             assert_eq!(
                 discover(p).roots("Admin").unwrap(),
@@ -369,12 +339,7 @@ fn environment_imports_default_namespace_constant_and_cancellation() {
             ("config/dev_twig.yaml", "twig:\n  paths: {dev: Admin}\n"),
         ],
         Some("dev"),
-        |p| {
-            assert_eq!(
-                discover(p).roots("Admin").unwrap(),
-                [abs("/project/dev")]
-            )
-        },
+        |p| assert_eq!(discover(p).roots("Admin").unwrap(), [abs("/project/dev")]),
     );
     project(
         r#"<?php use Twig\Loader\FilesystemLoader as L; $loader=new L([],__DIR__);$loader->addPath('views',L::MAIN_NAMESPACE);"#,

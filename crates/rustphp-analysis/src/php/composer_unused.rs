@@ -1,9 +1,9 @@
 //! Opt-in, evidence-only project-wide Composer usage inspection. No project
 //! code is executed. Missing, unstable or bounded-out inventories yield None,
 //! never a successful empty usage set that could label dependencies unused.
-use rustphp_core::vfs::PlainCanonicalize as _;
 use super::{dependency_ranges, is_platform};
 use crate::inspections::{infrastructure::Policy, Problem};
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_core::{CancellationToken, Diagnostic, Severity};
 use serde_json::Value;
 use std::{

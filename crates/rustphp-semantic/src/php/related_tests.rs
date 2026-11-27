@@ -92,11 +92,7 @@ fn laravel_alias_named_arguments_first_existing_and_reverse_controller_links() {
         );
         assert_eq!(main.len(), 1);
         assert!(main[0].location.path.ends_with("home.blade.php"));
-        let reverse = g.related(
-            p,
-            &abs("/project/resources/views/home.blade.php"),
-            0.into(),
-        );
+        let reverse = g.related(p, &abs("/project/resources/views/home.blade.php"), 0.into());
         assert!(reverse
             .iter()
             .any(|h| h.kind == Kind::Render && h.location.path.ends_with("Controller.php")));
@@ -157,11 +153,7 @@ fn symfony_proven_receivers_template_attribute_aliases_formats_and_loader_namesp
                 .any(|h| h.location.path.ends_with("page.html.twig")),
             "{annotated:?}"
         );
-        let reverse = g.related(
-            p,
-            &abs("/project/templates/admin/data.xml.twig"),
-            0.into(),
-        );
+        let reverse = g.related(p, &abs("/project/templates/admin/data.xml.twig"), 0.into());
         assert!(reverse.iter().any(|h| h.kind == Kind::Render));
         assert!(reverse
             .iter()
@@ -378,11 +370,7 @@ fn xml_entity_mapping_uses_native_table_metadata_without_treating_comments_as_re
             ..*base
         };
         let graph = collect(&project);
-        let hits = graph.related(
-            &project,
-            &abs("/project/src/Widget.php"),
-            TextSize::new(28),
-        );
+        let hits = graph.related(&project, &abs("/project/src/Widget.php"), TextSize::new(28));
         assert!(
             hits.iter().any(|hit| hit.kind == Kind::Migration),
             "{hits:?}"

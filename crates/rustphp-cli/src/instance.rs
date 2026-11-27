@@ -94,7 +94,10 @@ pub fn launch_admitted(
     admission: crate::window_admission::AdmissionLease,
 ) -> (Launch, Option<crate::window_admission::AdmissionLease>) {
     if admission.validate_identity().is_err()
-        || rustphp_core::vfs::canonicalize_plain(config_dir).ok().as_deref() != Some(admission.configuration())
+        || rustphp_core::vfs::canonicalize_plain(config_dir)
+            .ok()
+            .as_deref()
+            != Some(admission.configuration())
     {
         eprintln!("rustphp: startup admission does not match this configuration");
         return (Launch::Done(1), None);

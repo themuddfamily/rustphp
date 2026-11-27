@@ -953,7 +953,11 @@ mod tests {
         let at = source.find("item';").unwrap() + 2;
         assert_eq!(
             js_alias_target(root, &path, source, at),
-            Some(root.join("assets/js/lib/item.ts").canonicalize_plain().unwrap())
+            Some(
+                root.join("assets/js/lib/item.ts")
+                    .canonicalize_plain()
+                    .unwrap()
+            )
         );
         std::fs::write(
             root.join("vite.config.js"),
@@ -968,7 +972,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             js_alias_target(root, &path, source, at),
-            Some(root.join("assets/js/lib/item.ts").canonicalize_plain().unwrap())
+            Some(
+                root.join("assets/js/lib/item.ts")
+                    .canonicalize_plain()
+                    .unwrap()
+            )
         );
         std::fs::write(
             root.join("vite.config.js"),
@@ -977,7 +985,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             js_alias_target(root, &path, source, at),
-            Some(root.join("assets/js/lib/item.ts").canonicalize_plain().unwrap())
+            Some(
+                root.join("assets/js/lib/item.ts")
+                    .canonicalize_plain()
+                    .unwrap()
+            )
         );
         std::fs::write(
             root.join("vite.config.js"),

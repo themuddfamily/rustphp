@@ -1,7 +1,7 @@
 //! Plans only: execution is deferred to coordinated verification.
 use super::*;
-use rustphp_semantic::php::{MemorySource, PhpDb};
 use rustphp_core::test_paths::abs;
+use rustphp_semantic::php::{MemorySource, PhpDb};
 use std::sync::Arc;
 
 struct Fixture {

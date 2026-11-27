@@ -2396,7 +2396,10 @@ mod tests {
         std::fs::create_dir_all(copy.join(".rustphp")).unwrap();
         std::fs::copy(Workspace::path_for(&real), Workspace::path_for(&copy)).unwrap();
         let copy = rustphp_core::vfs::normalize_path(&copy);
-        assert_eq!(Workspace::load(&copy).open_files[0].path, copy.join("main.py"));
+        assert_eq!(
+            Workspace::load(&copy).open_files[0].path,
+            copy.join("main.py")
+        );
         // A rootless legacy record spelled through the alias still belongs to it.
         std::fs::write(
             Workspace::path_for(&real),

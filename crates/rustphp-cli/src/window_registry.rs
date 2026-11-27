@@ -54,7 +54,9 @@ impl Registration {
         Ok(registration)
     }
     pub fn set_project(&mut self, project: Option<&Path>) -> io::Result<()> {
-        self.info.project = project.map(rustphp_core::vfs::canonicalize_plain).transpose()?;
+        self.info.project = project
+            .map(rustphp_core::vfs::canonicalize_plain)
+            .transpose()?;
         // Called after an accepted UI switch: endpoint truth must not revert
         // merely because its discovery hint could not be persisted.
         self.publish()
@@ -548,7 +550,8 @@ mod tests {
 
     #[test]
     fn explicit_new_window_launch_registers_an_endpoint() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let args = OpenArgs {
             new_window: true,
             ..Default::default()
@@ -569,7 +572,8 @@ mod tests {
 
     #[test]
     fn authoritative_project_proof_rejects_tampering_and_selects_deepest_root() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let project = directory.path().join("project");
         let nested = project.join("nested");
         let sibling = directory.path().join("project-old");
@@ -756,7 +760,8 @@ mod tests {
     }
     #[test]
     fn actual_two_process_routing_wait_disconnect_rejection_and_crash_pruning() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = directory.path().join("a");
         let b = directory.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -800,7 +805,8 @@ mod tests {
     }
     #[test]
     fn actual_launcher_routes_child_and_does_not_fallback_after_rejection() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = directory.path().join("a");
         let b = directory.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -880,7 +886,8 @@ mod tests {
 
     #[test]
     fn routed_request_checks_project_before_queue_and_publish_error_keeps_endpoint_truth() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = directory.path().join("a");
         let b = directory.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -936,7 +943,8 @@ mod tests {
 
     #[test]
     fn endpoint_challenge_rejects_replay_without_disclosing_token() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let token = ipc::new_token().unwrap();
         let registration = Registration::create(
@@ -972,7 +980,8 @@ mod tests {
     #[test]
     fn nonregular_lease_is_rejected_without_fifo_blocking() {
         use std::os::unix::ffi::OsStrExt;
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let lease = directory.path().join("fifo");
         let name = std::ffi::CString::new(lease.as_os_str().as_bytes()).unwrap();
         // SAFETY: nul-terminated name is valid until mkfifo returns.
@@ -985,7 +994,8 @@ mod tests {
 
     #[test]
     fn abandoned_unpublished_directories_do_not_exhaust_discovery() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         for _ in 0..MAX_WINDOWS + 1 {
             std::fs::create_dir_all(
                 directory
@@ -1009,7 +1019,8 @@ mod tests {
 
     #[test]
     fn published_windows_still_have_a_bounded_discovery_limit() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let servers: Vec<_> = (0..MAX_WINDOWS + 1)
             .map(|_| ipc::Server::start_secondary(directory.path()).unwrap())
             .collect();
@@ -1022,7 +1033,8 @@ mod tests {
 
     #[test]
     fn discovery_does_not_steal_a_starting_registration_lease() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let id = ipc::new_token().unwrap();
         let pending = directory.path().join(DIRECTORY).join(&id);
         std::fs::create_dir_all(&pending).unwrap();
@@ -1041,7 +1053,8 @@ mod tests {
     }
     #[test]
     fn registration_and_discovery_concurrent_stress() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let root = directory.path().to_path_buf();
         let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observer_finished = finished.clone();
@@ -1074,7 +1087,8 @@ mod tests {
 
     #[test]
     fn concurrent_registration_has_distinct_leases_and_identity() {
-        let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let root = directory.path().to_path_buf();
         let servers: Vec<_> = (0..8)
             .map(|_| {

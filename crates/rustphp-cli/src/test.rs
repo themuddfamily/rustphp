@@ -1,6 +1,6 @@
 //! CI entry point for the IDE's actual test reporter and owned process tree.
-use rustphp_core::vfs::PlainCanonicalize as _;
 use crate::args::TestArgs;
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_settings::Settings;
 use rustphp_test::{Framework, Outcome, Summary, TestEvent, TestResult, TestRun, TestRunOptions};
 use std::io::Write;

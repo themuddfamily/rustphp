@@ -3,8 +3,8 @@
 //! within their configured canonical root.
 //! Contracts: Twig api.html#loaders; Symfony configuration/twig.html and
 //! configuration.html (package/env/when@ ordering).
-use rustphp_core::vfs::PlainCanonicalize as _;
 use super::*;
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_syntax::{
     php::{
         ast::{self, PhpAstNode},

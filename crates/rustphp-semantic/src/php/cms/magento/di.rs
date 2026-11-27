@@ -224,7 +224,12 @@ pub fn capture_with_cancel(
     };
     let overlays: BTreeMap<_, _> = overlays
         .iter()
-        .map(|(p, t)| (p.canonicalize_plain().unwrap_or_else(|_| p.clone()), t.as_str()))
+        .map(|(p, t)| {
+            (
+                p.canonicalize_plain().unwrap_or_else(|_| p.clone()),
+                t.as_str(),
+            )
+        })
         .collect();
     let mut paths = BTreeSet::new();
     let mut queue = vec![(root.clone(), 0usize)];

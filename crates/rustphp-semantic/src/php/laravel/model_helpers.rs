@@ -1,12 +1,12 @@
 //! Inert, admitted IDE Helper model documentation. Generated duplicate classes
 //! are metadata counterparts, never replacements for physical Eloquent models.
-use rustphp_core::vfs::PlainCanonicalize as _;
 use super::LaravelSettings;
 use crate::php::{
     db::{PhpDb, SymbolScope},
     model::{ClassInfo, ClassKind},
     phpdoc::TemplateDeclaration,
 };
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpTokenKind as T};
 use std::{
     collections::BTreeSet,

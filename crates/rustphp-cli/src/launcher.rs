@@ -167,8 +167,11 @@ fn dir_on_path(dir: &Path) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    let dir_c = dir.canonicalize_plain().unwrap_or_else(|_| dir.to_path_buf());
-    std::env::split_paths(&path).any(|p| p == dir || p.canonicalize_plain().is_ok_and(|c| c == dir_c))
+    let dir_c = dir
+        .canonicalize_plain()
+        .unwrap_or_else(|_| dir.to_path_buf());
+    std::env::split_paths(&path)
+        .any(|p| p == dir || p.canonicalize_plain().is_ok_and(|c| c == dir_c))
 }
 
 /// Writes the launcher at `given` (see [`script_path`]) for `target` (see

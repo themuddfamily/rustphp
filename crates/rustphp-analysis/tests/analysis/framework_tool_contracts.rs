@@ -1,11 +1,11 @@
 //! Framework/tool consumers through public analysis and document APIs.
 //! Test execution is intentionally deferred to the central final feature gate.
-use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_analysis::inspections::{
     self,
     framework_tools::{documents, Inputs},
     InspectionOptions, Problem,
 };
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_semantic::db::Analysis;
 use std::{path::Path, sync::Arc};
 fn inspect(source: &str, inputs: Inputs) -> Vec<Problem> {

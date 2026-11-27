@@ -1252,7 +1252,8 @@ fn collect_checked(
         files.sort();
         files.dedup();
         files.truncate(4096);
-        let base = rustphp_core::vfs::canonicalize_plain(&dir.base).unwrap_or_else(|_| super::normalize(&dir.base));
+        let base = rustphp_core::vfs::canonicalize_plain(&dir.base)
+            .unwrap_or_else(|_| super::normalize(&dir.base));
         let mut classes = vec![];
         for file in files {
             let name = file.file_name()?.to_str()?;
@@ -1261,7 +1262,8 @@ fn collect_checked(
             {
                 continue;
             }
-            let real = rustphp_core::vfs::canonicalize_plain(&file).unwrap_or_else(|_| super::normalize(&file));
+            let real = rustphp_core::vfs::canonicalize_plain(&file)
+                .unwrap_or_else(|_| super::normalize(&file));
             let Ok(relative) = real.strip_prefix(&base) else {
                 continue;
             };
@@ -1309,7 +1311,8 @@ fn collect_checked(
                 .classmap
                 .get(&class.fqn.trim_start_matches('\\').to_ascii_lowercase())
                 .map(|mapped| {
-                    rustphp_core::vfs::canonicalize_plain(mapped).unwrap_or_else(|_| super::normalize(mapped))
+                    rustphp_core::vfs::canonicalize_plain(mapped)
+                        .unwrap_or_else(|_| super::normalize(mapped))
                         == real
                 })
                 .unwrap_or(autoloaded);
