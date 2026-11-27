@@ -5,10 +5,10 @@
 //! Parameter names follow the Zend Studio / Eclipse PDT web launch
 //! (`start_debug`, `debug_host`, `debug_port`, `debug_stop`,
 //! `debug_session_id`, `debug_start_session`, `send_sess_end`,
-//! `original_url`) and the Zend browser toolbar cookie `ZendDebuggerCookie`.
-//! No Zend Debugger engine is available on the development machine, so the
-//! engine side is covered by scripted peers only; the cookie name and value
-//! stay editable in the browser helper for toolbar versions that differ.
+//! `original_url`). Without the query, the engine (Zend Debugger 9.2.0,
+//! verified) starts a session from the same parameters as individual cookies
+//! (`start_debug=1; debug_host=…; debug_port=…`, see [`ZendTrigger::cookies`]);
+//! a single `ZendDebuggerCookie` holding the query does not start one.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -119,9 +119,24 @@ impl ZendTrigger {
         self.query()
     }
 
-    /// `ZendDebuggerCookie=<value>` for a `Cookie:` header or `document.cookie`.
+    /// The trigger as individual cookies, the form the engine reads when a
+    /// request has no `start_debug` query: one `(name, value)` per parameter,
+    /// values percent-encoded (no cookie delimiters).
+    pub fn cookies(&self) -> Vec<(String, String)> {
+        self.query()
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    /// The [`Self::cookies`] as a `Cookie:` header value.
     pub fn cookie(&self) -> String {
-        format!("{COOKIE_NAME}={}", self.cookie_value())
+        self.cookies()
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 
@@ -269,13 +284,18 @@ mod tests {
             .with_session("12")
             .with_original_url("http://app.test/a b;c");
         let cookie = trigger.cookie();
-        assert!(cookie.starts_with("ZendDebuggerCookie=start_debug=1&debug_host=10.0.0.5"));
-        let value = &cookie["ZendDebuggerCookie=".len()..];
-        assert!(!value
-            .chars()
-            .any(|c| matches!(c, ';' | ' ' | '"' | ',' | '\\')));
+        assert!(cookie.starts_with("start_debug=1; debug_host=10.0.0.5; debug_port=10137"));
+        for (name, value) in trigger.cookies() {
+            assert!(!name.is_empty());
+            assert!(
+                !value
+                    .chars()
+                    .any(|c| matches!(c, ';' | ' ' | '"' | ',' | '\\')),
+                "{name}={value}"
+            );
+        }
         // The engine side reads the same parameters back.
-        let request = parse_query(value);
+        let request = parse_query(&cookie.replace("; ", "&"));
         assert_eq!(
             request,
             ZendRequest {
