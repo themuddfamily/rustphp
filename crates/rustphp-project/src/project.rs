@@ -862,7 +862,7 @@ mod tests {
         let path = ProjectModel::path_for(dir.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let metadata = serde_json::json!({
-            "modules": [{"content_root": ".", "name": "web", "sdk": "/opt/python", "language_level": null}],
+            "modules": [{"content_root": ".", "name": "web", "sdk": crate::test_paths::abs_str("/opt/python"), "language_level": null}],
             "language_level": [3, 13],
             "future": {"enabled": true},
             "source_roots": ["old"]
@@ -999,42 +999,63 @@ mod tests {
     #[test]
     fn relative_paths_resolve_lexically() {
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("../shared/./lib")),
-            PathBuf::from("/w/shared/lib")
+            resolve(
+                &crate::test_paths::abs("/w/proj"),
+                Path::new("../shared/./lib")
+            ),
+            crate::test_paths::abs("/w/shared/lib")
         );
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("/abs/dir")),
-            PathBuf::from("/abs/dir")
+            resolve(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/abs/dir")
+            ),
+            crate::test_paths::abs("/abs/dir")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/w/proj")),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/w/proj")
+            ),
             PathBuf::from(".")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/w/proj/a/b")),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/w/proj/a/b")
+            ),
             PathBuf::from("a/b")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/w/other/x")),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/w/other/x")
+            ),
             PathBuf::from("../other/x")
         );
         assert_eq!(
-            relativize(Path::new("/w/proj"), Path::new("/opt/lib")),
-            PathBuf::from("/opt/lib"),
+            relativize(
+                &crate::test_paths::abs("/w/proj"),
+                &crate::test_paths::abs("/opt/lib")
+            ),
+            crate::test_paths::abs("/opt/lib"),
             "only the root in common"
         );
         // Files written on Windows (or edited by hand) may use backslashes; parts are joined one by one.
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("..\\shared\\lib")),
-            PathBuf::from("/w/shared/lib")
+            resolve(
+                &crate::test_paths::abs("/w/proj"),
+                Path::new("..\\shared\\lib")
+            ),
+            crate::test_paths::abs("/w/shared/lib")
         );
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new("src//pkg/")),
-            PathBuf::from("/w/proj/src/pkg")
+            resolve(&crate::test_paths::abs("/w/proj"), Path::new("src//pkg/")),
+            crate::test_paths::abs("/w/proj/src/pkg")
         );
         assert_eq!(
-            resolve(Path::new("/w/proj"), Path::new(".")),
-            PathBuf::from("/w/proj")
+            resolve(&crate::test_paths::abs("/w/proj"), Path::new(".")),
+            crate::test_paths::abs("/w/proj")
         );
     }
 

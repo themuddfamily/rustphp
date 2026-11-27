@@ -46,3 +46,30 @@ pub mod data_schemas;
 pub mod frameworks;
 #[cfg(feature = "python")]
 pub mod manage_py;
+
+/// Platform-neutral absolute paths for tests written with POSIX paths.
+#[cfg(test)]
+pub(crate) mod test_paths {
+    use std::path::PathBuf;
+
+    /// An absolute host path for a POSIX-style test path: `/work/a.php` on Unix,
+    /// `C:\work\a.php` on Windows (where `/work` is not absolute).
+    pub(crate) fn abs(posix: &str) -> PathBuf {
+        assert!(posix.starts_with('/'), "{posix}");
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", posix.replace('/', "\\")))
+        } else {
+            PathBuf::from(posix)
+        }
+    }
+
+    /// The `file:` URL of [`abs`].
+    pub(crate) fn file_url(posix: &str) -> String {
+        url::Url::from_file_path(abs(posix)).unwrap().to_string()
+    }
+
+    /// [`abs`] as a string.
+    pub(crate) fn abs_str(posix: &str) -> String {
+        abs(posix).to_string_lossy().into_owned()
+    }
+}

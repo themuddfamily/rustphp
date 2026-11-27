@@ -426,7 +426,7 @@ mod tests {
             docker: None,
             user: Some("1000:1000".into()),
             workspace_root: "/app".into(),
-            workspace_local: "/project".into(),
+            workspace_local: crate::test_paths::abs("/project"),
             control_php: "php".into(),
             devcontainer_environment: None,
         }
@@ -589,16 +589,16 @@ mod tests {
         );
         assert!(interpreter
             .command_line(
-                Path::new("/other"),
+                &crate::test_paths::abs("/other"),
                 &["script.php".into()],
-                Some(Path::new("/other"))
+                Some(&crate::test_paths::abs("/other"))
             )
             .is_err());
         let line = interpreter
             .command_line(
-                Path::new("/project"),
-                &["/project/script.php".into()],
-                Some(Path::new("/project")),
+                &crate::test_paths::abs("/project"),
+                &[crate::test_paths::abs_str("/project/script.php")],
+                Some(&crate::test_paths::abs("/project")),
             )
             .unwrap();
         let launch: Launch = serde_json::from_str(&line.env[0].1).unwrap();

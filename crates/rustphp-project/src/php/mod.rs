@@ -21,9 +21,9 @@ pub mod ssh_acceptance;
 pub mod trust;
 pub mod twig;
 pub mod vagrant_acceptance;
-pub mod wsl_acceptance;
 pub mod wordpress;
 pub mod wordpress_config;
+pub mod wsl_acceptance;
 
 pub use discovery::{discover_local, discover_with, DiscoveredPhp, DiscoveryContext, HostOs};
 pub use language_level::PhpLanguageLevel;
