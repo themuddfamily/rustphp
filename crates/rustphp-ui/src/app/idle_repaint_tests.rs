@@ -25,8 +25,37 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
     delay
 }
 
+/// Set in the child process that runs the measurement.
+const ISOLATED: &str = "RUSTPHP_IDLE_REPAINT_CHILD";
+
 #[test]
 fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
+    // The status bar polls while the process-wide task manager runs anything,
+    // and other tests in this binary start tasks there. Measure in a process of
+    // our own, so only this app's work counts (a slow CI runner made unrelated
+    // tasks overlap the measurement).
+    if std::env::var_os(ISOLATED).is_none() {
+        let name = concat!(
+            module_path!(),
+            "::an_idle_app_with_no_pending_work_waits_for_the_caret_blink"
+        );
+        let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && text.contains("test result: ok. 1 passed"),
+            "isolated idle measurement failed:\n{text}"
+        );
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("main.py");
     std::fs::write(
@@ -110,7 +139,12 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     let recent: Vec<_> = delays.iter().rev().take(12).collect();
     assert!(
         idle_run >= 8,
-        "an idle app kept asking for frames sooner than 100 ms: {recent:?}"
+        "an idle app kept asking for frames sooner than 100 ms: {recent:?}; running tasks: {:?}",
+        rustphp_core::TaskManager::global()
+            .running()
+            .iter()
+            .map(|task| task.title.clone())
+            .collect::<Vec<_>>()
     );
     // Idle frames wait for the blink: about half a period, never immediate,
     // and the blink itself is still scheduled (not stalled).

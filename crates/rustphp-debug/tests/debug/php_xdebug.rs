@@ -383,6 +383,7 @@ fn debug_session_drives_php_through_the_dap_bridge() {
     let Run {
         backend,
         child: _child,
+        ..
     } = run;
     let port = rustphp_debug::php::start_bridge(Box::new(backend), "app.php".into()).unwrap();
     let mut breakpoints = std::collections::HashMap::new();
