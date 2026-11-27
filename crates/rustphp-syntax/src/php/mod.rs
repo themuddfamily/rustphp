@@ -4,6 +4,9 @@
 //! `rowan` CST ([`parser`]) with a typed AST layer ([`ast`]), incremental
 //! re-parsing ([`reparse`]) and query helpers ([`query`]).
 
+// `ast_enum!` variant lists are laid out by hand; rustfmt releases disagree on
+// macro arguments, so keep them out of formatting.
+#[rustfmt::skip::macros(ast_enum)]
 pub mod ast;
 pub mod lexer;
 pub mod parser;
