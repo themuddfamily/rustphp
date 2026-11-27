@@ -572,15 +572,17 @@ mod tests {
             "/usr/local/bin/composer --no-interaction --no-ansi install"
         );
         assert_eq!(cmd.get_current_dir(), Some(project));
+        let phar_path = project.join("composer.phar");
+        let phar_text = phar_path.to_string_lossy();
         let phar = ComposerExecutable::Phar {
-            phar: project.join("composer.phar"),
+            phar: phar_path.clone(),
             php: Some("/usr/bin/php8.4".into()),
         };
         assert_eq!(
             argv(&phar.command(project, &args).unwrap().0),
             [
                 "/usr/bin/php8.4",
-                "/home/me/proj/composer.phar",
+                &*phar_text,
                 "--no-interaction",
                 "--no-ansi",
                 "install"
@@ -615,7 +617,7 @@ mod tests {
         );
         assert_eq!(
             remote_phar.label(),
-            "php /home/me/proj/composer.phar (Docker: app)"
+            format!("php {phar_text} (Docker: app)")
         );
         let outside = ComposerExecutable::Interpreter {
             launcher: Arc::new(Docker),

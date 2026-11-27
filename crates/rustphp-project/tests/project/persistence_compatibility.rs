@@ -7,8 +7,9 @@ use rustphp_settings::Workspace;
 fn copied_legacy_project_keeps_structure_and_run_configuration_formats() {
     let original = tempfile::tempdir().unwrap();
     let copy = tempfile::tempdir().unwrap();
-    let old_root = original.path();
-    let new_root = copy.path();
+    // Canonical roots, as the IDE opens projects (Windows: long names, not `RUNNER~1`).
+    let old_root = &rustphp_project::canonicalize_plain(original.path()).unwrap();
+    let new_root = &rustphp_project::canonicalize_plain(copy.path()).unwrap();
     std::fs::create_dir(new_root.join(".rustphp")).unwrap();
     // This is the pre-project.json workspace shape, including the previous root
     // used by Workspace to relocate absolute paths when a project is copied.

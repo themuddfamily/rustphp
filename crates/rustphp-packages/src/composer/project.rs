@@ -433,15 +433,21 @@ mod tests {
                 php: Some("/usr/bin/php8.4".into())
             })
         );
+        // `/opt/composer` is not absolute on Windows (it resolves on the project's drive).
+        let binary = if cfg!(windows) {
+            r"C:\opt\composer"
+        } else {
+            "/opt/composer"
+        };
         let exe = ComposerSettings {
             executable: ComposerChoice::Executable {
-                path: "/opt/composer".into(),
+                path: binary.into(),
             },
             ..Default::default()
         };
         assert_eq!(
             exe.executable(p, None),
-            Some(ComposerExecutable::Binary("/opt/composer".into()))
+            Some(ComposerExecutable::Binary(binary.into()))
         );
         let remote = ComposerSettings {
             executable: ComposerChoice::Interpreter { phar: None },
