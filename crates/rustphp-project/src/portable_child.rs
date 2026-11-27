@@ -178,11 +178,16 @@ impl Drains {
                         if stop.load(Ordering::Acquire) {
                             break;
                         }
+                        // Read `finished` before peeking: the leader's output is in the pipe
+                        // before `finished` is set, so only an empty peek made after seeing
+                        // it may end the drain. (Checking it after an empty peek lost
+                        // output written while the peek waited.)
+                        let finishing = finished.load(Ordering::Acquire);
                         match ready(&pipe)? {
                             #[cfg(windows)]
                             Ready::End => break,
                             Ready::Empty => {
-                                if finished.load(Ordering::Acquire) {
+                                if finishing {
                                     break;
                                 }
                                 continue;
