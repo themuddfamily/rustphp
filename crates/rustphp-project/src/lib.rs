@@ -47,6 +47,16 @@ pub mod frameworks;
 #[cfg(feature = "python")]
 pub mod manage_py;
 
+/// [`std::fs::canonicalize`] in the ordinary spelling: on Windows `C:\x` and
+/// `\\server\share\x` instead of the verbatim `\\?\C:\x` / `\\?\UNC\…`, so canonical
+/// paths compare equal to paths from editors, URIs and settings.
+pub fn canonicalize_plain(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let canonical = path.canonicalize()?;
+    Ok(std::path::PathBuf::from(
+        crate::php::remote::without_verbatim_prefix(&canonical.to_string_lossy()).as_ref(),
+    ))
+}
+
 /// Platform-neutral absolute paths for tests written with POSIX paths.
 #[cfg(test)]
 pub(crate) mod test_paths {

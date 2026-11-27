@@ -111,13 +111,7 @@ pub fn validation_schema(source: &str, document: &Path, explicit: &str) -> Resul
     if !path.is_file() {
         return Err(format!("XSD file not found: {}", path.display()));
     }
-    path.canonicalize()
-        .map(|canonical| {
-            // Windows' `\\?\C:\…` form is for the OS; tools and messages get `C:\…`.
-            PathBuf::from(
-                crate::php::remote::without_verbatim_prefix(&canonical.to_string_lossy()).as_ref(),
-            )
-        })
+    crate::canonicalize_plain(&path)
         .map_err(|error| format!("Cannot resolve XSD {}: {error}", path.display()))
 }
 

@@ -499,7 +499,11 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
     plan.file(format!("{app}/views.py"), view);
     if options.django_template_engine != TemplateEngine::None {
         plan.file(
-            Path::new(&options.django_templates_dir).join("index.html"),
+            // Plan paths are `/`-separated on every platform (`Path::join` would use `\`).
+            format!(
+                "{}/index.html",
+                options.django_templates_dir.trim_end_matches('/')
+            ),
             html("{{ message }}"),
         );
     }
@@ -534,7 +538,11 @@ fn flask(plan: &mut TemplatePlan, options: &TemplateOptions) -> Result<(), Strin
     let (imports, response) = if options.flask_template_engine == TemplateEngine::Jinja2 {
         relative(Path::new(&options.flask_templates_dir))?;
         plan.file(
-            Path::new(&options.flask_templates_dir).join("index.html"),
+            // Plan paths are `/`-separated on every platform (`Path::join` would use `\`).
+            format!(
+                "{}/index.html",
+                options.flask_templates_dir.trim_end_matches('/')
+            ),
             html("{{ message }}"),
         );
         (

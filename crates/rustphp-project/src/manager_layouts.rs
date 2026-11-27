@@ -400,7 +400,8 @@ mod tests {
         let config = temp.path().join("hatch-config.toml");
         std::fs::write(
             &config,
-            format!("[dirs.env]\nvirtual = \"{}\"\n", custom.display()),
+            // A TOML literal string: Windows paths contain backslashes.
+            format!("[dirs.env]\nvirtual = '{}'\n", custom.display()),
         )
         .unwrap();
         let mine_default = custom.join("my-hatch-proj/AbCd/my-hatch-proj");
