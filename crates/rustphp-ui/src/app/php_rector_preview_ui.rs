@@ -384,7 +384,7 @@ mod tests {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::copy(layered.join(name), target).unwrap();
         }
-        std::os::unix::fs::symlink(fixture.join("vendor"), root.join("vendor")).unwrap();
+        crate::symlink_dir_for_tests(fixture.join("vendor"), root.join("vendor")).unwrap();
         Some((dir, root))
     }
 
