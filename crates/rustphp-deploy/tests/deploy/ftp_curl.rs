@@ -388,7 +388,7 @@ fn ftp_transport_against_a_loopback_server() {
 
     // Uploads with URL-special names keep the modification time (MFMT); missing directories
     // are created; relative paths start at the login directory.
-    let names = [
+    let names: Vec<&str> = [
         "a b.py",
         "it's \"q\" $HOME.py",
         "x[1].py",
@@ -396,7 +396,11 @@ fn ftp_transport_against_a_loopback_server() {
         "semi;type=a.txt",
         "pct%41 #1.txt",
         "é ü.py",
-    ];
+    ]
+    .into_iter()
+    // Windows file names (the local sources and this server's files) cannot contain `"*?`.
+    .filter(|name| !cfg!(windows) || !name.contains(['"', '*', '?']))
+    .collect();
     let src = tmp.path().join("src");
     for (i, name) in names.iter().enumerate() {
         let local = src.join(name);
