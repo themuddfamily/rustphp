@@ -2345,7 +2345,7 @@ mod tests {
         let target = root.join("resources/js/components/Nav.vue");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "<template><nav /></template>").unwrap();
-        let target = target.canonicalize().unwrap();
+        let target = target.canonicalize_plain().unwrap();
         std::fs::write(
             root.join("vite.config.js"),
             "export default { resolve: { alias: { '@': '/resources/js' } } };",
@@ -2402,7 +2402,7 @@ mod tests {
         let target = root.join("resources/js/components/Foo.vue");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "<template><p /></template>").unwrap();
-        let target = target.canonicalize().unwrap();
+        let target = target.canonicalize_plain().unwrap();
         std::fs::write(
             root.join("vite.config.js"),
             "import laravel from 'laravel-vite-plugin';\nexport default { plugins: [laravel({ input: ['resources/js/app.js'] })], resolve: { alias: { '@components': path.resolve(__dirname, 'resources/js/components') } } };",

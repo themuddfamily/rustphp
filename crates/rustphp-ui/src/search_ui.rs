@@ -2,6 +2,8 @@
 //! Everywhere (roadmap §2.7, §1.4).
 
 use crate::a11y::DialogWindow;
+#[cfg(test)]
+use crate::plain_path::CanonicalizePlain as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2417,7 +2419,7 @@ mod tests {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 std::fs::write(p, text).unwrap();
             }
-            Self(dir.canonicalize().unwrap())
+            Self(dir.canonicalize_plain().unwrap())
         }
     }
 

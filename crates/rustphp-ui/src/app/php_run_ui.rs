@@ -229,7 +229,7 @@ impl IdeApp {
                 return;
             }
         };
-        let canonical = root.canonicalize().unwrap_or(root.clone());
+        let canonical = root.canonicalize_plain().unwrap_or(root.clone());
         let reuse = self.php_preview.as_mut().is_some_and(|server| {
             server.root == canonical && server.uses_runtime(&runtime, reload) && server.running()
         });

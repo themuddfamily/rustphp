@@ -18,6 +18,7 @@
 //! containers must run on the local Docker daemon; the IDE's listener must
 //! accept external connections from the container network.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_packages::composer::{ComposerAction, ComposerChoice, ComposerSettings};
 use rustphp_project::php::dev_environments::DevEnvironmentKind;
 
@@ -70,7 +71,7 @@ fn accept(kind: DevEnvironmentKind, variable: &str) {
         .map(PathBuf::from)
         .expect("RUSTPHP_CONTAINER_EXEC_HELPER=<built rustphp>");
     assert!(helper.is_absolute() && helper.is_file(), "{helper:?}");
-    let root = root.canonicalize().unwrap();
+    let root = root.canonicalize_plain().unwrap();
     assert!(root.join("composer.json").is_file() && root.join("index.php").is_file());
     let added = Added(vec![
         root.join("calc.php"),

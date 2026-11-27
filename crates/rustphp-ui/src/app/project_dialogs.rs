@@ -1093,7 +1093,9 @@ impl IdeApp {
             }
         }
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-        let root = root.canonicalize().map_err(|error| error.to_string())?;
+        let root = root
+            .canonicalize_plain()
+            .map_err(|error| error.to_string())?;
         if st.git_init {
             if let Some(file) = template
                 .files

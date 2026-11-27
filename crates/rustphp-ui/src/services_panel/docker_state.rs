@@ -1,4 +1,5 @@
 //! Docker admission and retained snapshot ownership, independent of tree visibility.
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_docker::{Capture, Snapshot, SnapshotTask};
 use rustphp_settings::trust::DirectoryIdentity;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ impl DockerState {
     /// revoking authority cancels, but never drops, the previously captured owner.
     pub fn set_admission(&mut self, allowed: bool, root: &Path) {
         let mut scope = if allowed {
-            root.canonicalize().ok().and_then(|canonical| {
+            root.canonicalize_plain().ok().and_then(|canonical| {
                 DirectoryIdentity::capture(&canonical)
                     .ok()
                     .map(|identity| Scope {
@@ -74,7 +75,7 @@ impl DockerState {
             program
         };
         self.admission.as_ref().is_some_and(|scope| {
-            root.canonicalize().is_ok_and(|root| {
+            root.canonicalize_plain().is_ok_and(|root| {
                 scope.root == root && scope.program == program && scope.identity.matches(&root)
             })
         })
@@ -207,7 +208,10 @@ mod tests {
     }
     #[test]
     fn regrant_after_revocation_is_a_new_admission_even_for_the_same_root() {
-        let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let root = std::env::current_dir()
+            .unwrap()
+            .canonicalize_plain()
+            .unwrap();
         let mut state = DockerState::default();
         state.set_admission(true, &root);
         let original = state.admission.clone().unwrap();

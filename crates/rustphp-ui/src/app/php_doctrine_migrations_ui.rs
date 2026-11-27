@@ -67,14 +67,14 @@ impl IdeApp {
             .as_ref()
             .ok_or("Open a project to use Doctrine migrations")?
             .root
-            .canonicalize()
+            .canonicalize_plain()
             .map_err(|e| e.to_string())?;
         let console = rustphp_run::php::symfony::SymfonySettings::load(&root).console_path(&root);
         let mut overlays = Overlays::new();
         for tab in &self.tabs {
             if tab.state.doc.is_modified() {
                 if let Some(path) = &tab.state.path {
-                    let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let path = path.canonicalize_plain().unwrap_or_else(|_| path.clone());
                     if path.starts_with(&root) {
                         overlays.insert(path, tab.state.doc.text());
                     }

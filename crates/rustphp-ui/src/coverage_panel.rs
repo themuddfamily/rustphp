@@ -3,6 +3,7 @@
 //! gutter), Clear, Import (`.coverage`, `coverage.json`, Cobertura XML) and
 //! the coverage.py HTML report.
 
+use crate::plain_path::CanonicalizePlain as _;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -422,7 +423,7 @@ impl CoveragePanel {
         let Some(report) = &self.report else {
             return Vec::new();
         };
-        let canon = path.canonicalize().ok();
+        let canon = path.canonicalize_plain().ok();
         let Some(f) = report
             .file(path)
             .or_else(|| canon.as_deref().and_then(|c| report.file(c)))

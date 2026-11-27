@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn keyword_quick_documentation_and_function_links_in_the_editor() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let source = "<?php\nforeach ($a as $b) {\n    echo strlen($b);\n}\n";
         std::fs::write(root.join("a.php"), source).unwrap();
         let mut app = IdeApp::new(

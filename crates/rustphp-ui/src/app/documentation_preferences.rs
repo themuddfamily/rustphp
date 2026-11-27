@@ -147,7 +147,7 @@ mod php_only_tests {
     #[test]
     fn settings_page_preferences_do_not_change_phpdoc_quick_documentation() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().canonicalize().unwrap();
+        let path = root.path().canonicalize_plain().unwrap();
         let mut settings = Settings::default();
         settings.documentation.projects.insert(
             path.clone(),
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn project_docstring_style_and_doc_analysis_policy_apply_to_real_consumers() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("module.py");
         let source = "def f(value):\n    return value\n";
         std::fs::write(&path, source).unwrap();

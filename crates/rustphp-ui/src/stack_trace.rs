@@ -3,6 +3,7 @@
 //! exception traces (`#0 /path/file.php(12): Foo->bar()`, `#1 {main}`) and
 //! text copied from Laravel (Ignition / `storage/logs`) and Symfony error
 //! pages (`at Foo->bar() in /path/file.php (line 12)`, `file.php:12`).
+use crate::plain_path::CanonicalizePlain as _;
 use std::path::{Path, PathBuf};
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_LINES: usize = 20_000;
@@ -488,7 +489,9 @@ pub fn resolve(
     matches.dedup();
     // Distinct lexical paths to the same actual file are one exact source.
     let mut canonical = std::collections::BTreeSet::new();
-    matches.retain(|path| canonical.insert(path.canonicalize().unwrap_or_else(|_| path.clone())));
+    matches.retain(|path| {
+        canonical.insert(path.canonicalize_plain().unwrap_or_else(|_| path.clone()))
+    });
     match matches.len() {
         0 => Resolution::Unavailable,
         1 => Resolution::Exact(matches.remove(0)),
@@ -527,7 +530,7 @@ pub fn resolve_with_php_mappings(
                 paths.sort();
                 let mut canonical = std::collections::BTreeSet::new();
                 paths.retain(|path| {
-                    canonical.insert(path.canonicalize().unwrap_or_else(|_| path.clone()))
+                    canonical.insert(path.canonicalize_plain().unwrap_or_else(|_| path.clone()))
                 });
                 match paths.len() {
                     1 => return Resolution::Exact(paths.remove(0)),

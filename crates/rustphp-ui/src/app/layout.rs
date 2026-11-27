@@ -1395,7 +1395,7 @@ mod tests {
                 .join(format!("rustphp-layout-test-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Self(dir.canonicalize().unwrap())
+            Self(dir.canonicalize_plain().unwrap())
         }
 
         fn path(&self) -> &Path {

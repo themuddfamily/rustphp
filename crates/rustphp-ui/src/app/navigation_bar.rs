@@ -694,7 +694,7 @@ mod tests {
             for file in ["main.php", "sibling.php", "pkg/child.php"] {
                 std::fs::write(root.join(file), "<?php $value = 1;\n").unwrap();
             }
-            Self(root.canonicalize().unwrap())
+            Self(root.canonicalize_plain().unwrap())
         }
         fn app(&self) -> IdeApp {
             let mut app = IdeApp::new(Settings::default(), None);

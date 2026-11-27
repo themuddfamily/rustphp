@@ -706,7 +706,7 @@ mod tests {
                 std::env::temp_dir().join(format!("rustphp-index-test-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Self(dir.canonicalize().unwrap())
+            Self(dir.canonicalize_plain().unwrap())
         }
 
         fn path(&self) -> &Path {
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn files_created_in_a_content_root_reach_the_file_list() {
         let dir = Scratch::new();
-        let base = dir.path().canonicalize().unwrap();
+        let base = dir.path().canonicalize_plain().unwrap();
         let (root, shared) = (base.join("app"), base.join("shared"));
         std::fs::create_dir_all(root.join(".rustphp")).unwrap();
         std::fs::create_dir_all(shared.join("pkg")).unwrap();
@@ -824,7 +824,7 @@ mod tests {
     #[test]
     fn the_list_is_not_trusted_when_changes_may_be_missed() {
         let dir = Scratch::new();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
         let mut app = app_with_project(&root);
         let scope = app.project_scope().unwrap();
@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn switching_back_to_the_window_and_explicit_refreshes_rebuild_the_list() {
         let dir = Scratch::new();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
         let mut app = app_with_project(&root);
         let ctx = egui::Context::default();

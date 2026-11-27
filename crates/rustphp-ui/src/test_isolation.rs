@@ -4,6 +4,11 @@
 //! `Settings::save` and index write of a test stays private; the directory is
 //! removed when the test process exits. A test, or the
 //! caller of `cargo test`, that sets `RUSTPHP_CONFIG_DIR` explicitly keeps it.
+//!
+//! The same initializer points the temp directory at its canonical spelling, so
+//! `tempfile::tempdir()` paths equal the canonical paths the app stores for opened
+//! files and project roots. Windows runners set `TEMP` to an 8.3 short name
+//! (`C:\Users\RUNNER~1\...`) and macOS uses `/var`, an alias of `/private/var`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +49,28 @@ fn remove_stale(root: &Path) {
     }
 }
 
+/// Sets the temp directory variables to the canonical (ordinary-spelling) temp directory.
+fn canonical_temp_dir() {
+    let temp = std::env::temp_dir();
+    let Ok(canonical) = crate::plain_path::canonicalize(&temp) else {
+        return;
+    };
+    if canonical == temp {
+        return;
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["TMP", "TEMP"]
+    } else {
+        &["TMPDIR"]
+    };
+    for name in names {
+        std::env::set_var(name, &canonical);
+    }
+}
+
 extern "C" fn isolate_config_dir() {
+    // Runs before `main`, while the process is still single-threaded.
+    canonical_temp_dir();
     if std::env::var_os("RUSTPHP_CONFIG_DIR").is_some_and(|d| !d.is_empty()) {
         return;
     }
@@ -77,6 +103,15 @@ extern "C" fn remove_own_config_dir() {
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
 #[cfg_attr(windows, link_section = ".CRT$XCU")]
 static ISOLATE_CONFIG_DIR: extern "C" fn() = isolate_config_dir;
+
+#[test]
+fn temp_directories_are_canonical() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        crate::plain_path::canonicalize(dir.path()).unwrap(),
+        dir.path()
+    );
+}
 
 #[test]
 fn settings_saves_go_to_a_private_directory_by_default() {

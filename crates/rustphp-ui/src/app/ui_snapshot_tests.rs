@@ -3,6 +3,7 @@
 //! Goldens live in qa/goldens/ui; they are generated at the verification stage.
 use super::settings_ui::SettingsPage;
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use crate::theme::UiTheme;
 use crate::ui_snapshot::Harness;
 
@@ -107,7 +108,7 @@ fn bare_app() -> IdeApp {
 fn harness(name: &str, size: Vec2, app: &IdeApp, fixture: Option<&ProjectFixture>) -> Harness {
     let mut harness = Harness::new(name, size, &app.theme);
     if let Some(fixture) = fixture {
-        if let Ok(canonical) = fixture.root.canonicalize() {
+        if let Ok(canonical) = fixture.root.canonicalize_plain() {
             harness.replace(canonical.to_string_lossy(), "$PROJECT");
         }
         harness.replace(fixture.root.to_string_lossy(), "$PROJECT");

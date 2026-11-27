@@ -870,7 +870,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let name = "Composer test interpreter 901";
         let mut settings = PhpProjectSettings::default();
         settings.interpreter = Some(name.into());
@@ -952,7 +952,7 @@ mod tests {
     #[test]
     fn composer_script_gutter_respects_saved_remote_choice_without_local_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let manifest = root.join("composer.json");
         std::fs::write(&manifest, "{\"scripts\":{\"test\":\"phpunit\"}}").unwrap();
         composer::ComposerSettings {
@@ -977,7 +977,7 @@ mod tests {
     #[test]
     fn composer_script_gutter_never_runs_on_unsupported_modes() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let manifest = root.join("composer.json");
         std::fs::write(&manifest, "{\"scripts\":{\"test\":\"phpunit\"}}").unwrap();
         let mut settings = Settings::default();
@@ -1019,7 +1019,7 @@ mod tests {
     fn untrusted_projects_never_run_composer_from_any_path() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let marker = root.join("ran");
         let manifest = root.join("composer.json");
         std::fs::write(
@@ -1174,7 +1174,7 @@ mod tests {
         use rustphp_project::php::{DockerTarget, PhpInterpreter, PhpTarget};
 
         let project = tempfile::tempdir().unwrap();
-        let root = project.path().canonicalize().unwrap();
+        let root = project.path().canonicalize_plain().unwrap();
         let phar = root.join("composer.phar");
         std::fs::write(&phar, "<?php echo getcwd(), '|', implode('|', $argv);").unwrap();
         let executable = composer::ComposerExecutable::Interpreter {
@@ -1251,7 +1251,7 @@ mod prepared_composer_tests {
     #[test]
     fn composer_rerun_rebuilds_current_launcher_instead_of_reusing_credential_environment() {
         let scratch = tempfile::tempdir().unwrap();
-        let root = scratch.path().canonicalize().unwrap();
+        let root = scratch.path().canonicalize_plain().unwrap();
         std::fs::write(root.join("composer.json"), "{}").unwrap();
         let first = root.join("first-composer");
         let second = root.join("second-composer");
