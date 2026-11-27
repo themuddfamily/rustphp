@@ -454,7 +454,9 @@ pub(super) struct RemoteRelay {
     worker: Option<std::thread::JoinHandle<()>>,
     reader: Option<std::thread::JoinHandle<()>>,
     stderr_reader: Option<std::thread::JoinHandle<()>>,
+    // Read by the Unix-only target supervisor tests.
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     target: serde_json::Value,
 }
 
@@ -1348,6 +1350,7 @@ mod tests {
         Some((php, dir, root, temporary))
     }
 
+    #[cfg(unix)]
     fn fixture_http(port: u16, path: &str) -> Vec<u8> {
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
