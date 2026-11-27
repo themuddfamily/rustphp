@@ -10,8 +10,8 @@
 #   --out DIR         output directory (default: <target dir>/appimage)
 #
 # Steps: build -> assemble DIR/RustPHP.AppDir (AppRun, rustphp.desktop, rustphp.svg,
-# .DirIcon, usr/bin/rustphp, usr/share/applications, usr/share/icons, the AppStream
-# metadata in usr/share/metainfo) -> find appimagetool ($APPIMAGETOOL, then PATH, then a
+# .DirIcon, usr/bin/rustphp, usr/share/applications, usr/share/icons, usr/share/mime/packages,
+# the AppStream metadata in usr/share/metainfo) -> find appimagetool ($APPIMAGETOOL, then PATH, then a
 # copy downloaded once into <target dir>/appimagetool) -> DIR/RustPHP-<version>-<arch>.AppImage for the host
 # architecture or the --target one.
 #
@@ -102,6 +102,10 @@ install -m 644 packaging/linux/rustphp.desktop "$APPDIR/usr/share/applications/r
 install -m 644 packaging/linux/rustphp.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustphp.svg"
 cp -R packaging/linux/icons/hicolor/. "$APPDIR/usr/share/icons/hicolor/"
 install -m 755 packaging/linux/pstorm "$APPDIR/usr/bin/pstorm"
+# The MIME types the desktop file names (.phtml, .blade.php, .twig, composer.json), as the
+# deb/rpm/tar/Snap/Flatpak packages ship them; desktop integrators (appimaged, AppImageLauncher)
+# register usr/share/mime/packages from the AppImage.
+install -Dm644 packaging/linux/rustphp-mime.xml "$APPDIR/usr/share/mime/packages/rustphp.xml"
 # AppStream metadata for AppImage catalogs (its launchable is rustphp.desktop).
 install -m 644 packaging/linux/dev.rustphp.RustPHP.metainfo.xml "$APPDIR/usr/share/metainfo/dev.rustphp.RustPHP.metainfo.xml"
 # appimagetool wants the desktop file, and the icon named by its Icon= key, in the AppDir root.
