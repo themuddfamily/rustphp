@@ -747,8 +747,9 @@ mod tests {
         ));
     }
 
-    /// `RUSTPHP_VAGRANT_ACCEPTANCE=1`: a real `vagrant up --provider=docker`
-    /// machine (see `vagrant_acceptance`) is probed through `vagrant ssh -c`
+    /// `RUSTPHP_VAGRANT_ACCEPTANCE=1`: a real Vagrant machine (docker provider, or a
+    /// libvirt/KVM VM with `RUSTPHP_VAGRANT_PROVIDER=libvirt`; see `vagrant_acceptance`)
+    /// is probed through `vagrant ssh -c`
     /// (version, ini files, Xdebug, `-d` options), and scripts in the project
     /// run at their `/vagrant` paths, including from a mapped subdirectory.
     #[test]
@@ -782,14 +783,11 @@ mod tests {
         assert!(info.version.starts_with("8.3."), "{info:?}");
         assert_eq!(info.sapi, "cli");
         assert!(info.has_extension("json"));
-        assert_eq!(
-            info.ini_scan_dir.as_deref(),
-            Some("/usr/local/etc/php/conf.d")
-        );
+        assert_eq!(info.ini_scan_dir.as_deref(), Some(machine.ini_scan_dir()));
         assert!(
             info.ini_scanned
                 .iter()
-                .any(|file| file.ends_with("docker-php-ext-xdebug.ini")),
+                .any(|file| file.ends_with(machine.xdebug_ini())),
             "{info:?}"
         );
         let xdebug = info.xdebug.as_ref().expect("Xdebug in the box");

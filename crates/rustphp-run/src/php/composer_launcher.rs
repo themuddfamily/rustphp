@@ -177,4 +177,74 @@ mod tests {
             .unwrap_err()
             .contains("path mapping"));
     }
+
+    /// `RUSTPHP_VAGRANT_ACCEPTANCE=1 RUSTPHP_VAGRANT_PROVIDER=libvirt` (see
+    /// `rustphp_project::php::vagrant_acceptance`): Composer runs inside a real libvirt VM
+    /// through the Vagrant interpreter (`PhpLauncher::command`, as the Composer tool window
+    /// does). `composer install` writes `vendor/` through `/vagrant` into the project, and
+    /// the generated autoloader then loads a project class in the guest.
+    #[test]
+    fn real_vagrant_libvirt_composer_install_writes_the_project_autoloader() {
+        use rustphp_project::php::vagrant_acceptance::{Provider, VagrantAcceptance};
+        if !VagrantAcceptance::enabled() || Provider::from_env() != Provider::Libvirt {
+            return;
+        }
+        let base = std::env::var_os("RUSTPHP_DOCKER_SCRATCH")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("vagrant-composer-")
+            .tempdir_in(&base)
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"name":"acme/app","autoload":{"psr-4":{"App\\":"src/"}},"require":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/Greeter.php"),
+            "<?php\nnamespace App;\nfinal class Greeter { public function hi(): string { return 'hi from ' . PHP_OS; } }\n",
+        )
+        .unwrap();
+        let machine = VagrantAcceptance::up(&root).unwrap();
+        let launcher = InterpreterLauncher::new(machine.interpreter("Vagrant PHP"), &root);
+        let run = |program: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let output = launcher
+                .command(program, &args, &root)
+                .unwrap()
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{program} {args:?}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        assert!(run("composer", &["--version"]).contains("Composer"));
+        run(
+            "composer",
+            &["install", "--no-interaction", "--no-progress"],
+        );
+        assert!(
+            root.join("vendor/autoload.php").is_file(),
+            "autoloader in the project"
+        );
+        assert_eq!(
+            run(
+                "php",
+                &[
+                    "-r",
+                    "require 'vendor/autoload.php'; echo (new App\\Greeter)->hi();"
+                ]
+            ),
+            "hi from Linux"
+        );
+        drop(machine);
+    }
 }
