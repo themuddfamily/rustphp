@@ -2,7 +2,9 @@
 
 use crate::common;
 
-use common::{example_dir, write_files, write_plugin, write_tool_plugin};
+#[cfg(unix)]
+use common::write_files;
+use common::{example_dir, write_plugin, write_tool_plugin};
 use rustphp_highlight::{HighlightTag, Rgb};
 use rustphp_plugins::{validate_plugin_dir, PluginError, PluginManifest};
 use rustphp_templates::TemplateContext;

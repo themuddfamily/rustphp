@@ -1295,6 +1295,14 @@ fn load_journal(store: &WindowSessionStore) -> Result<Journal, RestoreError> {
     })
 }
 struct JournalLock {
+    /// Holds the lock until the guard is dropped; read only by the Unix inode check.
+    #[cfg_attr(
+        not(unix),
+        expect(
+            dead_code,
+            reason = "held for its lock; only Unix compares its identity"
+        )
+    )]
     file: ipc::FileLease,
     path: PathBuf,
 }

@@ -280,6 +280,7 @@ fn linux_threads() -> Option<String> {
 
 /// `name[state]` per thread; threads of a pool (same name up to a numeric
 /// suffix, same state) are counted: `llvmpipe-*[S]×32 rustphp[R] task-7[D]`.
+#[cfg(target_os = "linux")]
 fn summarize_threads(threads: Vec<(String, String)>) -> String {
     let mut groups: std::collections::BTreeMap<(String, String), Vec<String>> =
         std::collections::BTreeMap::new();
@@ -392,6 +393,7 @@ mod tests {
         assert_eq!(stats.record(3, t0 + FrameStats::WINDOW), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn thread_summaries_count_pools() {
         let t = |n: &str, s: &str| (n.to_string(), s.to_string());
