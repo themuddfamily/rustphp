@@ -51,8 +51,37 @@ pub struct Vfs {
     state: Mutex<State>,
 }
 /// Canonicalize existing ancestors, including aliases, then normalize missing suffixes.
+/// On Windows the result uses the ordinary spelling (`C:\x`, `\\server\share\x`), not the
+/// verbatim `\\?\C:\x` that `canonicalize` returns, so normalized paths compare equal to
+/// paths from editors, URIs and settings.
 pub fn normalize_path(path: &Path) -> PathBuf {
-    normalize_path_inner(path, 0)
+    without_verbatim_prefix(normalize_path_inner(path, 0))
+}
+
+/// `\\?\C:\x` → `C:\x` and `\\?\UNC\server\share\x` → `\\server\share\x` (Windows; other
+/// paths unchanged). The standard library adds the verbatim form back where long paths
+/// need it.
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let plain = match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => format!("{}:", drive as char),
+                Prefix::VerbatimUNC(server, share) => format!(
+                    r"\\{}\{}",
+                    server.to_string_lossy(),
+                    share.to_string_lossy()
+                ),
+                _ => return path,
+            };
+            let mut out = PathBuf::from(plain);
+            out.extend(components);
+            return out;
+        }
+    }
+    path
 }
 fn normalize_path_inner(path: &Path, depth: usize) -> PathBuf {
     let absolute = if path.is_absolute() {
@@ -290,6 +319,31 @@ impl Vfs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn normalized_paths_use_the_ordinary_windows_spelling() {
+        use super::{normalize_path, without_verbatim_prefix};
+        use std::path::PathBuf;
+        let normalized = normalize_path(&std::env::temp_dir());
+        assert!(
+            !normalized.to_string_lossy().starts_with(r"\\?\"),
+            "{normalized:?}"
+        );
+        assert_eq!(normalize_path(&normalized), normalized);
+        if cfg!(windows) {
+            assert_eq!(
+                without_verbatim_prefix(PathBuf::from(r"\\?\C:\work\app")),
+                PathBuf::from(r"C:\work\app")
+            );
+            assert_eq!(
+                without_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\x")),
+                PathBuf::from(r"\\server\share\x")
+            );
+        } else {
+            let unix = PathBuf::from("/work/app");
+            assert_eq!(without_verbatim_prefix(unix.clone()), unix);
+        }
+    }
+
     use super::*;
     #[test]
     fn clearing_disk_snapshots_preserves_file_identity_and_live_bytes() {

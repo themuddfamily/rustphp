@@ -371,11 +371,21 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// The environment's interpreter in the platform layout (`Scripts\python.exe` on Windows).
+    fn python_in(dir: &Path) -> PathBuf {
+        if cfg!(windows) {
+            dir.join("Scripts").join("python.exe")
+        } else {
+            dir.join("bin").join("python")
+        }
+    }
+
     fn venv(dir: &Path) -> PathBuf {
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let python = python_in(dir);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(dir.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-        std::fs::write(dir.join("bin/python"), "").unwrap();
-        dir.join("bin/python")
+        std::fs::write(&python, "").unwrap();
+        python
     }
 
     #[test]
@@ -445,7 +455,7 @@ mod tests {
         let kind = |p: &Path| {
             found
                 .iter()
-                .find(|(q, _)| q == &p.join("bin/python"))
+                .find(|(q, _)| q == &python_in(p))
                 .map(|(_, k)| k.as_str())
         };
         assert_eq!(kind(&mine_default), Some("hatch venv"));
