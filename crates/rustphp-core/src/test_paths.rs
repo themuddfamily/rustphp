@@ -19,6 +19,15 @@ pub fn abs_str(posix: &str) -> String {
     abs(posix).to_string_lossy().into_owned()
 }
 
+/// The system temporary directory in canonical, ordinary spelling. Windows runners set
+/// `TEMP` to an 8.3 short name (`C:\Users\RUNNER~1\…`) that canonical product paths
+/// never match; create test directories under this (`tempfile::tempdir_in`) when
+/// expected paths are compared with canonicalized product output.
+pub fn canonical_temp_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    crate::vfs::canonicalize_plain(&temp).unwrap_or(temp)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -26,5 +35,7 @@ mod tests {
         assert!(super::abs("/work/a.php").is_absolute());
         assert!(super::abs("/").is_absolute());
         assert!(super::abs_str("/work/a.php").ends_with("a.php"));
+        let temp = super::canonical_temp_dir();
+        assert_eq!(crate::vfs::canonicalize_plain(&temp).unwrap(), temp);
     }
 }
