@@ -68,9 +68,23 @@ fn canonical_temp_dir() {
     }
 }
 
+/// Git repositories the tests create keep the bytes the tests write: Git for
+/// Windows (and GitHub's Windows runners) default to `core.autocrlf=true`, which
+/// rewrites checked-out, applied and committed text. Command-line-level
+/// configuration (`GIT_CONFIG_COUNT`) overrides system and global files.
+fn hermetic_git_line_endings() {
+    if std::env::var_os("GIT_CONFIG_COUNT").is_some() {
+        return;
+    }
+    std::env::set_var("GIT_CONFIG_COUNT", "1");
+    std::env::set_var("GIT_CONFIG_KEY_0", "core.autocrlf");
+    std::env::set_var("GIT_CONFIG_VALUE_0", "false");
+}
+
 extern "C" fn isolate_config_dir() {
     // Runs before `main`, while the process is still single-threaded.
     canonical_temp_dir();
+    hermetic_git_line_endings();
     if std::env::var_os("RUSTPHP_CONFIG_DIR").is_some_and(|d| !d.is_empty()) {
         return;
     }

@@ -191,7 +191,11 @@ fn native_html_save_payload_survives_automatic_completion_and_real_frame_batchin
         assert!(app.save_tab(index));
         assert_eq!(
             std::fs::read_to_string(app.tabs[index].state.path.as_ref().unwrap()).unwrap(),
-            format!("{NATIVE_HTML_SAVE_PAYLOAD}\n"),
+            // A new empty file has no line separator yet: it saves with the platform's.
+            format!(
+                "{NATIVE_HTML_SAVE_PAYLOAD}{}",
+                rustphp_text::LineEnding::platform().as_str()
+            ),
             "actual Save must publish the typed bytes plus its configured final newline"
         );
     }
