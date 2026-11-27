@@ -713,6 +713,8 @@ pub fn defaults(location: &str) -> Vec<Entry> {
         _ => Vec::new(),
     };
     #[cfg(target_os = "macos")]
+    let mut actions = actions;
+    #[cfg(target_os = "macos")]
     if location == "main.window" {
         actions.insert(0, Action::MergeAllProjectWindows);
     }
