@@ -2092,14 +2092,15 @@ mod tests {
 
     #[test]
     fn add_form_builds_each_target() {
-        let root = Path::new("/home/u/app");
+        use crate::plain_path::test_paths::{abs, abs_str};
+        let root = &abs("/home/u/app");
         let local = AddForm {
-            php: "/usr/bin/php8.4".into(),
+            php: abs_str("/usr/bin/php8.4"),
             ..Default::default()
         };
         let built = local.build(root).unwrap();
         assert_eq!(built.target, PhpTarget::Local);
-        assert_eq!(built.name, "PHP (/usr/bin/php8.4)");
+        assert_eq!(built.name, format!("PHP ({})", abs_str("/usr/bin/php8.4")));
         let compose = AddForm {
             kind: AddKind::Compose,
             target: "app".into(),
@@ -2172,7 +2173,11 @@ mod tests {
         assert!(docker.build(root).is_err(), "an image is required");
         let docker = AddForm {
             target: "php:8.3-cli".into(),
-            volumes: " /home/u/app:/srv/app:ro\n\n /home/u/shared:/srv/shared ".into(),
+            volumes: format!(
+                " {}:/srv/app:ro\n\n {}:/srv/shared ",
+                abs_str("/home/u/app"),
+                abs_str("/home/u/shared")
+            ),
             ..docker
         };
         let built = docker.build(root).unwrap();
@@ -2190,8 +2195,8 @@ mod tests {
         assert_eq!(
             target.volumes,
             [
-                "/home/u/app:/srv/app:ro".to_string(),
-                "/home/u/shared:/srv/shared".to_string()
+                format!("{}:/srv/app:ro", abs_str("/home/u/app")),
+                format!("{}:/srv/shared", abs_str("/home/u/shared"))
             ]
         );
         let invalid = AddForm {

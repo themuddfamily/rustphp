@@ -1,6 +1,7 @@
 //! Genuine scientific producers, followed by the existing App publication routes.
 //! Run alone with an explicitly admitted SDK; no fixture installs dependencies.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_notebook::{Cell, CellRunner, Connection, KernelState, Notebook, Output};
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,7 @@ impl Fixture {
             std::env::var("RUSTPHP_SCIENTIFIC_PYTHON_SHA256").unwrap()
         );
         let temporary = PathBuf::from(std::env::var_os("TMPDIR").unwrap())
-            .canonicalize()
+            .canonicalize_plain()
             .unwrap();
         for name in [
             "RUSTPHP_CONFIG_DIR",
@@ -42,7 +43,7 @@ impl Fixture {
             let path = PathBuf::from(std::env::var_os(name).expect(name));
             assert!(path.is_absolute() && path.starts_with(&temporary));
             std::fs::create_dir_all(&path).unwrap();
-            assert!(path.canonicalize().unwrap().starts_with(&temporary));
+            assert!(path.canonicalize_plain().unwrap().starts_with(&temporary));
         }
         let root = tempfile::Builder::new()
             .prefix("scientific-λ-")

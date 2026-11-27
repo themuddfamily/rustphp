@@ -1,5 +1,6 @@
 //! Real painted fenced-Python action, selected SDK and captured editor source.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use std::time::{Duration, Instant};
 
 struct Fixture {
@@ -109,7 +110,9 @@ fn configured_markdown_fenced_python_runs_selected_sdk_and_current_snapshot() {
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     assert_eq!(hash, required("RUSTPHP_MARKDOWN_PYTHON_SHA256"));
-    let temporary = PathBuf::from(required("TMPDIR")).canonicalize().unwrap();
+    let temporary = PathBuf::from(required("TMPDIR"))
+        .canonicalize_plain()
+        .unwrap();
     for name in [
         "RUSTPHP_CONFIG_DIR",
         "RUSTPHP_SYSTEM_DIR",
@@ -118,7 +121,7 @@ fn configured_markdown_fenced_python_runs_selected_sdk_and_current_snapshot() {
         let path = PathBuf::from(required(name));
         assert!(path.is_absolute() && path.starts_with(&temporary));
         std::fs::create_dir_all(&path).unwrap();
-        assert!(path.canonicalize().unwrap().starts_with(&temporary));
+        assert!(path.canonicalize_plain().unwrap().starts_with(&temporary));
     }
     let directory = tempfile::Builder::new()
         .prefix("markdown python π ")

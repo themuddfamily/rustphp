@@ -372,7 +372,7 @@ mod tests {
             .prefix("qt-rector-")
             .tempdir_in(&fixture)
             .unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let layered = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../rustphp-run/tests/fixtures/php_quality/project");
         for name in [

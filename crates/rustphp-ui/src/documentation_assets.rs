@@ -1,4 +1,5 @@
 //! Bounded local documentation images. No remote fetches or file handlers.
+use crate::plain_path::CanonicalizePlain as _;
 use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -19,8 +20,8 @@ pub fn local_path(source: &Path, target: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let root = source.parent()?.canonicalize().ok()?;
-    let path = root.join(target).canonicalize().ok()?;
+    let root = source.parent()?.canonicalize_plain().ok()?;
+    let path = root.join(target).canonicalize_plain().ok()?;
     path.starts_with(root).then_some(path)
 }
 pub fn texture(ctx: &egui::Context, source: &Path, target: &str) -> Option<egui::TextureHandle> {

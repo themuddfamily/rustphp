@@ -2,6 +2,7 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_analysis::intentions::import_actions::{self, ImportRequest};
 
 pub(super) struct ImportDialog {
@@ -78,7 +79,9 @@ impl IdeApp {
             return Err("Module destination is outside the project".into());
         }
         let parent = path.parent().ok_or("Module has no parent directory")?;
-        let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+        let canonical_root = root
+            .canonicalize_plain()
+            .map_err(|error| error.to_string())?;
         // Validate every existing ancestor BEFORE any filesystem mutation. A
         // project-relative spelling must not traverse a symlink outside it.
         let mut current = root.clone();
@@ -90,7 +93,9 @@ impl IdeApp {
             current.push(component);
             match std::fs::symlink_metadata(&current) {
                 Ok(_) => {
-                    let resolved = current.canonicalize().map_err(|error| error.to_string())?;
+                    let resolved = current
+                        .canonicalize_plain()
+                        .map_err(|error| error.to_string())?;
                     if !resolved.starts_with(&canonical_root) || !resolved.is_dir() {
                         return Err(
                             "Module parent resolves outside the project or is not a directory"

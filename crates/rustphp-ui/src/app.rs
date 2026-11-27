@@ -68,6 +68,7 @@ mod php_only_regex_check_tests {
 }
 
 use crate::a11y::DialogWindow;
+use crate::plain_path::CanonicalizePlain as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1763,7 +1764,9 @@ impl IdeApp {
         root: &Path,
         prepared: Option<startup_restore::PreparedStartupProject>,
     ) {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let root = root
+            .canonicalize_plain()
+            .unwrap_or_else(|_| root.to_path_buf());
         // Unsaved edits are saved first; edits that cannot be saved stop the switch.
         if !self.save_before_switching(&root) {
             return;
@@ -2134,7 +2137,9 @@ impl IdeApp {
             self.open_virtual(path);
             return;
         }
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = path
+            .canonicalize_plain()
+            .unwrap_or_else(|_| path.to_path_buf());
         if let Some(i) = self
             .tabs
             .iter()

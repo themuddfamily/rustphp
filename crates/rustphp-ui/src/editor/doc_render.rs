@@ -18,6 +18,7 @@
 //! literal so they follow edits), lays the blocks out with egui and hit-tests
 //! clicks on them.
 
+use crate::plain_path::CanonicalizePlain as _;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -907,7 +908,7 @@ pub fn opens_read_only(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf])
         return false;
     }
     let mut all_roots = roots.to_vec();
-    all_roots.extend(roots.iter().filter_map(|r| r.canonicalize().ok()));
+    all_roots.extend(roots.iter().filter_map(|r| r.canonicalize_plain().ok()));
     is_library_file(path, search_paths, &all_roots)
 }
 

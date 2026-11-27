@@ -2,6 +2,7 @@
 //! action, captured RunPanel process and guarded publication. No fake executable,
 //! GUI, network resource or extra PDF engine. Run this one ignored selector alone.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use std::{
     io::Read,
     time::{Duration, Instant},
@@ -54,7 +55,7 @@ impl Fixture {
         );
         let temporary = PathBuf::from(required("TMPDIR"));
         assert!(temporary.is_absolute() && temporary.is_dir());
-        let temporary = temporary.canonicalize().unwrap();
+        let temporary = temporary.canonicalize_plain().unwrap();
         // Markdown snapshots use Settings::config_dir(). App settings/cache/log
         // authority must therefore be isolated before constructing the App.
         for name in [
@@ -65,7 +66,7 @@ impl Fixture {
             let path = PathBuf::from(required(name));
             assert!(path.is_absolute() && path.starts_with(&temporary));
             std::fs::create_dir_all(&path).unwrap();
-            assert!(path.canonicalize().unwrap().starts_with(&temporary));
+            assert!(path.canonicalize_plain().unwrap().starts_with(&temporary));
         }
         let pandoc = PathBuf::from(required("RUSTPHP_TEST_PANDOC"));
         assert!(pandoc.is_absolute() && pandoc.is_file());

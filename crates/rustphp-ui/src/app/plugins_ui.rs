@@ -852,9 +852,9 @@ fn plugin_details(
             .button(format!("View screenshot {}", index + 1))
             .clicked()
         {
-            if let Ok(path) = p.dir.join(screenshot).canonicalize() {
+            if let Ok(path) = p.dir.join(screenshot).canonicalize_plain() {
                 if p.dir
-                    .canonicalize()
+                    .canonicalize_plain()
                     .is_ok_and(|root| path.starts_with(root))
                 {
                     requests.push(Request::OpenScreenshot(path));

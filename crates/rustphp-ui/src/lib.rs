@@ -79,6 +79,7 @@ pub mod parsed_field;
 mod performance_trace;
 pub mod php_console_panel;
 pub mod php_index;
+mod plain_path;
 pub mod plugin_host;
 pub mod profiler_panel;
 pub mod progress_ui;

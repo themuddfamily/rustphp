@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn actual_flags_off_project_publishes_and_readonly_override_navigates() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("main.py");
         let source="class Base:\n    def work(self):\n        return 1\nclass Child(Base):\n    def work(self):\n        return 2\n";
         std::fs::write(&path, source).unwrap();
@@ -571,7 +571,7 @@ mod tests {
     fn initial_readonly_open_uses_normal_analysis_lifecycle_and_worker_snapshot() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("main.py");
         let source="class Base:\n    def work(self):\n        return 1\nclass Child(Base):\n    def work(self):\n        return 2\n";
         std::fs::write(&path, source).unwrap();

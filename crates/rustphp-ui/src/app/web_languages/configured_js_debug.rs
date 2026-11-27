@@ -1,5 +1,6 @@
 //! Real Node + Microsoft js-debug TCP server through the production Web Debug route.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_debug::DebugState;
 use std::time::{Duration, Instant};
 
@@ -121,7 +122,7 @@ fn configured_web_debug_launch_hits_real_node_breakpoint_variables_continue_and_
         std::env::var_os("RUSTPHP_CONFIG_DIR").expect("explicit private profile required"),
     );
     let canonical_config = config
-        .canonicalize()
+        .canonicalize_plain()
         .expect("private profile must already exist");
     assert!(
         config.is_absolute()

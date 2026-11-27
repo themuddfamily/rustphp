@@ -83,8 +83,8 @@ impl IdeApp {
                     !interpreter.target.is_remote()
                         && which::which(&interpreter.php)
                             .ok()
-                            .and_then(|path| path.canonicalize().ok())
-                            == resolved.canonicalize().ok()
+                            .and_then(|path| path.canonicalize_plain().ok())
+                            == resolved.canonicalize_plain().ok()
                 })
                 .collect();
             if matches.len() > 1 {

@@ -407,7 +407,7 @@ impl IdeApp {
         if !self.save_all() {
             return Err("Save or close the modified files first".into());
         }
-        let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+        let folder = folder.canonicalize_plain().map_err(|e| e.to_string())?;
         if let Some(server) =
             rustphp_deploy::php_interpreter::server_for_existing_files(&st.server, &folder)
         {
@@ -445,7 +445,7 @@ impl IdeApp {
         plan: &PhpProjectPlan,
         git_init: bool,
     ) -> Result<(), String> {
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let root = root.canonicalize_plain().map_err(|e| e.to_string())?;
         if !plan.runs.is_empty() {
             use rustphp_project::project_templates::TemplateProgram;
             let mut store = RunConfigStore::load(&root);
@@ -790,7 +790,7 @@ mod tests {
     #[test]
     fn existing_files_open_with_a_deployment_server() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap().join("legacy");
+        let folder = dir.path().canonicalize_plain().unwrap().join("legacy");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("index.php"), "<?php echo 1;\n").unwrap();
         let mut app = IdeApp::new(
@@ -829,7 +829,7 @@ mod tests {
     #[test]
     fn web_project_types_get_npm_run_configurations() {
         let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path().canonicalize().unwrap();
+        let parent = dir.path().canonicalize_plain().unwrap();
         let mut app = IdeApp::new(
             Settings {
                 reopen_last_project: false,
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn composer_package_project_is_created_and_opened() {
         let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path().canonicalize().unwrap();
+        let parent = dir.path().canonicalize_plain().unwrap();
         let mut app = IdeApp::new(
             Settings {
                 reopen_last_project: false,

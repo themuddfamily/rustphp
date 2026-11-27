@@ -104,7 +104,7 @@ mod trust_tests {
     #[test]
     fn an_edited_php_document_cancels_its_obsolete_worker_before_the_reparse_delay() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("source.php");
         std::fs::write(&path, "<?php $value = 1;\n").unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
@@ -152,7 +152,7 @@ mod trust_tests {
     #[test]
     fn an_obsolete_worker_that_already_ended_is_discarded_without_a_cancellation() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("source.php");
         std::fs::write(&path, "<?php $value = 1;\n").unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
@@ -194,7 +194,7 @@ mod trust_tests {
     #[test]
     fn a_pending_completion_pauses_php_inspections() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("source.php");
         std::fs::write(&path, "<?php $value = 1;\n").unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);
@@ -238,7 +238,7 @@ mod trust_tests {
     #[test]
     fn revoking_trust_discards_metadata_findings_before_the_next_php_inspection() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
+        let root = directory.path().canonicalize_plain().unwrap();
         let path = root.join("source.php");
         std::fs::write(&path, "<?php $value = 1;\n").unwrap();
         let mut app = super::super::php_run_ui::tests::app_with_project(&root);

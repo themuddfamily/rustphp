@@ -27,6 +27,7 @@
 //!   (`RUSTPHP_LARAVEL_PROJECT`, `RUSTPHP_SYMFONY_PROJECT`, defaults under
 //!   `~/.local/share/rustphp-tools`) and a PHP CLI with Xdebug installed.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_project::php::{project_store_path, PhpInterpreter, PhpInterpreterList, PhpTarget};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -62,7 +63,7 @@ impl Scratch {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777));
         }
-        Scratch(dir.canonicalize().unwrap())
+        Scratch(dir.canonicalize_plain().unwrap())
     }
 }
 

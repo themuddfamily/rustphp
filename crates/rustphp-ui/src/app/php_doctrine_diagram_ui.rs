@@ -51,7 +51,7 @@ fn mapping_paths(root: &Path, cancel: &rustphp_core::CancellationToken) -> (Vec<
             truncated = true;
             break;
         }
-        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        let canonical = dir.canonicalize_plain().unwrap_or_else(|_| dir.clone());
         if !seen.insert(canonical) {
             continue;
         }

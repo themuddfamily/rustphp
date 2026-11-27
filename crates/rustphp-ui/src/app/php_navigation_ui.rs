@@ -1634,8 +1634,8 @@ mod tests {
             let (path, start) = at(&app);
             // The linked vendor directory may open under its real path.
             assert_eq!(
-                std::fs::canonicalize(&path).unwrap(),
-                std::fs::canonicalize(&mixin_path).unwrap(),
+                crate::plain_path::canonicalize(&path).unwrap(),
+                crate::plain_path::canonicalize(&mixin_path).unwrap(),
                 "{method}"
             );
             let declared = mixin.find(&format!("public function {method}(")).unwrap()

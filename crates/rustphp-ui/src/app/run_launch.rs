@@ -2038,7 +2038,7 @@ mod rerun_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("srv.php"), "<?php echo 'serving';\n").unwrap();
         std::fs::write(dir.join("srv.py"), "print('serving')\n").unwrap();
-        Scratch(dir.canonicalize().unwrap())
+        Scratch(dir.canonicalize_plain().unwrap())
     }
 
     /// An IDE window on the project `root`, without interpreter discovery or Git.

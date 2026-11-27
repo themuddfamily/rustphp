@@ -2,6 +2,7 @@
 //! https://plantuml.com/picoweb and https://plantuml.com/text-encoding define
 //! the loopback endpoint and UTF-8 ~h protocol used by production Markdown.
 use super::*;
+use crate::plain_path::CanonicalizePlain as _;
 use rustphp_settings::web_browsers::{DefaultBrowser, Kind, Profile};
 use std::{
     collections::BTreeMap,
@@ -268,7 +269,9 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         "RUSTPHP_BROWSER_TEST_PYTHON",
         "RUSTPHP_BROWSER_TEST_PYTHON_SHA256",
     );
-    let temporary = PathBuf::from(required("TMPDIR")).canonicalize().unwrap();
+    let temporary = PathBuf::from(required("TMPDIR"))
+        .canonicalize_plain()
+        .unwrap();
     for name in [
         "RUSTPHP_CONFIG_DIR",
         "RUSTPHP_SYSTEM_DIR",
@@ -277,7 +280,7 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         let path = PathBuf::from(required(name));
         assert!(path.is_absolute() && path.starts_with(&temporary));
         std::fs::create_dir_all(&path).unwrap();
-        assert!(path.canonicalize().unwrap().starts_with(&temporary));
+        assert!(path.canonicalize_plain().unwrap().starts_with(&temporary));
     }
     let directory = tempfile::Builder::new()
         .prefix("actual-plantuml-")
@@ -389,8 +392,8 @@ fn configured_plantuml_current_buffer_renders_real_svg_and_browser_pixels() {
         .expect("real Java process");
     let server_start = identity(server_pid).unwrap();
     assert_eq!(
-        std::fs::canonicalize(format!("/proc/{server_pid}/exe")).unwrap(),
-        java.canonicalize().unwrap()
+        crate::plain_path::canonicalize(format!("/proc/{server_pid}/exe")).unwrap(),
+        java.canonicalize_plain().unwrap()
     );
     let deadline = Instant::now() + Duration::from_secs(30);
     while !owns_listener(server_pid, &server_start, port) {

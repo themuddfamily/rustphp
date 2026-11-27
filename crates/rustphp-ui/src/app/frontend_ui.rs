@@ -152,7 +152,9 @@ pub(super) fn bind_node_package_launch(
         return Err("The Node package manager must be a program configuration".into());
     };
     let cwd = config.working_dir_in(root);
-    if program.is_absolute() {
+    // A rooted path is a local executable too: on Windows `\usr\bin\npm` and
+    // `/usr/bin/npm` have no drive (so are not absolute) but name a local file.
+    if program.is_absolute() || program.has_root() {
         return Err(format!(
             "Choose a package manager on the {} PATH, not a local executable",
             remote.kind_label()
@@ -1507,11 +1509,12 @@ mod tests {
     fn compose_package_managers_use_service_mount_files_and_working_directory() {
         use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 
-        let root = Path::new("/projects/shop");
+        use crate::plain_path::test_paths::{abs, abs_str};
+        let root = &abs("/projects/shop");
         let package_dir = root.join("apps/store");
         let target = NodeTarget::Compose {
             service: "web".into(),
-            compose_files: vec!["compose.yml".into(), "/shared/dev compose.yml".into()],
+            compose_files: vec!["compose.yml".into(), abs("/shared/dev compose.yml")],
             project_path: "/srv/shop".into(),
             mode: ComposeMode::Exec,
         };
@@ -1542,9 +1545,9 @@ mod tests {
                 let mut expected = vec![
                     "compose".to_string(),
                     "-f".into(),
-                    "/projects/shop/compose.yml".into(),
+                    abs_str("/projects/shop/compose.yml"),
                     "-f".into(),
-                    "/shared/dev compose.yml".into(),
+                    abs_str("/shared/dev compose.yml"),
                     "exec".into(),
                     "-T".into(),
                     "-w".into(),
@@ -2345,7 +2348,7 @@ mod tests {
         let target = root.join("resources/js/components/Nav.vue");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "<template><nav /></template>").unwrap();
-        let target = target.canonicalize().unwrap();
+        let target = target.canonicalize_plain().unwrap();
         std::fs::write(
             root.join("vite.config.js"),
             "export default { resolve: { alias: { '@': '/resources/js' } } };",
@@ -2402,7 +2405,7 @@ mod tests {
         let target = root.join("resources/js/components/Foo.vue");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "<template><p /></template>").unwrap();
-        let target = target.canonicalize().unwrap();
+        let target = target.canonicalize_plain().unwrap();
         std::fs::write(
             root.join("vite.config.js"),
             "import laravel from 'laravel-vite-plugin';\nexport default { plugins: [laravel({ input: ['resources/js/app.js'] })], resolve: { alias: { '@components': path.resolve(__dirname, 'resources/js/components') } } };",

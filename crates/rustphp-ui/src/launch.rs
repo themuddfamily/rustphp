@@ -6,6 +6,7 @@
 //! their files, comes to the front and tells `--wait` launchers when the
 //! files' tabs are closed.
 
+use crate::plain_path::CanonicalizePlain as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -60,7 +61,7 @@ pub fn startup_project(targets: &[OpenTarget]) -> Option<PathBuf> {
     let file = targets.iter().find(|t| t.path.is_file())?;
     let path = file
         .path
-        .canonicalize()
+        .canonicalize_plain()
         .unwrap_or_else(|_| file.path.clone());
     if path.components().any(|c| c.as_os_str() == ".git") {
         return None;
@@ -706,7 +707,7 @@ mod tests {
         assert!(shell.owner.is_some());
         assert_eq!(
             shell.registered_project,
-            Some(Some(project.canonicalize().unwrap()))
+            Some(Some(project.canonicalize_plain().unwrap()))
         );
         drop(startup_lease);
         shell
@@ -820,7 +821,7 @@ mod tests {
         shell.sync_project_registration();
         assert_eq!(
             shell.app.actual_current_project_root(),
-            Some(first.canonicalize().unwrap().as_path())
+            Some(first.canonicalize_plain().unwrap().as_path())
         );
         assert_eq!(
             settled_find_project(&config, &first).unwrap().unwrap().id,
@@ -863,7 +864,7 @@ mod tests {
         );
         assert_eq!(
             shell.app.actual_current_project_root(),
-            Some(second.canonicalize().unwrap().as_path())
+            Some(second.canonicalize_plain().unwrap().as_path())
         );
         assert!(matches!(settled_forward_window(&original), Err(rustphp_cli::ipc::ForwardError::Rejected(_))), "endpoint proof must retain the accepted new project even when metadata publication fails");
         std::fs::remove_dir(&record).unwrap();
@@ -871,7 +872,7 @@ mod tests {
         assert!(shell.registry_failure.is_none());
         assert_eq!(
             shell.registered_project,
-            Some(Some(second.canonicalize().unwrap()))
+            Some(Some(second.canonicalize_plain().unwrap()))
         );
         assert_eq!(
             settled_find_project(&config, &second).unwrap().unwrap().id,
@@ -955,7 +956,7 @@ mod tests {
             accepted_rx
                 .recv_timeout(std::time::Duration::from_secs(30))
                 .unwrap(),
-            vec![first.join("wait.py").canonicalize().unwrap()]
+            vec![first.join("wait.py").canonicalize_plain().unwrap()]
         );
         assert_eq!(shell.waits.len(), 1);
         shell.app.open_project(&second);
@@ -973,7 +974,7 @@ mod tests {
         std::fs::create_dir_all(second.join(".rustphp")).unwrap();
         let file = first.join("queued.py");
         std::fs::write(&file, "answer = 42\n").unwrap();
-        let file = file.canonicalize().unwrap();
+        let file = file.canonicalize_plain().unwrap();
         let server = Server::start_secondary(&dir.path().join("config")).unwrap();
         server.set_project(Some(&first)).unwrap();
         let destination =
@@ -1008,11 +1009,11 @@ mod tests {
         shell.app.open_project(&second);
         assert!(shell
             .app
-            .cli_target_is_open(&second.canonicalize().unwrap()));
+            .cli_target_is_open(&second.canonicalize_plain().unwrap()));
         shell.accept_request(request);
         let opened = shell
             .app
-            .cli_target_is_open(&first.join("queued.py").canonicalize().unwrap());
+            .cli_target_is_open(&first.join("queued.py").canonicalize_plain().unwrap());
         let result = forward.join().unwrap();
         assert!(
             !opened,
@@ -1031,7 +1032,7 @@ mod tests {
     #[test]
     fn startup_project_for_targets() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         std::fs::create_dir_all(root.join("proj/.rustphp")).unwrap();
         std::fs::create_dir_all(root.join("proj/src/pkg")).unwrap();
         std::fs::create_dir_all(root.join("loose")).unwrap();
