@@ -1,13 +1,14 @@
 //! Ownership guard for PHP declarations generated from a usage. Paths are
 //! resolved through existing ancestors so a missing destination under a
 //! symlinked source root cannot escape the project unnoticed.
+use rustphp_core::vfs::PlainCanonicalize as _;
 use std::path::{Path, PathBuf};
 
 fn resolved(path: &Path) -> Option<PathBuf> {
     let mut at = path;
     let mut missing = Vec::new();
     loop {
-        match at.canonicalize() {
+        match at.canonicalize_plain() {
             Ok(mut existing) => {
                 for part in missing.into_iter().rev() {
                     existing.push(part);

@@ -573,10 +573,17 @@ impl<'a> Layout<'a> {
         }
         let columns = self.line_indent[start] + self.indent_unit;
         let new_prefix = self.php_indentation(start, columns);
-        // CRLF bodies stay verbatim: replacements are re-terminated later.
+        // Replacements are re-terminated later with the file's line ending, which
+        // must then be the body's own: the line endings are part of the value.
+        let body = node.text().to_string();
+        let foreign_endings = if self.text.contains("\r\n") {
+            body.replace("\r\n", "").contains(['\r', '\n'])
+        } else {
+            body.contains('\r')
+        };
         if new_prefix == old_prefix
             || (new_prefix.contains('\t') && new_prefix.contains(' '))
-            || node.text().contains_char('\r')
+            || foreign_endings
         {
             return;
         }
@@ -2442,7 +2449,7 @@ pub(crate) fn strip_heredoc_indent(text: &str, strip: usize, at_line_start: bool
 fn replace_line_prefixes(text: &str, old: &str, new: &str, at_line_start: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 16);
     for (number, line) in text.split_inclusive('\n').enumerate() {
-        if (number == 0 && !at_line_start) || line == "\n" {
+        if (number == 0 && !at_line_start) || line == "\n" || line == "\r\n" {
             out.push_str(line);
         } else {
             out.push_str(new);

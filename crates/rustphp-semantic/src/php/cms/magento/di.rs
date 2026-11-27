@@ -3,6 +3,7 @@
 //! still apply). Contract: Adobe Commerce plugins and DI configuration docs:
 //! https://developer.adobe.com/commerce/php/development/components/plugins
 //! https://developer.adobe.com/commerce/php/development/build/dependency-injection-file
+use rustphp_core::vfs::PlainCanonicalize as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -214,7 +215,7 @@ pub fn capture_with_cancel(
     cancelled: impl Fn() -> bool,
 ) -> Snapshot {
     let mut snapshot = Snapshot::default();
-    let Ok(root) = root.canonicalize() else {
+    let Ok(root) = root.canonicalize_plain() else {
         snapshot.incomplete = true;
         snapshot
             .errors
@@ -223,7 +224,12 @@ pub fn capture_with_cancel(
     };
     let overlays: BTreeMap<_, _> = overlays
         .iter()
-        .map(|(p, t)| (p.canonicalize().unwrap_or_else(|_| p.clone()), t.as_str()))
+        .map(|(p, t)| {
+            (
+                p.canonicalize_plain().unwrap_or_else(|_| p.clone()),
+                t.as_str(),
+            )
+        })
         .collect();
     let mut paths = BTreeSet::new();
     let mut queue = vec![(root.clone(), 0usize)];
@@ -237,7 +243,7 @@ pub fn capture_with_cancel(
                 .push("Magento configuration capture cancelled".into());
             return snapshot;
         }
-        let Ok(canonical) = dir.canonicalize() else {
+        let Ok(canonical) = dir.canonicalize_plain() else {
             continue;
         };
         if !canonical.starts_with(&root) {

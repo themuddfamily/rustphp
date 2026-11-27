@@ -1,0 +1,8 @@
+# Formatter fixtures, expected layouts and the pinned upstream corpus (verified by
+# hash) are compared byte for byte: never convert their line endings. CRLF input is
+# covered by tests that convert fixtures explicitly.
+src/php/fixtures/** -text
+src/template/fixtures/** -text
+tests/black_corpus/** -text
+tests/php_per_cs/** -text
+tests/php_psr12/** -text

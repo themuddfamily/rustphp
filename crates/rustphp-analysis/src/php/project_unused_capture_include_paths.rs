@@ -38,7 +38,7 @@ fn add(
     }
     let original = absolute(base, expanded)?;
     reader.baseline(&original)?;
-    let canonical = original.canonicalize().map_err(|e| {
+    let canonical = original.canonicalize_plain().map_err(|e| {
         error(
             CaptureErrorKind::Incomplete,
             Some(original.clone()),
@@ -62,7 +62,7 @@ fn add(
                     e.to_string(),
                 )
             })?;
-            let resolved = ancestor.canonicalize().map_err(|e| {
+            let resolved = ancestor.canonicalize_plain().map_err(|e| {
                 error(
                     CaptureErrorKind::Symlink,
                     Some(ancestor.into()),

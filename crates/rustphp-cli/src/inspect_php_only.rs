@@ -2,6 +2,7 @@
 //!
 //! This retains native PHP inspections and the existing report formats without
 //! constructing a Python interpreter, module resolver or inference database.
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,7 +53,7 @@ fn collect_php(
                     rustphp_vcs::FileStatus::Deleted | rustphp_vcs::FileStatus::Ignored
                 )
             })
-            .map(|e| e.path.canonicalize().unwrap_or(e.path))
+            .map(|e| e.path.canonicalize_plain().unwrap_or(e.path))
             .collect()
     } else {
         rustphp_project::files::project_files_in(scope)
@@ -125,7 +126,7 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let project = match args.project.canonicalize() {
+    let project = match args.project.canonicalize_plain() {
         Ok(project) if project.is_dir() => project,
         Ok(project) => {
             let _ = writeln!(
@@ -154,7 +155,7 @@ pub fn run(
             } else {
                 project.join(dir)
             };
-            match path.canonicalize() {
+            match path.canonicalize_plain() {
                 Ok(path) if path.is_dir() && path.starts_with(&project) => path,
                 Ok(path) => {
                     let _ = writeln!(
@@ -344,8 +345,8 @@ mod tests {
 
     #[test]
     fn php_only_inspection_preserves_native_diagnostics_and_reports() {
-        let project = tempfile::tempdir().unwrap();
-        let output = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let source = project.path().join("Broken.php");
         std::fs::write(
             &source,
@@ -372,8 +373,8 @@ mod tests {
     /// A Composer project outside Git: vendor/ is library code, not inspected.
     #[test]
     fn composer_vendor_is_not_inspected_without_git() {
-        let project = tempfile::tempdir().unwrap();
-        let output = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+        let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         std::fs::write(project.path().join("composer.json"), "{}").unwrap();
         std::fs::create_dir_all(project.path().join("vendor/acme/lib")).unwrap();
         std::fs::write(

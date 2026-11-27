@@ -731,6 +731,7 @@ pub fn tailwind_classes(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_core::vfs::PlainCanonicalize as _;
 
     #[test]
     fn asset_references() {
@@ -860,7 +861,7 @@ mod tests {
             js_alias_target(root, &importer, source, at),
             Some(
                 root.join("resources/js/Pages/Home.vue")
-                    .canonicalize()
+                    .canonicalize_plain()
                     .unwrap()
             )
         );
@@ -874,7 +875,7 @@ mod tests {
             ),
             Some(
                 root.join("resources/js/Pages/Home.vue")
-                    .canonicalize()
+                    .canonicalize_plain()
                     .unwrap()
             )
         );
@@ -921,7 +922,7 @@ mod tests {
             Some(
                 mix_root
                     .join("resources/js/lib/helper.js")
-                    .canonicalize()
+                    .canonicalize_plain()
                     .unwrap()
             )
         );
@@ -952,7 +953,11 @@ mod tests {
         let at = source.find("item';").unwrap() + 2;
         assert_eq!(
             js_alias_target(root, &path, source, at),
-            Some(root.join("assets/js/lib/item.ts").canonicalize().unwrap())
+            Some(
+                root.join("assets/js/lib/item.ts")
+                    .canonicalize_plain()
+                    .unwrap()
+            )
         );
         std::fs::write(
             root.join("vite.config.js"),
@@ -967,7 +972,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             js_alias_target(root, &path, source, at),
-            Some(root.join("assets/js/lib/item.ts").canonicalize().unwrap())
+            Some(
+                root.join("assets/js/lib/item.ts")
+                    .canonicalize_plain()
+                    .unwrap()
+            )
         );
         std::fs::write(
             root.join("vite.config.js"),
@@ -976,7 +985,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             js_alias_target(root, &path, source, at),
-            Some(root.join("assets/js/lib/item.ts").canonicalize().unwrap())
+            Some(
+                root.join("assets/js/lib/item.ts")
+                    .canonicalize_plain()
+                    .unwrap()
+            )
         );
         std::fs::write(
             root.join("vite.config.js"),

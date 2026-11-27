@@ -1,6 +1,7 @@
 //! Custom UI chrome themes. These are independent of editor color schemes.
 //! A JSON document contains `name`, `base` and a `colors` object of #RRGGBB
 //! overrides. Omitted colors inherit the base; unknown keys are errors.
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -131,10 +132,10 @@ pub fn path(config: &Path, id: &str) -> Result<PathBuf, String> {
 pub fn load(config: &Path, id: &str) -> Result<Theme, String> {
     let p = path(config, id)?;
     let root = directory(config)
-        .canonicalize()
+        .canonicalize_plain()
         .map_err(|e| format!("{}: {e}", directory(config).display()))?;
     let resolved = p
-        .canonicalize()
+        .canonicalize_plain()
         .map_err(|e| format!("{}: {e}", p.display()))?;
     if resolved.parent() != Some(root.as_path()) {
         return Err("UI theme file resolves outside the themes directory".into());

@@ -8,6 +8,7 @@
 //! Declarations of the same alias that disagree, or values that cannot be
 //! evaluated statically, drop that alias: nothing is guessed. Targets stay
 //! inside the project root (no `..`, no symlink escapes).
+use rustphp_core::vfs::PlainCanonicalize as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -164,8 +165,8 @@ fn tsconfig_aliases(root: &Path, file: &Path, depth: usize) -> Option<Result<Vec
             name.push(".json");
             PathBuf::from(name)
         };
-        let canonical = parent.canonicalize().ok()?;
-        if !canonical.starts_with(root.canonicalize().ok()?) {
+        let canonical = parent.canonicalize_plain().ok()?;
+        if !canonical.starts_with(root.canonicalize_plain().ok()?) {
             return None;
         }
         return tsconfig_aliases(root, &canonical, depth + 1);
@@ -646,7 +647,7 @@ fn resolve_specifier(root: &Path, aliases: &[JsAlias], specifier: &str) -> Resol
     {
         return Resolution::Rejected;
     }
-    let Ok(canonical_root) = root.canonicalize() else {
+    let Ok(canonical_root) = root.canonicalize_plain() else {
         return Resolution::Rejected;
     };
     for target in &alias.targets {
@@ -688,7 +689,7 @@ fn resolve_specifier(root: &Path, aliases: &[JsAlias], specifier: &str) -> Resol
         }
         let mut found: Vec<PathBuf> = Vec::new();
         for candidate in candidates {
-            let Ok(real) = candidate.canonicalize() else {
+            let Ok(real) = candidate.canonicalize_plain() else {
                 continue;
             };
             if !real.is_file() {
@@ -715,13 +716,13 @@ fn importer_inside(root: &Path, path: &Path) -> bool {
     if !SOURCE_EXTENSIONS.contains(&ext) && !matches!(ext, "mts" | "cts") {
         return false;
     }
-    let Ok(canonical_root) = root.canonicalize() else {
+    let Ok(canonical_root) = root.canonicalize_plain() else {
         return false;
     };
     // Editors can navigate imports from a new, unsaved source file. Resolve
     // its parent when the file itself is not yet present, while still checking
     // that the real path (including any symlinks) stays inside the project.
-    let importer = match path.canonicalize() {
+    let importer = match path.canonicalize_plain() {
         Ok(importer) => importer,
         Err(_) => match (path.parent().map(Path::canonicalize), path.file_name()) {
             (Some(Ok(parent)), Some(name)) => parent.join(name),

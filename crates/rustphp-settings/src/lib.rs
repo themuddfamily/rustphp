@@ -1926,14 +1926,27 @@ impl Workspace {
             match &saved_root {
                 // Written from another location (a copy or a move): paths under
                 // the old root belong to this project.
+                // A path may be spelled through an alias of the root (a symlink, a
+                // Windows 8.3 short name): compare its normalized form too.
                 Some(old) => Some(
                     p.strip_prefix(old)
                         .map(|rel| project.join(rel))
+                        .or_else(|_| {
+                            rustphp_core::vfs::normalize_path(p)
+                                .strip_prefix(old)
+                                .map(|rel| project.join(rel))
+                        })
                         .unwrap_or_else(|_| p.to_path_buf()),
                 ),
                 // Older files stored absolute paths only: anything outside this
                 // project may be another copy's file, so it is not restored.
-                None => p.starts_with(project).then(|| p.to_path_buf()),
+                None => {
+                    if p.starts_with(project) {
+                        return Some(p.to_path_buf());
+                    }
+                    let normalized = rustphp_core::vfs::normalize_path(p);
+                    normalized.starts_with(project).then_some(normalized)
+                }
             }
         });
         self.normalize_editor_layout();
@@ -2053,6 +2066,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustphp_core::vfs::PlainCanonicalize as _;
 
     #[test]
     fn independent_inlay_code_vision_flags_preserve_legacy_and_round_trip() {
@@ -2165,6 +2179,9 @@ mod tests {
 
     #[test]
     fn workspace_paths_follow_a_copied_project() {
+        // The raw temp spelling: an alias of the real folder on Windows runners
+        // (8.3 short name `RUNNER~1`) and macOS (`/var` → `/private/var`). Saved
+        // paths spelled through it must still relocate with a copied project.
         let base = std::env::temp_dir().join(format!("rustphp-ws-copy-{}", std::process::id()));
         let (a, b) = (base.join("projA"), base.join("projB"));
         std::fs::create_dir_all(&a).unwrap();
@@ -2175,7 +2192,7 @@ mod tests {
                     ..Default::default()
                 },
                 OpenFileState {
-                    path: PathBuf::from("/usr/lib/python3/os.py"),
+                    path: rustphp_core::test_paths::abs("/usr/lib/python3/os.py"),
                     ..Default::default()
                 },
             ],
@@ -2196,10 +2213,13 @@ mod tests {
         std::fs::create_dir_all(b.join(".rustphp")).unwrap();
         std::fs::copy(Workspace::path_for(&a), Workspace::path_for(&b)).unwrap();
         let loaded = Workspace::load(&b);
+        // Loaded paths use the project's normalized spelling.
+        let raw_b = b.clone();
+        let b = rustphp_core::vfs::normalize_path(&b);
         assert_eq!(loaded.open_files[0].path, b.join("main.py"));
         assert_eq!(
             loaded.open_files[1].path,
-            PathBuf::from("/usr/lib/python3/os.py"),
+            rustphp_core::test_paths::abs("/usr/lib/python3/os.py"),
             "files outside the project keep their path"
         );
         assert_eq!(loaded.active_file, Some(b.join("main.py")));
@@ -2216,7 +2236,7 @@ mod tests {
                         ..Default::default()
                     },
                     OpenFileState {
-                        path: b.join("x.py"),
+                        path: raw_b.join("x.py"),
                         ..Default::default()
                     },
                 ],
@@ -2255,7 +2275,7 @@ mod tests {
     #[test]
     fn trusted_projects_and_locations() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = dir.path().canonicalize_plain().unwrap();
         let project = root.join("project");
         std::fs::create_dir(&project).unwrap();
         let mut settings = Settings::default();
@@ -2351,12 +2371,64 @@ mod tests {
         assert!(class.enabled && class.on_terminate && !class.on_raise);
     }
 
+    /// Paths spelled through an alias of the project root (a symlink here; a Windows
+    /// 8.3 short name on Windows) are stored relative to it like any project file.
+    #[cfg(unix)]
+    #[test]
+    fn workspace_paths_through_an_aliased_root_are_stored_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let alias = dir.path().join("alias");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let ws = Workspace {
+            open_files: vec![OpenFileState {
+                path: alias.join("main.py"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        ws.save(&alias).unwrap();
+        let text = std::fs::read_to_string(Workspace::path_for(&real)).unwrap();
+        assert!(text.contains("\"main.py\""), "stored relative: {text}");
+        // A copy relocates them.
+        let copy = dir.path().join("copy");
+        std::fs::create_dir_all(copy.join(".rustphp")).unwrap();
+        std::fs::copy(Workspace::path_for(&real), Workspace::path_for(&copy)).unwrap();
+        let copy = rustphp_core::vfs::normalize_path(&copy);
+        assert_eq!(
+            Workspace::load(&copy).open_files[0].path,
+            copy.join("main.py")
+        );
+        // A rootless legacy record spelled through the alias still belongs to it.
+        std::fs::write(
+            Workspace::path_for(&real),
+            serde_json::to_string(&Workspace {
+                open_files: vec![OpenFileState {
+                    path: alias.join("legacy.py"),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let real = rustphp_core::vfs::normalize_path(&real);
+        assert_eq!(
+            Workspace::load(&alias).open_files[0].path,
+            real.join("legacy.py")
+        );
+    }
+
     #[test]
     fn line_breakpoints_follow_a_copied_project() {
+        // The raw temp spelling: an alias of the real folder on Windows runners
+        // (8.3 short name `RUNNER~1`) and macOS (`/var` → `/private/var`). Saved
+        // paths spelled through it must still relocate with a copied project.
         let base = std::env::temp_dir().join(format!("rustphp-ws-bp-copy-{}", std::process::id()));
         let (a, b) = (base.join("projA"), base.join("projB"));
         std::fs::create_dir_all(&a).unwrap();
-        let library = PathBuf::from("/usr/lib/python3/json/decoder.py");
+        let library = rustphp_core::test_paths::abs("/usr/lib/python3/json/decoder.py");
         let ws = Workspace {
             line_breakpoints: vec![
                 LineBreakpointState {
@@ -2379,6 +2451,7 @@ mod tests {
         std::fs::create_dir_all(b.join(".rustphp")).unwrap();
         std::fs::copy(Workspace::path_for(&a), Workspace::path_for(&b)).unwrap();
         let loaded = Workspace::load(&b);
+        let b = rustphp_core::vfs::normalize_path(&b);
         assert_eq!(
             (
                 loaded.line_breakpoints[0].path.clone(),

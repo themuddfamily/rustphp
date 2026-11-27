@@ -57,7 +57,7 @@ impl WindowAdmission {
     pub fn new(config: &Path) -> Result<Self, AdmissionError> {
         std::fs::create_dir_all(config)?;
         Ok(Self {
-            config: std::fs::canonicalize(config)?,
+            config: rustphp_core::vfs::canonicalize_plain(config)?,
         })
     }
     pub fn acquire_shared(&self, deadline: Instant) -> Result<AdmissionLease, AdmissionError> {
@@ -155,7 +155,7 @@ struct Lease {
 }
 impl Lease {
     fn validate(&self) -> Result<(), AdmissionError> {
-        if std::fs::canonicalize(&self.config)? != self.config {
+        if rustphp_core::vfs::canonicalize_plain(&self.config)? != self.config {
             return Err(AdmissionError::IdentityChanged);
         }
         let current = std::fs::symlink_metadata(&self.path)?;
@@ -541,6 +541,9 @@ mod tests {
             gate.acquire_shared(deadline()),
             Err(AdmissionError::PreviousQuitPending)
         ));
+        // A Unix lease is an flock; a Windows lease is an unshared handle with no
+        // byte-range lock to release, so closing it (drop) is the release there.
+        #[cfg(unix)]
         os::unlock(lease.borrowed_file_for_test()).unwrap();
         drop(lease);
         gate.acquire_shared(deadline()).unwrap();

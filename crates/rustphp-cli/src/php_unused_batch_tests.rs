@@ -6,7 +6,7 @@ use rustphp_core::CancellationToken;
 use rustphp_project::{ProjectModel, WorkspaceSnapshot};
 use rustphp_settings::{inspection_profiles::Rule, Settings};
 fn project() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::create_dir_all(dir.path().join(".rustphp")).unwrap();
     std::fs::write(dir.path().join(".rustphp/unused-code.json"),r#"{"version":1,"closed_world":true,"entries":[],"externally_exposed":[],"external_exposure":{"reviewed":true}}"#).unwrap();
@@ -82,7 +82,7 @@ fn policy_output_filters_do_not_remove_sources_from_reachability() {
 #[test]
 fn attached_roots_are_included_before_selection() {
     let dir = project();
-    let attached = tempfile::tempdir().unwrap();
+    let attached = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     std::fs::write(dir.path().join("caller.php"), "<?php").unwrap();
     std::fs::write(attached.path().join("caller.php"), "<?php live();").unwrap();
     ProjectModel {
@@ -156,7 +156,7 @@ fn parse_errors_and_incomplete_workspace_are_unavailable_not_empty_success() {
 }
 #[test]
 fn graph_findings_never_enter_or_escape_per_file_cache() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let cache = ResultCache {
         dir: dir.path().into(),
         context: "test".into(),
@@ -219,7 +219,7 @@ fn args(root: &Path, output: &Path) -> crate::args::InspectArgs {
 #[test]
 fn both_headless_modes_export_only_selected_graph_findings_at_frozen_positions() {
     let dir = project();
-    let output = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let mut settings = settings();
     settings.inspections.profiles.ide[0]
         .inspections
@@ -271,7 +271,7 @@ fn changes_selection_does_not_remove_unchanged_callers_from_the_graph() {
         "<?php\nfunction live(){}\nfunction dead(){}\n// changed body inventory\n",
     )
     .unwrap();
-    let output = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let mut args = args(root, output.path());
     args.changes = true;
     let (code, _, error) = run_cli(&args, &settings());
@@ -288,7 +288,7 @@ fn changes_selection_does_not_remove_unchanged_callers_from_the_graph() {
 fn unavailable_full_graph_returns_error_before_any_success_report() {
     let dir = project();
     std::fs::write(dir.path().join("src/broken.php"), "<?php function (").unwrap();
-    let output = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let (code, _, error) = run_cli(&args(dir.path(), output.path()), &settings());
     assert_eq!(code, 2);
     assert!(error.contains("unavailable"), "{error}");

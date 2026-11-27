@@ -3,6 +3,7 @@
 //! never a successful empty usage set that could label dependencies unused.
 use super::{dependency_ranges, is_platform};
 use crate::inspections::{infrastructure::Policy, Problem};
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_core::{CancellationToken, Diagnostic, Severity};
 use serde_json::Value;
 use std::{
@@ -75,7 +76,7 @@ fn link_stamp(path: &Path, root: &Path) -> Option<LinkStamp> {
         return None;
     }
     let payload = std::fs::read_link(path).ok()?;
-    let resolved = path.canonicalize().ok()?;
+    let resolved = path.canonicalize_plain().ok()?;
     if !resolved.starts_with(root) {
         return None;
     }
@@ -332,13 +333,13 @@ pub fn snapshot(
     {
         return None;
     }
-    let canonical_root = root.canonicalize().ok()?;
-    let canonical_vendor = vendor.canonicalize().ok()?;
+    let canonical_root = root.canonicalize_plain().ok()?;
+    let canonical_vendor = vendor.canonicalize_plain().ok()?;
     let logical_vendor = vendor
         .strip_prefix(root)
         .ok()
         .map(|relative| canonical_root.join(relative));
-    let canonical_manifest = manifest_path.canonicalize().ok()?;
+    let canonical_manifest = manifest_path.canonicalize_plain().ok()?;
     let mut links = BTreeMap::new();
     let mut paths = BTreeSet::new();
     let mut php_paths = BTreeSet::new();
@@ -448,7 +449,7 @@ pub fn snapshot(
         {
             return None;
         }
-        let target = match path.canonicalize() {
+        let target = match path.canonicalize_plain() {
             Ok(target) => target,
             Err(_) => {
                 if path
@@ -463,7 +464,7 @@ pub fn snapshot(
                     ancestor = ancestor.parent()?;
                 }
                 ancestor
-                    .canonicalize()
+                    .canonicalize_plain()
                     .ok()?
                     .join(path.strip_prefix(ancestor).ok()?)
             }
@@ -509,8 +510,8 @@ pub fn snapshot(
         }
     }
     reader.active()?;
-    if root.canonicalize().ok().as_ref() != Some(&canonical_root)
-        || vendor.canonicalize().ok().as_ref() != Some(&canonical_vendor)
+    if root.canonicalize_plain().ok().as_ref() != Some(&canonical_root)
+        || vendor.canonicalize_plain().ok().as_ref() != Some(&canonical_vendor)
     {
         return None;
     }

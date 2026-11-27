@@ -11,7 +11,7 @@ fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 fn real(root: &Path, rel: &str) -> PathBuf {
-    root.join(rel).canonicalize().unwrap()
+    root.join(rel).canonicalize_plain().unwrap()
 }
 
 fn target(root: &Path, importer: &str, source: &str, needle: &str) -> Option<PathBuf> {

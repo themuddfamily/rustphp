@@ -1,5 +1,6 @@
 //! Plans only: execution is deferred to coordinated verification.
 use super::*;
+use rustphp_core::test_paths::abs;
 use rustphp_semantic::php::{MemorySource, PhpDb};
 use std::sync::Arc;
 
@@ -11,11 +12,11 @@ impl Fixture {
     fn new(files: &[(&str, &str)]) -> Self {
         let source = MemorySource::new();
         for (path, text) in files {
-            source.insert(*path, text);
+            source.insert(abs(path), text);
         }
         Self {
             db: PhpDb::new(Arc::new(source)),
-            files: files.iter().map(|(p, _)| PathBuf::from(p)).collect(),
+            files: files.iter().map(|(p, _)| abs(p)).collect(),
         }
     }
     fn plan(&self, needle: &str, ns: &str, target: &str) -> Result<MoveGlobalPlan, String> {
@@ -31,19 +32,19 @@ impl Fixture {
             path,
             TextSize::from(at as u32),
             ns,
-            Path::new(target),
+            &abs(target),
         )
     }
     fn after(&self, plan: &MoveGlobalPlan, path: &str) -> String {
         if let Some(content) = plan.plan.ops.iter().find_map(|op| match op {
-            FileOp::Create(p, s) if p == Path::new(path) => Some(s.clone()),
+            FileOp::Create(p, s) if *p == abs(path) => Some(s.clone()),
             _ => None,
         }) {
             return content;
         }
         apply_edits(
-            &self.db.text(Path::new(path)).unwrap(),
-            &plan.plan.edits_for(Path::new(path)),
+            &self.db.text(&abs(path)).unwrap(),
+            &plan.plan.edits_for(&abs(path)),
         )
     }
 }
@@ -71,14 +72,14 @@ fn moves_function_with_recursion_and_preserves_unrelated_declarations() {
     let calls = f.after(&p, "/p/caller.php");
     assert!(calls.contains("\\B\\work(2)"));
     assert!(calls.contains("\\B\\work(...)"));
-    assert_eq!(p.inputs.get(Path::new("/p/target.php")), Some(&None));
+    assert_eq!(p.inputs.get(&abs("/p/target.php")), Some(&None));
     assert_eq!(
         p.inputs
-            .get(Path::new("/p/source.php"))
+            .get(&abs("/p/source.php"))
             .as_ref()
             .unwrap()
             .as_deref(),
-        Some(f.db.text(Path::new("/p/source.php")).unwrap().as_ref())
+        Some(f.db.text(&abs("/p/source.php")).unwrap().as_ref())
     );
 }
 
@@ -170,11 +171,11 @@ fn appends_to_braced_namespace_without_changing_target_imports_or_strictness() {
     assert!(after.find("function work").unwrap() < after.find("namespace C").unwrap());
     assert_eq!(
         p.inputs
-            .get(Path::new("/p/target.php"))
+            .get(&abs("/p/target.php"))
             .as_ref()
             .unwrap()
             .as_deref(),
-        Some(f.db.text(Path::new("/p/target.php")).unwrap().as_ref())
+        Some(f.db.text(&abs("/p/target.php")).unwrap().as_ref())
     );
 }
 

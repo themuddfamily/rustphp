@@ -6,6 +6,7 @@ use crate::php::{
     model::{ClassInfo, ClassKind},
     phpdoc::TemplateDeclaration,
 };
+use rustphp_core::vfs::PlainCanonicalize as _;
 use rustphp_syntax::php::{PhpNodeKind as N, PhpTokenKind as T};
 use std::{
     collections::BTreeSet,
@@ -74,7 +75,7 @@ impl ModelHelperPolicy {
                 continue;
             }
             let path = root.join(path);
-            if let (Ok(base), Ok(file)) = (root.canonicalize(), path.canonicalize()) {
+            if let (Ok(base), Ok(file)) = (root.canonicalize_plain(), path.canonicalize_plain()) {
                 if !file.starts_with(base) {
                     safe = false;
                     continue;

@@ -54,7 +54,9 @@ impl Registration {
         Ok(registration)
     }
     pub fn set_project(&mut self, project: Option<&Path>) -> io::Result<()> {
-        self.info.project = project.map(std::fs::canonicalize).transpose()?;
+        self.info.project = project
+            .map(rustphp_core::vfs::canonicalize_plain)
+            .transpose()?;
         // Called after an accepted UI switch: endpoint truth must not revert
         // merely because its discovery hint could not be persisted.
         self.publish()
@@ -206,6 +208,26 @@ pub(crate) fn replace_file(source: &Path, destination: &Path) -> io::Result<()> 
 
 /// Returns only OS-live windows whose endpoint proves its identity and current
 /// project. PID and on-disk project values never establish liveness or routing.
+/// Whether a discovery error means the entry of `record` is being removed by a window
+/// shutting down concurrently. Windows reports a file or directory whose deletion is
+/// pending as access denied until its last handle closes; such an entry counts as
+/// missing only once it has actually disappeared (bounded wait). Any other error, or an
+/// entry that stays, remains an error.
+fn vanishing(error: &io::Error, record: &Path) -> bool {
+    if error.kind() == io::ErrorKind::NotFound {
+        return true;
+    }
+    if cfg!(windows) && matches!(error.raw_os_error(), Some(5) | Some(303)) {
+        for _ in 0..100 {
+            match std::fs::symlink_metadata(record) {
+                Err(gone) if gone.kind() == io::ErrorKind::NotFound => return true,
+                _ => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
+        }
+    }
+    false
+}
+
 pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
     let entries = match std::fs::read_dir(config.join(DIRECTORY)) {
         Ok(entries) => entries,
@@ -231,10 +253,14 @@ pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
             continue;
         }
         let directory = entry.path();
+        let record = directory.join(RECORD);
         // The record is atomically published only AFTER its owner holds the
         // lease. Never create/probe a lease in an unpublished starting directory.
-        if !directory.join(RECORD).try_exists()? {
-            continue;
+        match record.try_exists() {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) if vanishing(&error, &record) => continue,
+            Err(error) => return Err(error),
         }
         published += 1;
         if published > MAX_WINDOWS {
@@ -244,8 +270,11 @@ pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
         }
         let lease = match ipc::try_existing_lock_file(&directory.join("lease")) {
             Ok(lease) => lease,
+            Err(error) if error.kind() != io::ErrorKind::NotFound && vanishing(&error, &record) => {
+                continue;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if directory.join(RECORD).try_exists()? {
+                if record.try_exists()? {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "published window has no lease",
@@ -263,9 +292,9 @@ pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
                 let _ = std::fs::remove_dir(&directory);
             }
             None => {
-                let info = match read_record(&directory.join(RECORD)) {
+                let info = match read_record(&record) {
                     Ok(info) => info,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) if vanishing(&error, &record) => continue,
                     Err(error) => return Err(error),
                 };
                 if info.id != id {
@@ -297,7 +326,7 @@ pub fn live_windows(config: &Path) -> io::Result<Vec<WindowInfo>> {
 /// Chooses the deepest canonical project containing a file or folder target.
 /// A sibling prefix (e.g. `project-old`) cannot match `project`.
 pub fn find_project(config: &Path, target: &Path) -> io::Result<Option<WindowInfo>> {
-    let target = std::fs::canonicalize(target)?;
+    let target = rustphp_core::vfs::canonicalize_plain(target)?;
     Ok(live_windows(config)?
         .into_iter()
         .filter(|window| {
@@ -521,7 +550,8 @@ mod tests {
 
     #[test]
     fn explicit_new_window_launch_registers_an_endpoint() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let args = OpenArgs {
             new_window: true,
             ..Default::default()
@@ -542,7 +572,8 @@ mod tests {
 
     #[test]
     fn authoritative_project_proof_rejects_tampering_and_selects_deepest_root() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let project = directory.path().join("project");
         let nested = project.join("nested");
         let sibling = directory.path().join("project-old");
@@ -729,7 +760,8 @@ mod tests {
     }
     #[test]
     fn actual_two_process_routing_wait_disconnect_rejection_and_crash_pruning() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = directory.path().join("a");
         let b = directory.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -773,7 +805,8 @@ mod tests {
     }
     #[test]
     fn actual_launcher_routes_child_and_does_not_fallback_after_rejection() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = directory.path().join("a");
         let b = directory.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -853,7 +886,8 @@ mod tests {
 
     #[test]
     fn routed_request_checks_project_before_queue_and_publish_error_keeps_endpoint_truth() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let a = directory.path().join("a");
         let b = directory.path().join("b");
         std::fs::create_dir(&a).unwrap();
@@ -909,7 +943,8 @@ mod tests {
 
     #[test]
     fn endpoint_challenge_rejects_replay_without_disclosing_token() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let token = ipc::new_token().unwrap();
         let registration = Registration::create(
@@ -945,7 +980,8 @@ mod tests {
     #[test]
     fn nonregular_lease_is_rejected_without_fifo_blocking() {
         use std::os::unix::ffi::OsStrExt;
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let lease = directory.path().join("fifo");
         let name = std::ffi::CString::new(lease.as_os_str().as_bytes()).unwrap();
         // SAFETY: nul-terminated name is valid until mkfifo returns.
@@ -958,7 +994,8 @@ mod tests {
 
     #[test]
     fn abandoned_unpublished_directories_do_not_exhaust_discovery() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         for _ in 0..MAX_WINDOWS + 1 {
             std::fs::create_dir_all(
                 directory
@@ -982,7 +1019,8 @@ mod tests {
 
     #[test]
     fn published_windows_still_have_a_bounded_discovery_limit() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let servers: Vec<_> = (0..MAX_WINDOWS + 1)
             .map(|_| ipc::Server::start_secondary(directory.path()).unwrap())
             .collect();
@@ -995,7 +1033,8 @@ mod tests {
 
     #[test]
     fn discovery_does_not_steal_a_starting_registration_lease() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let id = ipc::new_token().unwrap();
         let pending = directory.path().join(DIRECTORY).join(&id);
         std::fs::create_dir_all(&pending).unwrap();
@@ -1014,7 +1053,8 @@ mod tests {
     }
     #[test]
     fn registration_and_discovery_concurrent_stress() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let root = directory.path().to_path_buf();
         let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observer_finished = finished.clone();
@@ -1047,7 +1087,8 @@ mod tests {
 
     #[test]
     fn concurrent_registration_has_distinct_leases_and_identity() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory =
+            tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let root = directory.path().to_path_buf();
         let servers: Vec<_> = (0..8)
             .map(|_| {
@@ -1074,7 +1115,7 @@ mod restore_presence_tests {
 
     #[test]
     fn busy_unpublished_lease_is_uncertain_and_free_metadata_is_not_pruned() {
-        let config = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let id = ipc::new_token().unwrap();
         let directory = config.path().join(DIRECTORY).join(&id);
         std::fs::create_dir_all(&directory).unwrap();
@@ -1096,7 +1137,7 @@ mod restore_presence_tests {
 
     #[test]
     fn authentic_endpoint_is_proved_and_stalled_endpoint_is_uncertain_within_deadline() {
-        let config = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let real = ipc::Server::start_secondary(config.path()).unwrap();
         let presence =
             presence_until(config.path(), Instant::now() + Duration::from_secs(1)).unwrap();
@@ -1106,7 +1147,7 @@ mod restore_presence_tests {
         drop(real);
         // Server teardown runs on its endpoint thread. The stalled-peer fixture
         // owns a distinct configuration and cannot assume synchronous removal.
-        let config = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let registration = Registration::create(
             config.path(),
@@ -1131,7 +1172,7 @@ mod restore_presence_tests {
     }
     #[test]
     fn nonce_proof_trickle_cannot_extend_the_absolute_deadline() {
-        let config = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let registration = Registration::create(
             config.path(),

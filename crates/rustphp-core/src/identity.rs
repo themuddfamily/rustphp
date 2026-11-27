@@ -141,7 +141,10 @@ mod tests {
         let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(path);
-        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        // A Windows checkout may convert the packaging files to CRLF.
+        std::fs::read_to_string(&p)
+            .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+            .replace("\r\n", "\n")
     }
 
     fn extensions() -> impl Iterator<Item = &'static str> {

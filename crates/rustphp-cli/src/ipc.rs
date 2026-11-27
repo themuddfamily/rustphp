@@ -15,6 +15,7 @@
 //! IDE takes it and rewrites the file; until then a client that reads the stale
 //! file cannot connect (or is rejected by an unrelated program on the reused
 //! port) and retries until its timeout.
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -538,7 +539,7 @@ impl FileLease {
         self._file.metadata()
     }
     /// Fixture-only access for an explicit kernel unlock; never clones a guard.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn borrowed_file_for_test(&self) -> &File {
         &self._file
     }
@@ -1380,8 +1381,21 @@ impl Forwarded {
         let mut line = String::new();
         loop {
             line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
-                return Ok(());
+            match self.reader.read_line(&mut line) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                // A window that ended without answering closes its documents too.
+                // Unix sees an orderly end of stream; Windows resets the connection
+                // of a killed process.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    return Ok(())
+                }
+                Err(error) => return Err(error),
             }
             match serde_json::from_str::<Response>(line.trim_end()) {
                 Ok(Response::Closed) => return Ok(()),
@@ -1684,7 +1698,7 @@ pub fn absolute_targets(targets: &[OpenTarget], cwd: &Path) -> Vec<OpenTarget> {
                 cwd.join(&t.path)
             };
             OpenTarget {
-                path: joined.canonicalize().unwrap_or(joined),
+                path: joined.canonicalize_plain().unwrap_or(joined),
                 line: t.line,
                 column: t.column,
             }
@@ -2688,20 +2702,20 @@ mod tests {
             &[
                 target("a.py", Some(2)),
                 target("missing.py", None),
-                target("/abs/x.py", None),
+                target(&rustphp_core::test_paths::abs_str("/abs/x.py"), None),
             ],
             dir.path(),
         );
         assert_eq!(
             t[0],
             OpenTarget {
-                path: dir.path().join("a.py").canonicalize().unwrap(),
+                path: dir.path().join("a.py").canonicalize_plain().unwrap(),
                 line: Some(2),
                 column: None
             }
         );
         assert_eq!(t[1].path, dir.path().join("missing.py"));
-        assert_eq!(t[2].path, PathBuf::from("/abs/x.py"));
+        assert_eq!(t[2].path, rustphp_core::test_paths::abs("/abs/x.py"));
     }
 
     #[test]
@@ -2939,7 +2953,7 @@ mod native_project_host_fixtures {
             _ => panic!("Fresh router lease"),
         };
         router.become_native_project_router().unwrap();
-        let config = directory.path().canonicalize().unwrap();
+        let config = directory.path().canonicalize_plain().unwrap();
         let args = crate::args::OpenArgs {
             new_window: true,
             wait: true,

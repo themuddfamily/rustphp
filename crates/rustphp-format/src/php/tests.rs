@@ -965,10 +965,21 @@ fn per_cs_conformance() {
     names.sort();
     let (mut agree, mut unexpected) = (0, Vec::new());
     for name in &names {
-        let input = std::fs::read_to_string(dir.join(name)).unwrap();
-        let expected =
-            std::fs::read_to_string(dir.join(name.replace(".php", ".expected.php"))).unwrap();
+        // Checkout-independent (a Windows checkout may convert to CRLF).
+        let input = std::fs::read_to_string(dir.join(name))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let expected = std::fs::read_to_string(dir.join(name.replace(".php", ".expected.php")))
+            .unwrap()
+            .replace("\r\n", "\n");
         let out = format_php(&input, &style).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // The same layout for a CRLF file, with its line endings kept.
+        assert_eq!(
+            format_php(&input.replace('\n', "\r\n"), &style)
+                .unwrap_or_else(|e| panic!("{name} (CRLF): {e}")),
+            out.replace('\n', "\r\n"),
+            "{name}: CRLF layout differs"
+        );
         assert_eq!(
             format_php(&out, &style).unwrap(),
             out,

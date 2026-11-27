@@ -1,9 +1,9 @@
 #![cfg(feature = "python")]
-
 //! Hierarchy queries (subclasses, Go to Implementation, method hierarchy)
 //! answer the same whether or not the persisted project index supplies class
 //! bases, including for files edited since they were indexed.
 
+use rustphp_core::vfs::PlainCanonicalize as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ const FILES: &[(&str, &str)] = &[
 
 fn project() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonicalize_plain().unwrap();
     for (rel, text) in FILES {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

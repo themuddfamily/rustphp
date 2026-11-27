@@ -1,6 +1,7 @@
 //! Run-time type information collected by the `typecollect.py` helper
 //! (Settings › Python Debugger › "Collect run-time types information").
 //! Used as a fallback for unannotated parameters and returns.
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ pub struct RuntimeTypes {
 }
 
 fn canonical(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    p.canonicalize_plain().unwrap_or_else(|_| p.to_path_buf())
 }
 
 impl RuntimeTypes {

@@ -2,6 +2,7 @@
 //! script on the `PATH` that starts this RustPHP binary, like the conventional
 //! PHP IDE "Create Command-line Launcher" (`pstorm`). A standard install writes both
 //! `rustphp` and a `pstorm` shim next to it, so rustphp habits and scripts work.
+use rustphp_core::vfs::PlainCanonicalize as _;
 
 use std::path::{Path, PathBuf};
 
@@ -67,7 +68,7 @@ pub fn target_executable() -> Result<PathBuf, String> {
     }
     let exe =
         std::env::current_exe().map_err(|e| format!("cannot find the RustPHP executable: {e}"))?;
-    Ok(exe.canonicalize().unwrap_or(exe))
+    Ok(exe.canonicalize_plain().unwrap_or(exe))
 }
 
 /// `'…'` for POSIX shells.
@@ -148,7 +149,7 @@ impl Installed {
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
+    match (a.canonicalize_plain(), b.canonicalize_plain()) {
         (Ok(x), Ok(y)) if x == y => return true,
         _ => {}
     }
@@ -166,8 +167,11 @@ fn dir_on_path(dir: &Path) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    let dir_c = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    std::env::split_paths(&path).any(|p| p == dir || p.canonicalize().is_ok_and(|c| c == dir_c))
+    let dir_c = dir
+        .canonicalize_plain()
+        .unwrap_or_else(|_| dir.to_path_buf());
+    std::env::split_paths(&path)
+        .any(|p| p == dir || p.canonicalize_plain().is_ok_and(|c| c == dir_c))
 }
 
 /// Writes the launcher at `given` (see [`script_path`]) for `target` (see

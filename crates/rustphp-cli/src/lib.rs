@@ -256,6 +256,7 @@ mod tests {
     #[test]
     fn relative_directories_become_absolute() {
         assert!(absolute(Path::new("cfg")).is_absolute());
-        assert_eq!(absolute(Path::new("/x")), PathBuf::from("/x"));
+        let rooted = rustphp_core::test_paths::abs("/x");
+        assert_eq!(absolute(&rooted), rooted);
     }
 }
