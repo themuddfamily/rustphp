@@ -23,7 +23,9 @@ fn literal(raw: &str, path: &Path) -> Result<String, CaptureError> {
             "Executable/entity input cannot establish local INI path authority",
         ));
     }
-    let value = if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '\'' | '"')) {
+    let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'));
+    let quoted = quote.is_some();
+    let value = if let Some(quote) = quote {
         let rest = &raw[1..];
         let Some(end) = rest.find(quote) else {
             return Err(unavailable(
@@ -64,7 +66,14 @@ fn literal(raw: &str, path: &Path) -> Result<String, CaptureError> {
             value.to_owned()
         }
     };
-    if value.contains(['$', '\0', '\r', '\n', '|', '&', '(', ')', '~']) || value.contains("://") {
+    // `|&()~` are expression operators only outside quotes; inside a quoted value they
+    // are literal (Windows 8.3 names such as `C:\PROGRA~1\php` contain `~`).
+    let operators: &[char] = if quoted {
+        &['$', '\0', '\r', '\n']
+    } else {
+        &['$', '\0', '\r', '\n', '|', '&', '(', ')', '~']
+    };
+    if value.contains(operators) || value.contains("://") {
         return Err(unavailable(
             path,
             "INI include_path has environment, expression, or stream-dependent paths",

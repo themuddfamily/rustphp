@@ -5,7 +5,7 @@ fn write(root: &Path, name: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 fn tiny() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(dir.path(),"src/main.php","<?php function main() {} function orphan() {} class Api { public function publicApi() {} }");
     dir
 }
@@ -387,7 +387,7 @@ fn proven_internal_links_are_stamped_but_external_links_and_unreadable_sources_f
         &CancellationToken::new()
     )
     .is_ok());
-    let external = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     symlink(external.path(), dir.path().join("outside")).unwrap();
     assert_eq!(
         capture(
@@ -493,7 +493,7 @@ fn include_paths_inside_project_preserve_candidate_ownership_and_declared_order(
 #[test]
 fn explicitly_configured_external_include_roots_are_read_only_dependencies() {
     let dir = tiny();
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         library.path(),
         "library.php",
@@ -565,7 +565,7 @@ fn configured_libraries_can_be_read_without_reporting_excluded_project_candidate
 #[test]
 fn project_include_config_and_library_overlays_are_frozen_and_invalidated() {
     let dir = tiny();
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         library.path(),
         "library.php",
@@ -611,7 +611,7 @@ fn project_include_config_and_library_overlays_are_frozen_and_invalidated() {
 #[test]
 fn composer_root_and_installed_package_include_paths_are_proven_and_ordered() {
     let dir = tiny();
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         library.path(),
         "external.php",
@@ -724,7 +724,7 @@ fn missing_dynamic_file_and_archive_include_entries_do_not_certify_authority() {
 fn graph_retains_project_code_reached_only_through_a_configured_library_include() {
     let dir = tiny();
     closed(dir.path());
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(dir.path(),"src/main.php","<?php function main() { include 'bridge.php'; } function used_from_library() {} function unused_project() {} main();");
     write(library.path(), "bridge.php", "<?php used_from_library();");
     php_include_settings(dir.path(), &[library.path().to_string_lossy().into_owned()]);
@@ -751,7 +751,7 @@ fn graph_retains_project_code_reached_only_through_a_configured_library_include(
 #[test]
 fn configured_library_symlink_aliases_map_to_captured_keys_and_pin_link_identity() {
     let dir = tiny();
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         library.path(),
         "bridge.php",
@@ -768,7 +768,7 @@ fn configured_library_symlink_aliases_map_to_captured_keys_and_pin_link_identity
     assert!(captured.snapshot.files.iter().any(|s| s.path
         == captured.snapshot.include_paths[0].join("bridge.php")
         && s.origin == Origin::Dependency));
-    let other = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     std::fs::remove_file(dir.path().join("library-link")).unwrap();
     std::os::unix::fs::symlink(other.path(), dir.path().join("library-link")).unwrap();
     assert_eq!(
@@ -805,6 +805,17 @@ fn local_ini_parser_preserves_quotes_comments_and_override_semantics() {
         ini::paths("include_path = . ; comment\n", path).unwrap(),
         Vec::<PathBuf>::new()
     );
+    // `~` is literal inside quotes (Windows 8.3 names) but an operator outside them.
+    let short = if cfg!(windows) {
+        "C:/PROGRA~1/php"
+    } else {
+        "/opt/PROGRA~1/php"
+    };
+    assert_eq!(
+        ini::paths(&format!("include_path = \"{short}\"\n"), path).unwrap(),
+        vec![PathBuf::from(short)]
+    );
+    assert!(ini::paths(&format!("include_path = {short}\n"), path).is_err());
     for value in [
         "\"${LIB}\"",
         "LIBRARY_PATH",
@@ -835,7 +846,7 @@ fn ini_conditional_contexts_union_without_asserting_activation_or_priority() {
 #[test]
 fn local_ini_libraries_preserve_project_ownership_and_capture_external_sources() {
     let dir = tiny();
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         library.path(),
         "bridge.php",
@@ -892,8 +903,8 @@ fn local_ini_libraries_preserve_project_ownership_and_capture_external_sources()
 #[test]
 fn nested_user_ini_and_unsaved_root_ini_discover_libraries_and_pin_config() {
     let dir = tiny();
-    let library = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
+    let other = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         library.path(),
         "bridge.php",
@@ -999,7 +1010,7 @@ fn missing_root_ini_creation_invalidates_capture_even_without_library_changes() 
 fn local_ini_library_include_retains_its_project_callees() {
     let dir = tiny();
     closed(dir.path());
-    let library = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(dir.path(), "src/main.php", "<?php function main() { include 'bridge.php'; } function kept_by_ini_library() {} function dead_with_ini() {} main();");
     write(library.path(), "bridge.php", "<?php kept_by_ini_library();");
     write(
