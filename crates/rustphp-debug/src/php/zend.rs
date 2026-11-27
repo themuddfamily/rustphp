@@ -70,6 +70,9 @@ pub mod msg {
     pub const CLOSE_SESSION_NOTIFICATION: u16 = 3;
 }
 
+/// The globals of the debugged script, without PHP's superglobals.
+const GLOBALS_EXPRESSION: &str = "\\array_diff_key($GLOBALS, \\array_flip(array('GLOBALS', '_GET', '_POST', '_COOKIE', '_FILES', '_SERVER', '_ENV', '_REQUEST', '_SESSION')))";
+
 /// Writes message fields.
 #[derive(Default)]
 pub struct Writer(Vec<u8>);
@@ -859,6 +862,19 @@ impl ZendBackend {
         Ok(values)
     }
 
+    /// The script's global variables (without the superglobals) as a
+    /// read-only variables handle: properties without an evaluation path.
+    fn globals_handle(&mut self) -> anyhow::Result<i64> {
+        let PhpValue::Array(globals) = self.eval_value(GLOBALS_EXPRESSION)? else {
+            anyhow::bail!("Zend Debugger returned invalid globals");
+        };
+        let children = globals
+            .iter()
+            .map(|(key, value)| value.to_property(&format!("${}", key_text(key)), ""))
+            .collect();
+        self.handle(children)
+    }
+
     fn eval_value(&mut self, expression: &str) -> anyhow::Result<PhpValue> {
         let frame = self.frame_base;
         self.require_current_frame(Some(frame))?;
@@ -1206,6 +1222,19 @@ impl DebugBackend for ZendBackend {
                 self.captured_frames.contains_key(&frame),
                 "unknown captured frame"
             );
+            // The outermost frame (`{main}`): the real engine (Zend Debugger
+            // 9.2.0) captures no global variables in its stack layers, so its
+            // variables are the globals, read through `$GLOBALS` (the same from
+            // any frame) and shown read-only.
+            if self.captured_frames[&frame].layer == 0
+                && self.captured_frames[&frame].values.is_empty()
+            {
+                return Ok(vec![ScopeInfo {
+                    name: "Globals".into(),
+                    reference: self.globals_handle()?,
+                    expensive: false,
+                }]);
+            }
             let reference = self.captured_handle(CapturedHandle {
                 frame,
                 root: String::new(),

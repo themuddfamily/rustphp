@@ -3331,5 +3331,9 @@
   "Indent body and closing marker (PHP 7.3+)": "Inhalt und Endmarke einrücken (PHP 7.3+)",
   "Instantiation": "Instanziierung",
   "Traits": "Traits",
-  "Heredoc / nowdoc": "Heredoc / Nowdoc"
+  "Heredoc / nowdoc": "Heredoc / Nowdoc",
+  "Trigger cookies:": "Trigger-Cookies:",
+  "Generate trigger cookies": "Trigger-Cookies erzeugen",
+  "Zend Debugger starts a session for requests carrying the start_debug parameters as cookies. Generate them for this IDE, or paste the exact cookies from your toolbar (name=value; name=value).": "Zend Debugger startet eine Sitzung für Anfragen, die die start_debug-Parameter als Cookies mitführen. Erzeugen Sie sie für diese IDE oder fügen Sie die genauen Cookies aus Ihrer Symbolleiste ein (name=value; name=value).",
+  "start_debug=1; debug_host=<reachable IDE host>; debug_port=<Zend listener port>; debug_stop=1": "start_debug=1; debug_host=<erreichbarer IDE-Host>; debug_port=<Zend-Listener-Port>; debug_stop=1"
 }

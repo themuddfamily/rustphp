@@ -3317,5 +3317,9 @@
   "Indent body and closing marker (PHP 7.3+)": "本体と終了マーカーをインデント (PHP 7.3+)",
   "Instantiation": "インスタンス化",
   "Traits": "トレイト",
-  "Heredoc / nowdoc": "Heredoc / nowdoc 文字列"
+  "Heredoc / nowdoc": "Heredoc / nowdoc 文字列",
+  "Trigger cookies:": "トリガー Cookie:",
+  "Generate trigger cookies": "トリガー Cookie を生成",
+  "Zend Debugger starts a session for requests carrying the start_debug parameters as cookies. Generate them for this IDE, or paste the exact cookies from your toolbar (name=value; name=value).": "Zend Debugger は start_debug パラメーターを Cookie として含むリクエストでセッションを開始します。この IDE 用に生成するか、ツールバーの Cookie をそのまま貼り付けてください (name=value; name=value)。",
+  "start_debug=1; debug_host=<reachable IDE host>; debug_port=<Zend listener port>; debug_stop=1": "start_debug=1; debug_host=<到達可能な IDE ホスト>; debug_port=<Zend 待ち受けポート>; debug_stop=1"
 }
