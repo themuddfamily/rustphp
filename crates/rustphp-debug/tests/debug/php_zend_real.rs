@@ -10,7 +10,7 @@
 //!   output and termination.
 //! * Web: `php -S` in the container, the request carrying the IDE's
 //!   `start_debug` query (with `debug_session_id` / `original_url`), then the
-//!   `ZendDebuggerCookie` toolbar cookie instead of the query.
+//!   same parameters as individual cookies instead of the query.
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

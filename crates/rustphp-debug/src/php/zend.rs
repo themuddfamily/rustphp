@@ -60,6 +60,13 @@ pub mod msg {
     pub const SESSION_STARTED_NOTIFICATION: u16 = 2005;
     pub const PARSING_ERROR_NOTIFICATION: u16 = 2006;
     pub const DEBUGGER_ERROR_NOTIFICATION: u16 = 2007;
+    /// The engine starts processing a file (the script, then every include)
+    /// and waits for [`CONTINUE_PROCESS_FILE_NOTIFICATION`]: PDT's hook for
+    /// installing that file's breakpoints first. Unanswered, the script
+    /// never runs (real Zend Debugger 9.2).
+    pub const START_PROCESS_FILE_NOTIFICATION: u16 = 2009;
+    /// The IDE's answer to [`START_PROCESS_FILE_NOTIFICATION`]: no fields.
+    pub const CONTINUE_PROCESS_FILE_NOTIFICATION: u16 = 2010;
     pub const CLOSE_SESSION_NOTIFICATION: u16 = 3;
 }
 
@@ -117,6 +124,23 @@ impl<'a> Reader<'a> {
         self.0 = rest;
         Some(String::from_utf8_lossy(text).into_owned())
     }
+}
+
+/// The script URI, request query and options of a session-started message.
+/// The real engine (Zend Debugger 9.2) sends a leading integer (2004102501)
+/// before the file name, URI, query and options strings, and reports
+/// `original_url` in the options (`&original_url=…`, decoded); the PDT layout
+/// has no leading integer. Both are accepted.
+fn session_started_fields(payload: &[u8]) -> (String, String, String) {
+    let mut fields = Reader::new(payload);
+    if Reader::new(payload).string().is_none() {
+        let _header = fields.int();
+    }
+    let _file = fields.string();
+    let uri = fields.string().unwrap_or_default();
+    let query = fields.string().unwrap_or_default();
+    let options = fields.string().unwrap_or_default();
+    (uri, query, options)
 }
 
 /// A received message: `(type, payload)`.
@@ -530,11 +554,16 @@ impl ZendBackend {
             kind == msg::SESSION_STARTED_NOTIFICATION,
             "Zend Debugger: expected the session start, got message {kind}"
         );
-        let mut fields = Reader::new(&payload);
-        let _file = fields.string();
-        let uri = fields.string().unwrap_or_default();
-        let query = fields.string().unwrap_or_default();
-        let request = zend_web::parse_query(&query);
+        let (uri, query, options) = session_started_fields(&payload);
+        let mut request = zend_web::parse_query(&query);
+        // Cookie-started sessions report `original_url` only in the options,
+        // already decoded (it may contain `&`): take it verbatim.
+        if request.original_url.is_none() {
+            request.original_url = options
+                .strip_prefix("&original_url=")
+                .filter(|url| !url.is_empty())
+                .map(str::to_string);
+        }
         let mut backend = ZendBackend {
             stream,
             incoming: rx,
@@ -584,6 +613,15 @@ impl ZendBackend {
         self.request.session_id.as_deref()
     }
 
+    /// Lets the engine run the file it announced (see
+    /// [`msg::START_PROCESS_FILE_NOTIFICATION`]). Breakpoints are installed up
+    /// front with engine paths, so every file can continue at once.
+    fn continue_process_file(&mut self) -> anyhow::Result<()> {
+        self.stream
+            .write_all(&Writer::default().message(msg::CONTINUE_PROCESS_FILE_NOTIFICATION))?;
+        Ok(())
+    }
+
     /// Sends a request; returns its id.
     fn send(&mut self, kind: u16, fields: Writer) -> anyhow::Result<i32> {
         let id = self.next_request;
@@ -609,6 +647,11 @@ impl ZendBackend {
                 if fields.int() == Some(id) {
                     return Ok((got, payload[4..].to_vec()));
                 }
+            }
+            if got == msg::START_PROCESS_FILE_NOTIFICATION {
+                // The engine waits for this answer; never queue it.
+                self.continue_process_file()?;
+                continue;
             }
             self.queued.push_back((got, payload));
         }
@@ -905,6 +948,11 @@ impl ZendBackend {
                             .unwrap_or_else(|| "Malformed Zend debugger error notification".into())
                     ),
                 });
+            }
+            msg::START_PROCESS_FILE_NOTIFICATION => {
+                if self.continue_process_file().is_err() {
+                    self.end();
+                }
             }
             msg::SCRIPT_ENDED_NOTIFICATION | msg::CLOSE_SESSION_NOTIFICATION => self.end(),
             _ => {}
@@ -2212,6 +2260,34 @@ mod tests {
             Some(msg::CLOSE_SESSION_NOTIFICATION)
         );
         engine.join().unwrap();
+    }
+
+    /// The layout captured from Zend Debugger 9.2.0 (PHP 7.2): a leading
+    /// integer, then file, URI, query and options.
+    #[test]
+    fn session_started_reads_the_real_engine_layout() {
+        let real = Writer::default()
+            .int(2004102501)
+            .string("/srv/app/calc.php")
+            .string("/calc.php")
+            .string("debug_session_id=4713&debug_coverage=0")
+            .string("&original_url=http://app.test/calc.php?a=1&b=2")
+            .0;
+        let (uri, query, options) = session_started_fields(&real);
+        assert_eq!(uri, "/calc.php");
+        assert_eq!(query, "debug_session_id=4713&debug_coverage=0");
+        assert_eq!(options, "&original_url=http://app.test/calc.php?a=1&b=2");
+        // PDT layout (no leading integer) still reads the same fields.
+        let pdt = Writer::default()
+            .string("/srv/app/calc.php")
+            .string("/srv/app/calc.php")
+            .string("start_debug=1&debug_session_id=9")
+            .string("")
+            .int(PROTOCOL_ID)
+            .0;
+        let (uri, query, _) = session_started_fields(&pdt);
+        assert_eq!(uri, "/srv/app/calc.php");
+        assert_eq!(query, "start_debug=1&debug_session_id=9");
     }
 
     #[test]
