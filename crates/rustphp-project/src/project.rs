@@ -743,8 +743,15 @@ pub fn undefined_path_variables(project: &Path, other_macro: &dyn Fn(&str) -> bo
 /// part: a Windows verbatim project path (`\\?\C:\…`, from `canonicalize`)
 /// does not treat `/` as a separator.
 fn resolve(project: &Path, stored: &Path) -> PathBuf {
-    if stored.is_absolute() {
+    // On Windows `\opt\python` (and `/`) is rooted but not absolute: it is on the
+    // project's drive, not inside the project.
+    if stored.is_absolute() || stored.has_root() {
         let mut out = PathBuf::new();
+        if !stored.is_absolute() {
+            if let Some(prefix @ Component::Prefix(_)) = project.components().next() {
+                out.push(prefix.as_os_str());
+            }
+        }
         for c in stored.components() {
             match c {
                 Component::CurDir => {}
@@ -998,6 +1005,9 @@ mod tests {
 
     #[test]
     fn relative_paths_resolve_lexically() {
+        // A rooted path is never inside the project (Windows: on the project's drive).
+        let rooted = resolve(&crate::test_paths::abs("/w/proj"), Path::new("/opt/python"));
+        assert_eq!(rooted, crate::test_paths::abs("/opt/python"));
         assert_eq!(
             resolve(
                 &crate::test_paths::abs("/w/proj"),

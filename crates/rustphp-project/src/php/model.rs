@@ -390,8 +390,8 @@ mod tests {
 
     #[test]
     fn local_interpreter_passes_config_and_options() {
-        let mut php = PhpInterpreter::local("PHP 8.4", "/usr/bin/php8.4");
-        php.config_file = Some("/etc/php/custom.ini".into());
+        let mut php = PhpInterpreter::local("PHP 8.4", abs("/usr/bin/php8.4"));
+        php.config_file = Some(abs_str("/etc/php/custom.ini"));
         php.options = vec![IniDirective::new("memory_limit", "-1")];
         php.debugger_extension = Some("xdebug.so".into());
         let run = line(
@@ -399,12 +399,12 @@ mod tests {
             &[abs_str("/home/u/app/index.php").as_str()],
             Some("/home/u/app"),
         );
-        assert_eq!(run.program, PathBuf::from("/usr/bin/php8.4"));
+        assert_eq!(run.program, abs("/usr/bin/php8.4"));
         assert_eq!(
             run.args,
             args(&[
                 "-c",
-                "/etc/php/custom.ini",
+                abs_str("/etc/php/custom.ini").as_str(),
                 "-d",
                 "memory_limit=-1",
                 abs_str("/home/u/app/index.php").as_str()
@@ -423,7 +423,7 @@ mod tests {
             image: "php:8.3-cli".into(),
             docker: None,
             network: Some("backend".into()),
-            volumes: vec!["/data:/data:ro".into()],
+            volumes: vec![format!("{}:/data:ro", abs_str("/data"))],
             run_options: "--add-host db:10.0.0.2 -e 'APP_ENV=test'".into(),
         });
         let php = PhpInterpreter::remote("Docker", target, "php");
@@ -444,7 +444,7 @@ mod tests {
                 "-v",
                 format!("{}:/opt/project", abs_str("/home/u/app")).as_str(),
                 "-v",
-                "/data:/data:ro",
+                format!("{}:/data:ro", abs_str("/data")).as_str(),
                 "-w",
                 "/opt/project/bin",
                 "--add-host",
