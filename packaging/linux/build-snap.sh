@@ -56,7 +56,7 @@ fi
 tar -C "$ROOT" "${EXCLUDES[@]}" -cf - . | tar -C "$STAGE" -xf -
 cp packaging/linux/snap/snapcraft.yaml "$STAGE/snap/snapcraft.yaml"
 
-(cd "$STAGE" && snapcraft ${ARGS[@]+"${ARGS[@]}"})
+(cd "$STAGE" && snapcraft pack ${ARGS[@]+"${ARGS[@]}"})
 found=0
 for snap in "$STAGE"/*.snap; do
   [[ -f $snap ]] || continue

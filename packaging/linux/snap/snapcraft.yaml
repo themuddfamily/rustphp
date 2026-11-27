@@ -23,9 +23,10 @@ base: core24
 confinement: classic
 license: Apache-2.0
 icon: packaging/linux/rustphp.svg
-architectures:
-  - build-on: amd64
-  - build-on: arm64
+# core24 replaces `architectures` with `platforms`; each entry builds on and for itself.
+platforms:
+  amd64:
+  arm64:
 
 apps:
   rustphp:
