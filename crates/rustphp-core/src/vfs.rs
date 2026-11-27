@@ -58,6 +58,13 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     without_verbatim_prefix(normalize_path_inner(path, 0))
 }
 
+/// [`std::fs::canonicalize`] in the ordinary spelling ([`without_verbatim_prefix`]): on
+/// Windows `C:\x` instead of `\\?\C:\x`, so canonical paths compare equal to paths from
+/// editors, URIs, settings and the rest of the IDE.
+pub fn canonicalize_plain(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(without_verbatim_prefix)
+}
+
 /// `\\?\C:\x` → `C:\x` and `\\?\UNC\server\share\x` → `\\server\share\x` (Windows; other
 /// paths unchanged). The standard library adds the verbatim form back where long paths
 /// need it.

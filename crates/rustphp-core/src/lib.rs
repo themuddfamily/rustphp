@@ -24,6 +24,8 @@ pub mod php_names;
 pub mod process;
 pub mod process_tree;
 pub mod tasks;
+#[doc(hidden)]
+pub mod test_paths;
 pub mod vfs;
 
 pub use cancel::{CancellationToken, Cancelled};
