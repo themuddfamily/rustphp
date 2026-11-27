@@ -1,6 +1,7 @@
-name: CI (disabled source recipe)
-# No push/pull_request triggers. Every job is unconditionally disabled until an
-# explicit operator decision after deferred local verification.
+name: CI
+# Manual trigger only (no push/pull_request runs): the owner dispatches it.
+# The check job was enabled by the owner on 2026-11-27; the dependencies job
+# stays disabled until cargo-deny is provisioned on the runner.
 on:
   workflow_dispatch:
 permissions:
@@ -15,7 +16,6 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   check:
-    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +38,7 @@ jobs:
       # Every crate defaults to PHP-only, so this is the product configuration.
       - run: cargo test --locked --workspace --no-fail-fast -- --test-threads=2
       - name: Verify isolated PHP-only binary gating
-        run: cargo test --locked -p rustphp --test python_gating --no-default-features -- --test-threads=2
+        run: "cargo test --locked -p rustphp --test binary --no-default-features -- --test-threads=2 python_gating::"
       - run: cargo build --locked -p rustphp --bin rustphp
       # The python configuration is opt-in (no crate enables it by default):
       # strict clippy of every target plus the python-gated library unit tests.
