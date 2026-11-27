@@ -109,6 +109,8 @@ fn terminate(child: &mut Child, _owner: &rustphp_core::process_tree::ProcessTree
     }
     #[cfg(windows)]
     {
+        // The whole tree is ended through its job object, not this handle.
+        let _ = child;
         _owner.request_force();
         true
     }
