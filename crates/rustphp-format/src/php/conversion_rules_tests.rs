@@ -41,13 +41,23 @@ fn heredocs_that_cannot_be_reindented_safely_stay_verbatim() {
         // A body line that is less indented than the marker (not valid PHP
         // for flexible heredocs, but never rewritten).
         "<?php\n\nfunction f()\n{\n    return <<<EOT\n      a\n     b\n      EOT;\n}\n",
-        // A CRLF heredoc body.
-        "<?php\r\n\r\nfunction f()\r\n{\r\n    return <<<EOT\r\n      a\r\n      EOT;\r\n}\r\n",
+        // An LF heredoc body in a CRLF file: re-terminating it would change the value.
+        "<?php\r\n\r\nfunction f()\r\n{\r\n    return <<<EOT\n      a\n      EOT;\r\n}\r\n",
+        // A lone CR in the body.
+        "<?php\n\nfunction f()\n{\n    return <<<EOT\n      a\r      b\n      EOT;\n}\n",
     ] {
         let out = fmt_with(source, &per);
         let body = |s: &str| s[s.find("<<<").unwrap()..s.find("EOT;").unwrap()].to_string();
         assert_eq!(body(&out), body(source), "{out}");
     }
+    // A CRLF file's CRLF heredoc is re-indented like an LF one, keeping its endings.
+    assert_eq!(
+        fmt_with(
+            "<?php\r\n\r\nfunction f()\r\n{\r\n    return <<<EOT\r\n      a\r\n      EOT;\r\n}\r\n",
+            &per
+        ),
+        "<?php\r\n\r\nfunction f()\r\n{\r\n    return <<<EOT\r\n        a\r\n        EOT;\r\n}\r\n"
+    );
     // PSR-12 does not re-indent heredocs.
     let source = "<?php\n\nfunction f()\n{\n    return <<<EOT\n      a\n      EOT;\n}\n";
     assert_eq!(fmt_with(source, &preset("PSR-12")), source);
