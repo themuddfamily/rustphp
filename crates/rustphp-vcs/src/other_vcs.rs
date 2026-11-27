@@ -1031,10 +1031,11 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_paths::{abs, abs_str};
     fn command(provider: Provider, operation: Operation, args: Arguments) -> CommandPlan {
         plan(
             provider,
-            Path::new("/workspace"),
+            &abs("/workspace"),
             operation,
             &args,
             &RootSettings {
@@ -1087,7 +1088,7 @@ mod tests {
             Arguments {
                 name: "fix.patch".into(),
                 message: "Fix selected files".into(),
-                paths: vec![PathBuf::from("/workspace/file with spaces.py")],
+                paths: vec![abs("/workspace/file with spaces.py")],
                 ..Default::default()
             },
         );
@@ -1096,7 +1097,7 @@ mod tests {
         assert!(mq
             .args
             .iter()
-            .any(|arg| arg == "/workspace/file with spaces.py"));
+            .any(|arg| *arg == abs_str("/workspace/file with spaces.py")));
     }
     #[test]
     fn svn_history_uses_selected_file_and_ignore_preserves_multiline_value() {
@@ -1104,18 +1105,18 @@ mod tests {
             Provider::Subversion,
             Operation::Log,
             Arguments {
-                paths: vec![PathBuf::from("/workspace/example.py")],
+                paths: vec![abs("/workspace/example.py")],
                 ..Default::default()
             },
         );
         assert!(history
             .args
-            .ends_with(&["--".into(), "/workspace/example.py".into()]));
+            .ends_with(&["--".into(), abs_str("/workspace/example.py")]));
         let ignore = command(
             Provider::Subversion,
             Operation::Ignore,
             Arguments {
-                paths: vec![PathBuf::from("/workspace")],
+                paths: vec![abs("/workspace")],
                 value: "*.pyc\n__pycache__".into(),
                 ..Default::default()
             },
@@ -1148,7 +1149,7 @@ mod tests {
             Arguments {
                 name: "job00001".into(),
                 change: "42".into(),
-                paths: vec!["/workspace/a.py".into()],
+                paths: vec![abs("/workspace/a.py")],
                 ..Default::default()
             },
         );
@@ -1160,10 +1161,10 @@ mod tests {
     fn captured_roots_reject_other_repository_files() {
         assert!(plan(
             Provider::Mercurial,
-            Path::new("/workspace"),
+            &abs("/workspace"),
             Operation::Add,
             &Arguments {
-                paths: vec!["/different/file.py".into()],
+                paths: vec![abs("/different/file.py")],
                 ..Default::default()
             },
             &RootSettings::default(),

@@ -779,7 +779,13 @@ mod tests {
         git2::Repository::init_bare(&bare).unwrap();
         std::fs::create_dir_all(&seed).unwrap();
         git(&seed, &["init", "-q", "-b", "main"]);
-        for (k, v) in [("user.name", "Ann"), ("user.email", "ann@example.com")] {
+        // The fixtures compare LF text: no line-ending conversion from a global
+        // core.autocrlf (true on Windows CI runners).
+        for (k, v) in [
+            ("user.name", "Ann"),
+            ("user.email", "ann@example.com"),
+            ("core.autocrlf", "false"),
+        ] {
             git(&seed, &["config", k, v]);
         }
         write(&seed, "a.py", "line1\nline2\nline3\n");
@@ -800,6 +806,8 @@ mod tests {
                 &[
                     "clone",
                     "-q",
+                    "-c",
+                    "core.autocrlf=false",
                     "-b",
                     "main",
                     &url,

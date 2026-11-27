@@ -396,27 +396,30 @@ impl SetupCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_paths::abs;
     #[test]
     fn svn_setup_creates_a_separate_repository_and_checkout() {
         let plan = Integration {
             provider: Provider::Subversion,
-            root: PathBuf::from("/project/work"),
-            repository: PathBuf::from("/repositories/project space"),
+            root: abs("/project/work"),
+            repository: abs("/repositories/project space"),
             create_local: true,
             ..Default::default()
         };
         let commands = plan.commands().unwrap();
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[0].args[0], "create");
-        assert!(commands[1]
-            .args
-            .contains(&"file:///repositories/project%20space".into()));
+        assert!(commands[1].args.contains(&if cfg!(windows) {
+            "file:///C:/repositories/project%20space".to_string()
+        } else {
+            "file:///repositories/project%20space".to_string()
+        }));
     }
     #[test]
     fn perforce_setup_does_not_put_credentials_in_the_client_spec() {
         let plan = Integration {
             provider: Provider::Perforce,
-            root: PathBuf::from("/project/work"),
+            root: abs("/project/work"),
             endpoint: "ssl:p4.example:1666".into(),
             workspace: "alice-work".into(),
             user: "alice".into(),

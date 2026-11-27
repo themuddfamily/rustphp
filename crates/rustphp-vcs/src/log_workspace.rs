@@ -178,6 +178,10 @@ impl GitRepo {
             q.author != "me" || !me.is_empty(),
             "Configure Git user.email before filtering by me"
         );
+        let path_filter = q
+            .path
+            .as_ref()
+            .map(|path| crate::relative_to_root(&self.root, path).unwrap_or_else(|| path.clone()));
         let mut rows = Vec::new();
         for id in walk {
             if cancel.load(Ordering::Acquire) {
@@ -212,8 +216,7 @@ impl GitRepo {
             {
                 continue;
             }
-            if let Some(path) = &q.path {
-                let path = path.strip_prefix(&self.root).unwrap_or(path);
+            if let Some(path) = &path_filter {
                 let tree = c.tree()?;
                 let parents = if c.parent_count() == 0 {
                     vec![None]
