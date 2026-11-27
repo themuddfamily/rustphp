@@ -2527,6 +2527,20 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let repo = GitRepo::init(&dir).unwrap();
+            // CI runners have no global identity; the CLI commit path needs one.
+            // Set it in this repository only, never globally.
+            for (key, value) in [
+                ("user.name", "RustPHP Test"),
+                ("user.email", "test@example.invalid"),
+            ] {
+                let status = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["config", "--local", key, value])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "git config {key}");
+            }
             (TempRepo(dir), repo)
         }
 
