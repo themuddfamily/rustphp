@@ -38,7 +38,8 @@ fn fixture() -> Option<Fixture> {
     let script = fixture._root.path().join("output.py");
     std::fs::write(
         &script,
-        "import sys,time\nsys.stdout.write('π😀\\nπ🙂')\nsys.stdout.flush()\ntime.sleep(60)\n",
+        // UTF-8 bytes: a piped Windows Python encodes text with the ANSI code page.
+        "import sys,time\nsys.stdout.buffer.write('π😀\\nπ🙂'.encode())\nsys.stdout.flush()\ntime.sleep(60)\n",
     )
     .unwrap();
     let session = rustphp_run::RunSession::spawn_command(

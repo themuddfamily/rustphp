@@ -1563,8 +1563,13 @@ mod tests {
         edited_tab(&mut app, &dir.path().join("main.py"));
         edited_tab(&mut app, &dir.path().join("app.py"));
         // A terminal session: exiting would terminate it.
+        let shell = if cfg!(windows) {
+            std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into())
+        } else {
+            "/bin/sh".into()
+        };
         app.terminal_panel
-            .open_command("sh", "/bin/sh", &[], dir.path(), &[])
+            .open_command("sh", &shell, &[], dir.path(), &[])
             .unwrap();
         let alive = |app: &mut IdeApp| app.terminal_panel.tabs[0].terminal.is_alive();
         app.request_exit();

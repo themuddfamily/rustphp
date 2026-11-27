@@ -1389,7 +1389,10 @@ mod tests {
         );
         assert_eq!(report.errors.len(), 1);
         assert!(
-            report.errors[0].starts_with("Syntaxes/broken.tmLanguage.json: invalid JSON grammar"),
+            // The bundle-relative path uses native separators.
+            report.errors[0]
+                .replace('\\', "/")
+                .starts_with("Syntaxes/broken.tmLanguage.json: invalid JSON grammar"),
             "{:?}",
             report.errors
         );

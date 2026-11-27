@@ -240,7 +240,13 @@ fn actual_project_catalog_tracks_successful_save_and_queued_external_template_ev
     assert!(!names(&app).contains(&"Saved project".to_owned()));
     // A watcher may emit only the removed parent, which is no longer a directory.
     let parent = root.path().join(".rustphp");
-    std::fs::remove_dir_all(&parent).unwrap();
+    if cfg!(windows) {
+        // The open project's workspace lock inside `.rustphp` cannot be deleted
+        // on Windows; remove the store and report its parent alone.
+        std::fs::remove_file(ft::project_store_path(root.path())).unwrap();
+    } else {
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
     tx.send(Ok(notify::Event::new(notify::EventKind::Remove(
         notify::event::RemoveKind::Folder,
     ))

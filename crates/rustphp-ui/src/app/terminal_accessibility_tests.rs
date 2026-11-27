@@ -413,5 +413,9 @@ fn escape_returns_focus_to_editor_when_enabled() {
     );
     frame(app, &ctx, 0.7, vec![]);
     assert!(app.terminal_panel.focused);
-    assert!(shell_echo(app).contains("^["), "the shell received Escape");
+    // The Unix line discipline echoes the received ESC as `^[`; a Windows
+    // pseudo console echoes nothing for it.
+    if cfg!(unix) {
+        assert!(shell_echo(app).contains("^["), "the shell received Escape");
+    }
 }

@@ -1203,15 +1203,17 @@ mod tests {
 
     #[test]
     fn interpreter_launcher_runs_programs_through_php() {
+        use crate::plain_path::test_paths::{abs, abs_str};
+        let php = abs_str("/usr/bin/php");
         let launcher = InterpreterLauncher::new(
-            rustphp_project::php::PhpInterpreter::local("PHP", "/usr/bin/php"),
-            PathBuf::from("/p"),
+            rustphp_project::php::PhpInterpreter::local("PHP", &php),
+            abs("/p"),
         );
         let cmd = launcher
             .command(
-                "/usr/bin/php",
+                &php,
                 &["composer.phar".into(), "install".into()],
-                Path::new("/p"),
+                &abs("/p"),
             )
             .unwrap();
         let args: Vec<String> = cmd
@@ -1223,7 +1225,7 @@ mod tests {
             "{args:?}"
         );
         let cmd = launcher
-            .command("composer", &["install".into()], Path::new("/p"))
+            .command("composer", &["install".into()], &abs("/p"))
             .unwrap();
         let args: Vec<String> = cmd
             .get_args()
@@ -1236,8 +1238,8 @@ mod tests {
             .unwrap();
         assert!(code.contains("proc_open(['composer', 'install']"), "{code}");
         assert_eq!(
-            launcher.map_path(Path::new("/p/composer.phar")).unwrap(),
-            "/p/composer.phar"
+            launcher.map_path(&abs("/p/composer.phar")).unwrap(),
+            abs_str("/p/composer.phar")
         );
     }
 }
