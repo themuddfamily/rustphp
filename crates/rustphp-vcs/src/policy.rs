@@ -186,7 +186,9 @@ impl GitRepo {
     }
     pub fn stage(&self, path: &Path) -> anyhow::Result<()> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git stage")?;
-        let rel = path.strip_prefix(&self.root)?;
+        let rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow::anyhow!("{} is outside the repository", path.display()))?;
         Self::run_git_in(
             &self.root,
             &[
@@ -269,8 +271,10 @@ impl GitRepo {
         if !staging_area && self.repo.state() == git2::RepositoryState::Clean {
             // Stage selected untracked files first; --only keeps unrelated index entries out.
             for path in paths {
-                let rel = path.strip_prefix(&self.root)?;
-                if !path.exists() && self.repo.index()?.get_path(rel, 0).is_none() {
+                let rel = self.rel(path).ok_or_else(|| {
+                    anyhow::anyhow!("{} is outside the repository", path.display())
+                })?;
+                if !path.exists() && self.repo.index()?.get_path(&rel, 0).is_none() {
                     continue;
                 }
                 let output = crate::git_command(
@@ -292,7 +296,7 @@ impl GitRepo {
             args.extend(
                 paths
                     .iter()
-                    .filter_map(|p| p.strip_prefix(&self.root).ok())
+                    .filter_map(|p| self.rel(p))
                     .map(|p| p.to_string_lossy().into_owned()),
             );
         }
