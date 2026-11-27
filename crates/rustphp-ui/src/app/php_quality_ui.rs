@@ -1193,7 +1193,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/Sample.php"), SAMPLE).unwrap();
-        std::os::unix::fs::symlink(fixture.join("vendor"), root.join("vendor")).unwrap();
+        crate::app::test_fs::link_dir(&fixture.join("vendor"), &root.join("vendor")).unwrap();
         Some((dir, root))
     }
 

@@ -433,6 +433,8 @@ mod template_catalog_ui;
 mod terminal_accessibility_tests;
 mod terminal_workspace;
 mod test_frameworks;
+#[cfg(test)]
+mod test_fs;
 mod testing_ui;
 mod todo_settings_ui;
 #[cfg(test)]

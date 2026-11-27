@@ -672,16 +672,14 @@ mod tests {
             PathBuf::from("assets/a b.js")
         );
     }
+    #[cfg(unix)]
     #[test]
     fn symlink_escape_is_never_served() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret"), b"private").unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
-            assert!(resolve(root.path(), "escape/secret").is_err());
-        }
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
+        assert!(resolve(root.path(), "escape/secret").is_err());
     }
     #[test]
     fn live_reload_is_injected_before_body_close_and_preserves_scripts() {
