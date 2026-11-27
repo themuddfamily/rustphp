@@ -425,7 +425,7 @@ fn cancellation_during_cross_file_read_does_not_publish_partial_graph_findings()
             self.source.constant_files(fqn)
         }
         fn read(&self, path: &Path) -> Option<Arc<str>> {
-            if path == &abs("/project/lib/bridge.php") {
+            if path == abs("/project/lib/bridge.php") {
                 self.token.cancel();
             }
             self.source.read(path)

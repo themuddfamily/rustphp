@@ -1072,7 +1072,6 @@ mod os_lock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustphp_core::vfs::PlainCanonicalize as _;
     #[cfg(unix)]
     #[test]
     fn dropping_session_lease_releases_lock_while_duplicate_description_lives() {
@@ -1203,6 +1202,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn interpreter_symlinks_preserve_distinct_sdk_authority_and_stale_guards() {
+        use rustphp_core::vfs::PlainCanonicalize as _;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize_plain().unwrap();
         let base_python = root.join("base-python");
