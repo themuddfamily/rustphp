@@ -422,7 +422,9 @@ mod tests {
             std::fs::read_to_string(dst.join("plugins/com.x/plugin.json")).unwrap(),
             "installed"
         );
-        assert!(!dst.join("plugins/com.y").exists() && !dst.join("Plugins").exists());
+        // `Plugins` names the existing `plugins` directory on case-insensitive file
+        // systems (Windows, macOS): check the entry the bundle tried to add.
+        assert!(!dst.join("plugins/com.y").exists() && !dst.join("Plugins/com.z").exists());
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
     }

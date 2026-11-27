@@ -1311,7 +1311,24 @@ fn overlay(old: &mut Value, new: &Value) {
 
 fn read_checked(path: &Path) -> Result<Option<Vec<u8>>, WindowSessionError> {
     match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Unix reports a path below a regular file as ENOTDIR; Windows calls it
+            // missing. Either way the configuration is inaccessible, not empty.
+            let existing = path
+                .ancestors()
+                .skip(1)
+                .find(|ancestor| std::fs::symlink_metadata(ancestor).is_ok());
+            if existing.is_some_and(|ancestor| !ancestor.is_dir()) {
+                return Err(io(
+                    path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        "an ancestor of the configuration is not a folder",
+                    ),
+                ));
+            }
+            return Ok(None);
+        }
         Err(e) => return Err(io(path, e)),
         Ok(meta) if !meta.is_file() => {
             return Err(WindowSessionError::Invalid {
@@ -1495,18 +1512,28 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     };
     let from: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: both pointers are valid null-terminated strings for the call.
-    if unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } != 0
-    {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+    // Replacing a file that another process (a reading window, a virus scanner)
+    // has open fails with access denied / sharing violation until it closes it:
+    // readers hold it only briefly, so retry for a bounded time.
+    let mut attempts = 0;
+    loop {
+        // SAFETY: both pointers are valid null-terminated strings for the call.
+        if unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        attempts += 1;
+        if attempts >= 200 || !matches!(error.raw_os_error(), Some(5) | Some(32)) {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

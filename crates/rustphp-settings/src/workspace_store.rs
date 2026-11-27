@@ -483,7 +483,16 @@ impl WorkspaceStore {
             ws.startup_tasks = order.startup_tasks.clone();
         }
         let mut stored = ws.clone();
-        stored.map_paths(|p| Some(p.strip_prefix(&self.project).unwrap_or(p).into()));
+        stored.map_paths(|p| {
+            // `self.project` is normalized; a path spelled through an alias of the
+            // root (a symlink, a Windows 8.3 short name) is relative to it too.
+            let relative = p.strip_prefix(&self.project).map(Path::to_path_buf).or_else(|_| {
+                normalize_path(p)
+                    .strip_prefix(&self.project)
+                    .map(Path::to_path_buf)
+            });
+            Some(relative.unwrap_or_else(|_| p.into()))
+        });
         stored.root = Some(self.project.clone());
         let encoded = serde_json::to_value(stored).map_err(|e| WorkspaceError::Invalid {
             path: Workspace::path_for(&self.project),

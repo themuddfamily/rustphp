@@ -59,7 +59,7 @@ fn write(root: &Path, raw: serde_json::Value) {
 #[test]
 fn checked_store_roundtrips_both_split_orientations_and_logical_detached_bounds() {
     for split in [EditorSplit::SideBySide, EditorSplit::Stacked] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let store = WorkspaceStore::new(dir.path());
         let baseline = store.load().unwrap();
         let lease = store.try_acquire_session().unwrap().unwrap();
@@ -92,7 +92,7 @@ fn checked_store_roundtrips_both_split_orientations_and_logical_detached_bounds(
 }
 #[test]
 fn legacy_flat_session_stays_optional_and_keeps_existing_open_file_fields() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         dir.path(),
         serde_json::json!({"open_files":[{"path":"a.py","caret_line":5,"caret_column":7,"scroll_line":12,"pinned":true}],"active_file":"a.py"}),
@@ -115,7 +115,7 @@ fn legacy_flat_session_stays_optional_and_keeps_existing_open_file_fields() {
 }
 #[test]
 fn malformed_layout_fields_normalize_narrowly_without_losing_valid_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         dir.path(),
         serde_json::json!({"open_files":[{"path":"a.py"},{"path":"b.py"},{"path":"c.py"}],"active_file":"c.py","editor_layout":{"split":"SideBySide","split_fraction":"bad","groups":[{"path":"b.py","group":1},{"path":"a.py","group":-8},{"path":"b.py","group":0},{"path":"ghost.py","group":1},{"path":42,"group":1}],"group_active":["missing.py","a.py", "c.py"],"detached":{"path":"b.py","bounds":{"x":false,"y":0,"width":800,"height":600}}}}),
@@ -150,7 +150,7 @@ fn malformed_layout_fields_normalize_narrowly_without_losing_valid_files() {
 }
 #[test]
 fn unpopulated_split_flattens_and_valid_single_file_detached_reference_survives() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         dir.path(),
         serde_json::json!({"open_files":[{"path":"only.py"}],"active_file":"missing.py","editor_layout":{"split":"Stacked","groups":[{"path":"only.py","group":1}],"group_active":[null,"missing.py"],"split_fraction":99,"detached":{"path":"only.py","bounds":{"x":0,"y":0,"width":-1,"height":600}}}}),
@@ -174,7 +174,7 @@ fn unpopulated_split_flattens_and_valid_single_file_detached_reference_survives(
 }
 #[test]
 fn copied_project_and_external_layout_paths_follow_existing_path_policy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let old = dir.path().join("old");
     let copied = dir.path().join("copied");
     let outside = dir.path().join("outside.py");
@@ -209,7 +209,7 @@ fn copied_project_and_external_layout_paths_follow_existing_path_policy() {
 }
 #[test]
 fn rootless_legacy_layout_drops_other_copy_paths_and_keeps_local_members() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let root = dir.path().join("here");
     let other = dir.path().join("other.py");
     write(
@@ -227,7 +227,7 @@ fn rootless_legacy_layout_drops_other_copy_paths_and_keeps_local_members() {
 }
 #[test]
 fn nested_unknown_layout_fields_survive_path_rebasing_and_explicit_session_change() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let old = dir.path().join("old");
     let root = dir.path().join("copy");
     write(
@@ -262,7 +262,7 @@ fn nested_unknown_layout_fields_survive_path_rebasing_and_explicit_session_chang
 }
 #[test]
 fn layout_is_one_leased_session_domain_and_stale_orientation_change_conflicts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let store = WorkspaceStore::new(dir.path());
     let other = WorkspaceStore::new(dir.path());
     let missing = store.load().unwrap();
@@ -318,7 +318,7 @@ fn layout_is_one_leased_session_domain_and_stale_orientation_change_conflicts() 
 }
 #[test]
 fn invalid_layout_type_is_optional_but_invalid_whole_workspace_still_errors() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     write(
         dir.path(),
         serde_json::json!({"open_files":[{"path":"a.py"}],"editor_layout":"wrong type"}),
@@ -332,7 +332,7 @@ fn invalid_layout_type_is_optional_but_invalid_whole_workspace_still_errors() {
 }
 #[test]
 fn manual_nonfinite_geometry_normalizes_before_serialization_and_clear_removes_layout() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let store = WorkspaceStore::new(dir.path());
     let missing = store.load().unwrap();
     let lease = store.try_acquire_session().unwrap().unwrap();
@@ -419,7 +419,7 @@ fn same_file_instances_retain_split_positions_and_accept_legacy_layout() {
 
 #[test]
 fn checked_store_relocates_shared_instances_and_preserves_nested_future_fields() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let original = directory.path().join("original project");
     let copied = directory.path().join("copied project");
     let file = original.join("π shared.py");

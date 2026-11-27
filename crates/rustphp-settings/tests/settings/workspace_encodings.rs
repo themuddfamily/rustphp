@@ -17,7 +17,7 @@ fn write_workspace(project: &Path, value: serde_json::Value) {
 
 #[test]
 fn old_workspace_without_encoding_records_remains_compatible() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let project = fixture.path().join("project");
     write_workspace(
         &project,
@@ -36,7 +36,7 @@ fn old_workspace_without_encoding_records_remains_compatible() {
 
 #[test]
 fn encoding_records_survive_closed_tabs_and_workspace_roundtrip() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let project = fixture.path().join("project");
     let path = project.join("data.py");
     let mut workspace = Workspace {
@@ -72,10 +72,10 @@ fn encoding_records_survive_closed_tabs_and_workspace_roundtrip() {
 
 #[test]
 fn copied_project_rebases_own_overrides_and_preserves_external_paths_and_unknown_keys() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let original = fixture.path().join("original");
     let copied = fixture.path().join("copied");
-    let external = fixture.path().join("external/data.txt");
+    let external = fixture.path().join("external").join("data.txt");
     let workspace = Workspace {
         file_encodings: vec![
             record(original.join("pkg/main.py"), "utf-8"),
@@ -111,7 +111,7 @@ fn copied_project_rebases_own_overrides_and_preserves_external_paths_and_unknown
 
 #[test]
 fn saved_old_root_absolute_aliases_follow_existing_workspace_path_policy() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let old = fixture.path().join("old");
     let moved = fixture.path().join("moved");
     let external = fixture.path().join("external.py");
@@ -131,7 +131,7 @@ fn saved_old_root_absolute_aliases_follow_existing_workspace_path_policy() {
 
 #[test]
 fn legacy_rootless_absolute_records_use_the_same_filter_as_other_file_records() {
-    let fixture = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let project = fixture.path().join("project");
     let other = fixture.path().join("other/main.py");
     write_workspace(
