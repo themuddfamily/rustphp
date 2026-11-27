@@ -245,7 +245,8 @@ mod tests {
             .filter(|chunk| chunk.kind == crate::process::OutputKind::Stdout)
             .map(|chunk| chunk.text.as_str())
             .collect();
-        assert_eq!(stdout, "redirect EOF:''\n");
+        // Python writes `\r\n` line ends on Windows.
+        assert_eq!(stdout.replace("\r\n", "\n"), "redirect EOF:''\n");
     }
 
     #[cfg(feature = "python")]

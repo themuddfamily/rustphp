@@ -157,8 +157,17 @@ fn runs_a_php_script_with_directives_and_arguments() {
     let text = session.text();
     assert!(text.contains(r#"args=["a b","$HOME","tail"]"#), "{text}");
     assert!(text.contains("memory=77M"), "{text}");
-    let cwd = dir.path().canonicalize().unwrap();
-    assert!(text.contains(&format!("cwd={}", cwd.display())), "{text}");
+    // The working directory as given (an 8.3 short name on Windows CI) or canonical
+    // (macOS `/private/var`).
+    let cwds = [
+        dir.path().to_path_buf(),
+        rustphp_core::vfs::normalize_path(dir.path()),
+    ];
+    assert!(
+        cwds.iter()
+            .any(|cwd| text.contains(&format!("cwd={}", cwd.display()))),
+        "{text}"
+    );
     // The warning on stderr links back to the script.
     let warning = text
         .lines()
@@ -258,13 +267,10 @@ fn starts_queries_and_stops_the_builtin_server() {
     );
 }
 
+/// The absolute path of `php` on `PATH` (a POSIX shell's `command -v` would give an MSYS
+/// path such as `/c/tools/php/php` on Windows).
 fn which_php() -> Option<PathBuf> {
-    let output = std::process::Command::new("sh")
-        .args(["-c", "command -v php"])
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!path.is_empty()).then(|| PathBuf::from(path))
+    which::which("php").ok()
 }
 
 #[test]
@@ -273,7 +279,9 @@ fn scratch_runs_with_the_project_interpreter_and_autoloader() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    // Canonical in the ordinary spelling (a verbatim `\\?\C:\` working directory cannot
+    // start a Windows process).
+    let root = rustphp_core::vfs::normalize_path(dir.path());
     // A Composer-style autoloader for a project class.
     std::fs::create_dir_all(root.join("vendor")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();

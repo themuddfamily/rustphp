@@ -421,7 +421,7 @@ mod tests {
         WslTarget,
     };
     fn planned(target: PhpTarget) -> CommandLine {
-        let root = Path::new("/project");
+        let root: &Path = &crate::test_paths::abs("/project");
         let mut interpreter = PhpInterpreter::remote("test", target, "/usr/bin/php8.4");
         interpreter.path_mappings = vec![PathMapping::new(root, "/srv/app")];
         command(
@@ -431,7 +431,7 @@ mod tests {
             &[
                 "-dxdebug.client_host=127.0.0.1".into(),
                 "-dxdebug.mode=off".into(),
-                "/project/vendor/bin/phpunit".into(),
+                crate::test_paths::abs_str("/project/vendor/bin/phpunit"),
                 "--teamcity".into(),
                 "--filter".into(),
                 "Tests\\CartTest::testAdd".into(),
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn vagrant_uses_documented_extra_ssh_arguments_for_owned_forwarding() {
         let command = planned(PhpTarget::Vagrant(VagrantTarget {
-            vagrantfile_dir: "/project".into(),
+            vagrantfile_dir: crate::test_paths::abs("/project"),
             machine: Some("app".into()),
             ..Default::default()
         }));
@@ -568,12 +568,15 @@ mod engine_planning_tests {
                 }),
                 "php",
             );
-            interpreter.path_mappings = vec![PathMapping::new("/project", "/srv/app")];
+            interpreter.path_mappings = vec![PathMapping::new(
+                crate::test_paths::abs("/project"),
+                "/srv/app",
+            )];
             let planned = command_with_kind(
                 &interpreter,
-                Path::new("/project"),
-                Path::new("/project"),
-                &["/project/app.php".into()],
+                &crate::test_paths::abs("/project"),
+                &crate::test_paths::abs("/project"),
+                &[crate::test_paths::abs_str("/project/app.php")],
                 &[],
                 &[],
                 false,
@@ -600,9 +603,9 @@ mod engine_planning_tests {
             interpreter.target = PhpTarget::Wsl(WslTarget::default());
             let planned = command_with_kind(
                 &interpreter,
-                Path::new("/project"),
-                Path::new("/project"),
-                &["/project/app.php".into()],
+                &crate::test_paths::abs("/project"),
+                &crate::test_paths::abs("/project"),
+                &[crate::test_paths::abs_str("/project/app.php")],
                 &[],
                 &[],
                 false,
@@ -673,7 +676,7 @@ mod existing_container_planning_tests {
             docker: None,
             user: Some("1000".into()),
             workspace_root: "/app".into(),
-            workspace_local: "/project".into(),
+            workspace_local: crate::test_paths::abs("/project"),
             control_php: "php".into(),
             devcontainer_environment: None,
         };
@@ -681,9 +684,9 @@ mod existing_container_planning_tests {
             PhpInterpreter::remote("existing", PhpTarget::ContainerExec(target), "php");
         let command = command_with_kind(
             &interpreter,
-            Path::new("/project"),
-            Path::new("/project"),
-            &["/project/app.php".into()],
+            &crate::test_paths::abs("/project"),
+            &crate::test_paths::abs("/project"),
+            &[crate::test_paths::abs_str("/project/app.php")],
             &[],
             &[],
             false,

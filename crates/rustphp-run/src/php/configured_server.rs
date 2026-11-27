@@ -390,7 +390,7 @@ mod existing_container_server_tests {
     use super::*;
     #[test]
     fn configured_server_uses_guarded_exec_without_container_creation_or_publish() {
-        let root = Path::new("/project");
+        let root: &Path = &crate::test_paths::abs("/project");
         let target = rustphp_project::php::ContainerExecTarget {
             container_id: "b".repeat(64),
             context: "default".into(),

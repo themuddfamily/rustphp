@@ -1584,7 +1584,8 @@ mod tests {
         }
         s.poll();
         assert_eq!(s.status, SessionStatus::Exited(3));
-        let text = s.text();
+        // Python writes `\r\n` line ends on Windows.
+        let text = s.text().replace("\r\n", "\n");
         assert!(text.contains("hello\n"), "{text}");
         assert!(s
             .output
@@ -1779,7 +1780,11 @@ mod tests {
             s.stdin.is_none(),
             "missing redirected input must close its writer"
         );
-        assert!(s.text().contains("got:\n"), "{}", s.text());
+        assert!(
+            s.text().replace("\r\n", "\n").contains("got:\n"),
+            "{}",
+            s.text()
+        );
     }
 
     #[test]
@@ -1805,6 +1810,8 @@ mod tests {
                 .filter(|chunk| chunk.kind == OutputKind::Stdout)
                 .map(|chunk| chunk.text.as_str())
                 .collect::<String>()
+                // Python writes `\r\n` line ends on Windows.
+                .replace("\r\n", "\n")
         };
         let mut session = RunSession::spawn(5, &cfg, None, dir.path());
         wait_for_exit(&mut session);
@@ -1841,7 +1848,9 @@ mod tests {
         };
         for package in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
+            // Canonical in the ordinary spelling: Python's unittest discovery rejects a
+            // verbatim `\\?\C:\` start directory as a different location than its module.
+            let root = rustphp_core::vfs::normalize_path(dir.path());
             std::fs::create_dir_all(root.join("tests")).unwrap();
             if package {
                 std::fs::write(root.join("tests/__init__.py"), "").unwrap();
