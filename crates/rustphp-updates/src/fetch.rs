@@ -457,6 +457,8 @@ mod tests {
                         Err(e) => panic!("local release server did not receive a request: {e}"),
                     }
                 };
+                // Windows sockets inherit the listener's non-blocking mode.
+                connection.set_nonblocking(false).unwrap();
                 connection
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
