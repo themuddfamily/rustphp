@@ -107,11 +107,13 @@ impl PathMapper {
                     .filter(|rest| rest.is_empty() || rest.starts_with('/'))
                     .map(|rest| rest.trim_start_matches('/'))
             }?;
-            Some(if rest.is_empty() {
-                local.clone()
-            } else {
-                local.join(rest)
-            })
+            // Join per segment: host separators (`C:\\app\\src\\A.php`), not a
+            // mixed `C:\\app\\src/A.php`, in links and tracebacks on Windows.
+            Some(
+                rest.split('/')
+                    .filter(|part| !part.is_empty())
+                    .fold(local.clone(), |path, part| path.join(part)),
+            )
         })
     }
 
@@ -181,6 +183,17 @@ mod tests {
         assert_eq!(
             mapper.map(Path::new("/elsewhere/C.php")),
             PathBuf::from("/elsewhere/C.php")
+        );
+        // Mapped files are spelled with host separators (shown in tracebacks).
+        use rustphp_core::test_paths::abs_str;
+        let local = abs_str("/home/me/project");
+        let mapper = PathMapper::new([(local.as_str(), "/var/www/html")]);
+        assert_eq!(
+            mapper
+                .to_local(Path::new("/var/www/html/src/A.php"))
+                .unwrap()
+                .to_string_lossy(),
+            abs_str("/home/me/project/src/A.php")
         );
     }
 }
