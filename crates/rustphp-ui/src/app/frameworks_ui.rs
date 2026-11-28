@@ -629,7 +629,9 @@ impl IdeApp {
         let path = directory.join(format!("{name}.py"));
         let plan = rustphp_project::project_templates::TemplatePlan {
             files: vec![rustphp_project::project_templates::TemplateFile {
-                path: path.strip_prefix(&root).unwrap_or(&path).to_path_buf(),
+                path: super::php_framework_fixes_ui::template_relative(
+                    path.strip_prefix(&root).unwrap_or(&path),
+                ),
                 contents: source,
             }],
             ..Default::default()
@@ -909,7 +911,7 @@ impl IdeApp {
             self.set_status("Create attached templates through File → New in their marked root");
             return;
         };
-        let plan=rustphp_project::project_templates::TemplatePlan{files:vec![rustphp_project::project_templates::TemplateFile{path:relative.clone(),contents:"<!DOCTYPE html>\n<html><body>\n{% block content %}{% endblock %}\n</body></html>\n".into()}],..Default::default()};
+        let plan=rustphp_project::project_templates::TemplatePlan{files:vec![rustphp_project::project_templates::TemplateFile{path:super::php_framework_fixes_ui::template_relative(&relative),contents:"<!DOCTYPE html>\n<html><body>\n{% block content %}{% endblock %}\n</body></html>\n".into()}],..Default::default()};
         match plan.write_new(&root) {
             Ok(()) => {
                 self.refresh_project_files();
