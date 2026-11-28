@@ -80,8 +80,7 @@ pub fn checked_write(
             Err(error) => return Err(error),
         };
         if baseline.as_ref().map(|snapshot| snapshot.revision) != expected {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
+            return Err(super::save_actions::disk_changed(
                 "file changed on disk; reload or Keep before saving",
             ));
         }
@@ -135,19 +134,19 @@ mod tests {
         std::fs::write(&path, b"old").unwrap();
         let old = vfs.read(&path, limits).unwrap().revision;
         std::fs::write(&path, b"external").unwrap();
-        assert_eq!(
-            checked_write(&vfs, &path, b"editor", Some(old), limits, Some(&root))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
+        let conflict =
+            checked_write(&vfs, &path, b"editor", Some(old), limits, Some(&root)).unwrap_err();
+        assert_eq!(conflict.kind(), io::ErrorKind::AlreadyExists);
+        assert!(super::super::save_actions::is_disk_changed(&conflict));
         assert!(!root.exists());
         assert_eq!(std::fs::read(&path).unwrap(), b"external");
         std::fs::write(&root, b"not a directory").unwrap();
         let expected = vfs.read(&path, limits).unwrap().revision;
-        assert!(
-            checked_write(&vfs, &path, b"editor", Some(expected), limits, Some(&root)).is_err()
-        );
+        // A backup root blocked by a file fails (on Windows with ERROR_ALREADY_EXISTS),
+        // but is not a disk change that asks the user to reload.
+        let blocked =
+            checked_write(&vfs, &path, b"editor", Some(expected), limits, Some(&root)).unwrap_err();
+        assert!(!super::super::save_actions::is_disk_changed(&blocked));
         assert_eq!(std::fs::read(&path).unwrap(), b"external");
         let fresh = dir.path().join("new.txt");
         checked_write(&vfs, &fresh, b"new", None, limits, Some(&root)).unwrap();
