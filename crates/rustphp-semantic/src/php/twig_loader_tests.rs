@@ -391,7 +391,8 @@ fn default_loader_replacement_does_not_fall_back_and_closed_tags_do_not_leak() {
 
 #[test]
 fn canonical_literal_external_roots_are_discovered_from_yaml_and_php() {
-    let dir = tempfile::tempdir().unwrap();
+    // Discovered roots are canonical; Windows `TEMP` may be an 8.3 short name.
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let external = dir.path().join("shared-templates");
     std::fs::create_dir(&external).unwrap();
     let root = dir.path().join("project");
