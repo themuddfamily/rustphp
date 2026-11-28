@@ -27,10 +27,8 @@ const QUEUE: usize = 64;
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 enum Command {
-    Open {
-        args: OpenArgs,
-        reply: Option<Incoming>,
-    },
+    // Boxed: the open request is far larger than the close/merge ids.
+    Open(Box<(OpenArgs, Option<Incoming>)>),
     Close(egui::ViewportId),
     Merge(egui::ViewportId),
 }
@@ -58,11 +56,11 @@ impl Binding {
     }
     pub(crate) fn close(&self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        if !self.closing.swap(true, Ordering::AcqRel) {
-            if self.sender.try_send(Command::Close(self.viewport)).is_err() {
-                self.closing.store(false, Ordering::Release);
-                ctx.request_repaint();
-            }
+        if !self.closing.swap(true, Ordering::AcqRel)
+            && self.sender.try_send(Command::Close(self.viewport)).is_err()
+        {
+            self.closing.store(false, Ordering::Release);
+            ctx.request_repaint();
         }
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
@@ -100,7 +98,7 @@ pub(crate) fn open_project(root: &Path) -> Option<Result<(), String>> {
     };
     let result = mailbox
         .sender
-        .try_send(Command::Open { args, reply: None })
+        .try_send(Command::Open(Box::new((args, None))))
         .map_err(|_| "The native project host is busy".to_string());
     mailbox.ctx.request_repaint_of(egui::ViewportId::ROOT);
     Some(result)
@@ -357,7 +355,8 @@ impl Host {
                 break;
             };
             match command {
-                Command::Open { args, reply } => {
+                Command::Open(open) => {
+                    let (args, reply) = *open;
                     self.create(args, reply, ctx);
                     break;
                 }

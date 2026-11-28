@@ -1,0 +1,20 @@
+#!/bin/bash
+# Check-only stand-in C compiler for aarch64-apple-darwin (used by mac-clippy.sh).
+# `cargo check`/`clippy` never link, so C dependencies only need object files:
+# preprocessing (-E, used by build scripts to probe versions) runs on the host
+# clang, compiles emit an empty object, and the cl-style probe `-?` is refused so
+# cc-rs detects a clang-family compiler.
+args=(); out=""; pre=0; prev=""
+for a in "$@"; do
+  [ "$a" = "-?" ] && exit 1
+  [ "$prev" = "-o" ] && out="$a"
+  case "$a" in
+    -E) pre=1 ;;
+    --target=*|-mmacosx-version-min=*) prev="$a"; continue ;;
+  esac
+  args+=("$a"); prev="$a"
+done
+if [ $pre = 1 ]; then exec clang "${args[@]}"; fi
+if [ -n "$out" ]; then
+  printf '' | clang --target=aarch64-apple-darwin -c -x c - -o "$out"
+fi
