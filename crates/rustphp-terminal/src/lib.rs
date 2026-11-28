@@ -449,7 +449,17 @@ impl Terminal {
                     }
                     if !reaped {
                         match owner.poll(child.as_mut()) {
-                            Ok(Some(_)) => reaped = true,
+                            Ok(Some(_)) => {
+                                reaped = true;
+                                // ConPTY keeps its output pipe open until the pseudo
+                                // console is closed, even after every client exited:
+                                // without this the reader never reaches EOF and the
+                                // terminal never retires (Stop, Quit and an exited
+                                // shell wait forever). `wait` returns at once for the
+                                // reaped process and closes the console.
+                                #[cfg(windows)]
+                                let _ = child.wait();
+                            }
                             Ok(None) => {}
                             Err(_) => owner.request_stop(),
                         }
@@ -752,6 +762,27 @@ pub fn find_buffer(screen: &mut vt100::Screen, query: &str) -> Vec<BufferPos> {
 #[cfg(test)]
 mod workspace_regressions {
     use super::*;
+    /// ConPTY: an exited command and a killed shell both retire (reader EOF
+    /// needs the pseudo console closed after the child is reaped).
+    #[cfg(windows)]
+    #[test]
+    fn conpty_terminals_retire_after_exit_and_after_kill() {
+        let shell =
+            std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+        let cwd = std::env::temp_dir();
+        let exited =
+            Terminal::spawn_command(&shell, &["/c".into(), "echo done".into()], &cwd, &[], 40, 5)
+                .unwrap();
+        let mut killed = Terminal::spawn_command(&shell, &[], &cwd, &[], 40, 5).unwrap();
+        killed.kill();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for mut terminal in [exited, killed] {
+            while terminal.is_alive() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!terminal.is_alive(), "{}", terminal.lifecycle_stamp());
+        }
+    }
     #[test]
     fn clearing_removes_real_scrollback_and_keeps_bracketed_paste() {
         let mut parser = vt100::Parser::new(2, 20, 100);
