@@ -1584,13 +1584,20 @@ mod tests {
         }
         s.poll();
         assert_eq!(s.status, SessionStatus::Exited(3));
-        // Python writes `\r\n` line ends on Windows.
-        let text = s.text().replace("\r\n", "\n");
-        assert!(text.contains("hello\n"), "{text}");
-        assert!(s
-            .output
-            .iter()
-            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
+        // Python writes `\r\n` line ends on Windows. Unbuffered `print` writes the
+        // text and its line end separately, so stdout and stderr pieces can
+        // interleave (`helloerr\r\n\r\n`): check each stream on its own.
+        let stream = |kind: OutputKind| {
+            s.output
+                .iter()
+                .filter(|c| c.kind == kind)
+                .map(|c| c.text.as_str())
+                .collect::<String>()
+                .replace("\r\n", "\n")
+        };
+        let text = s.text();
+        assert!(stream(OutputKind::Stdout).contains("hello\n"), "{text}");
+        assert!(stream(OutputKind::Stderr).contains("err\n"), "{text}");
         assert!(text.contains("exit code 3"));
     }
 
