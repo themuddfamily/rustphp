@@ -471,37 +471,79 @@ fn lookup_rows_are_not_clipped_by_the_list_viewport() {
     assert_eq!(painted, 4, "every row of a short list is painted");
 }
 
+/// Runs `body` on its own thread and fails after `limit` instead of hanging the
+/// test binary; `body` records each step so a timeout names where it stopped.
+fn bounded(limit: std::time::Duration, body: impl FnOnce(&dyn Fn(String)) + Send + 'static) {
+    let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = steps.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("bounded test body".into())
+        .spawn(move || {
+            let record = |step: String| {
+                recorded
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(step)
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&record)));
+            let _ = done.send(());
+            outcome
+        })
+        .unwrap();
+    if finished.recv_timeout(limit).is_err() {
+        panic!(
+            "test body still running after {limit:?}; last steps: {:?}",
+            steps.lock().unwrap_or_else(|e| e.into_inner())
+        );
+    }
+    if let Err(panic) = worker.join().unwrap() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn markdown_link_targets_and_fence_languages_use_the_shared_lookup() {
-    for (source, expected) in [
-        ("# Intro\n\nSee [the intro](#in", "#intro"),
-        ("See [readme](REA", "README.md"),
-        ("```py", "python"),
-    ] {
-        let (_root, mut app, ctx) = document("README.md", source);
-        frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
-        frame(&mut app, &ctx, 0.08, vec![]);
-        assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
-        assert!(
-            app.completion.visible && app.completion.rect.is_some(),
-            "{source:?}: drawn lookup"
-        );
-        assert!(
-            lookup_labels(&app).iter().any(|label| label == expected),
-            "{source:?}: {:?}",
-            lookup_labels(&app)
-        );
-    }
-    // Prose, closed links and closing fences offer nothing.
-    for source in ["Hel", "See [a](b.md) and", "```python\nx\n```"] {
-        let (_root, mut app, ctx) = document("README.md", source);
-        frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
-        assert!(
-            !app.completion.visible,
-            "{source:?}: {:?}",
-            lookup_labels(&app)
-        );
-    }
+    // Windows CI once never finished this test: bound it and record each step.
+    bounded(std::time::Duration::from_secs(120), |step| {
+        for (source, expected) in [
+            ("# Intro\n\nSee [the intro](#in", "#intro"),
+            ("See [readme](REA", "README.md"),
+            ("```py", "python"),
+        ] {
+            step(format!("{source:?}: open"));
+            let (_root, mut app, ctx) = document("README.md", source);
+            step(format!("{source:?}: Ctrl+Space"));
+            frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+            step(format!("{source:?}: draw lookup"));
+            frame(&mut app, &ctx, 0.08, vec![]);
+            assert_eq!(app.tabs[app.active.unwrap()].state.doc.text(), source);
+            assert!(
+                app.completion.visible && app.completion.rect.is_some(),
+                "{source:?}: drawn lookup"
+            );
+            assert!(
+                lookup_labels(&app).iter().any(|label| label == expected),
+                "{source:?}: {:?}",
+                lookup_labels(&app)
+            );
+            step(format!("{source:?}: close"));
+        }
+        // Prose, closed links and closing fences offer nothing.
+        for source in ["Hel", "See [a](b.md) and", "```python\nx\n```"] {
+            step(format!("{source:?}: open"));
+            let (_root, mut app, ctx) = document("README.md", source);
+            step(format!("{source:?}: Ctrl+Space"));
+            frame(&mut app, &ctx, 0.04, vec![ctrl_space()]);
+            assert!(
+                !app.completion.visible,
+                "{source:?}: {:?}",
+                lookup_labels(&app)
+            );
+            step(format!("{source:?}: close"));
+        }
+        step("done".into());
+    });
 }
 
 /// Types `text` one character per frame, letting the real auto-popup timer

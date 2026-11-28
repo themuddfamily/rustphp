@@ -2196,7 +2196,7 @@ mod tests {
         app.save_node_settings(settings);
         let proposals = registry_completion(&mut app, "@acme/ui", "^2");
         assert!(requests
-            .recv()
+            .recv_timeout(std::time::Duration::from_secs(30))
             .unwrap()
             .starts_with("GET /repo/@acme%2fui "));
         assert_eq!(proposals, ["^2.1.0", "~2.1.0", "2.1.0", "2.0.0"]);

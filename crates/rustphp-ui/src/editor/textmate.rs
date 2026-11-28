@@ -939,7 +939,9 @@ mod tests {
             Language::Other,
             &Document::new(""),
         );
+        let deadline = Instant::now() + Duration::from_secs(30);
         while empty.warming_up() {
+            assert!(Instant::now() < deadline, "empty document warm-up");
             std::thread::sleep(Duration::from_millis(1));
         }
     }
