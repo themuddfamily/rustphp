@@ -167,7 +167,15 @@ fn frames_read_cached_git_status_and_never_walk_the_work_tree() {
     );
 }
 
+// A latency bound on a 20 000-file repository: debug builds (and Windows file
+// creation) take minutes before the first frame.
+// `frames_read_cached_git_status_and_never_walk_the_work_tree` keeps the
+// UI-thread property in every build.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release-only latency bounds (cargo test --release)"
+)]
 fn frame_side_git_refresh_stays_under_5ms_on_a_20k_file_repository() {
     let (_tmp, root) = repository(20_000);
     for i in (0..20_000).step_by(1_000) {

@@ -979,7 +979,10 @@ done
             local.args,
             vec![
                 "-d",
-                &format!("auto_prepend_file={}/vendor/autoload.php", root.display()),
+                &format!(
+                    "auto_prepend_file={}",
+                    root.join("vendor").join("autoload.php").display()
+                ),
                 "-a"
             ]
         );

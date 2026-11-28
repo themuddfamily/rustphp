@@ -170,7 +170,7 @@ impl IdeApp {
             .filter_map(|change| match change {
                 FileChange::Create { path, contents } => {
                     Some(rustphp_project::project_templates::TemplateFile {
-                        path: path.clone(),
+                        path: template_relative(path),
                         contents: contents.clone(),
                     })
                 }
@@ -218,9 +218,38 @@ impl IdeApp {
     }
 }
 
+/// A project-relative path in the `/`-separated spelling template plans accept:
+/// fixes join a base directory with a `/` name, which Windows spells
+/// `templates\blog/archive.html.twig`.
+pub(super) fn template_relative(path: &Path) -> PathBuf {
+    PathBuf::from(
+        path.components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fix_paths_are_written_in_template_spelling() {
+        let joined = Path::new("templates").join("blog/archive.html.twig");
+        assert_eq!(
+            template_relative(&joined),
+            PathBuf::from("templates/blog/archive.html.twig")
+        );
+        let plan = rustphp_project::project_templates::TemplatePlan {
+            files: vec![rustphp_project::project_templates::TemplateFile {
+                path: template_relative(&Path::new("templates").join("blog").join("a.twig")),
+                contents: String::new(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(plan.validate(), Ok(()));
+    }
 
     fn write(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);
@@ -335,9 +364,15 @@ mod tests {
             app.poll_symfony();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(
+            app.symfony_project().is_some(),
+            "Symfony model never loaded: {:?}",
+            app.status
+        );
         caret_at(&mut app, src.find("blog/archive").unwrap() + 3);
         apply(&mut app, "Create template 'blog/archive.html.twig'");
-        let page = std::fs::read_to_string(root.join("templates/blog/archive.html.twig")).unwrap();
+        let page = std::fs::read_to_string(root.join("templates/blog/archive.html.twig"))
+            .unwrap_or_else(|error| panic!("{error}; status {:?}", app.status));
         assert!(page.starts_with("{% extends 'base.html.twig' %}"));
     }
 

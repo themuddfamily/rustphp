@@ -725,6 +725,9 @@ pub struct CoverageRun {
     report: Option<CoverageReport>,
     error: Option<String>,
     exit_code: Option<i32>,
+    /// [`CoverageRun::stop`] was requested: Windows reports an exit code for a
+    /// terminated process, which is still not a finished run.
+    stop_requested: bool,
 }
 
 /// Starts `python -m coverage run … <target>` for the configuration (branch coverage on).
@@ -935,6 +938,7 @@ pub fn run_with_coverage_opts(
         report: None,
         error: None,
         exit_code: None,
+        stop_requested: false,
     })
 }
 
@@ -1008,7 +1012,7 @@ impl CoverageRun {
         if let Some(exit) = self.process.exit().cloned() {
             if let Some(exporter) = self.exporter.take() {
                 self.exit_code = exit.code();
-                if exit.code().is_none() {
+                if exit.code().is_none() || self.stop_requested {
                     let _ = std::fs::remove_file(&exporter.data_file);
                     let _ = exporter.tx.send(Outcome::Failed(
                         "Process was stopped before coverage data could be collected".into(),
@@ -1056,6 +1060,7 @@ impl CoverageRun {
     }
 
     pub fn stop(&mut self) {
+        self.stop_requested = true;
         self.process.stop();
     }
 

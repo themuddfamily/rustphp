@@ -340,6 +340,9 @@ pub struct ProfileRun {
     error: Option<String>,
     exit_code: Option<i32>,
     finished: bool,
+    /// [`ProfileRun::stop`] was requested: a stopped program has no profile even
+    /// when the platform reports an exit code for it (Windows `TerminateProcess`).
+    stop_requested: bool,
     /// Xdebug profiling: the snapshot directory and the start time; the
     /// report is read from the newest `cachegrind.out.*` there.
     xdebug: Option<(PathBuf, std::time::SystemTime)>,
@@ -452,6 +455,7 @@ pub fn run_with_profiler_opts(
         error: None,
         exit_code: None,
         finished: false,
+        stop_requested: false,
         xdebug: None,
         remote_xdebug: None,
     })
@@ -499,6 +503,7 @@ pub fn run_with_xdebug_profiler(
         error: None,
         exit_code: None,
         finished: false,
+        stop_requested: false,
         xdebug: Some((snapshot_dir.to_path_buf(), started)),
         remote_xdebug: None,
     })
@@ -720,7 +725,7 @@ impl ProfileRun {
                         self.report = Some(r);
                     }
                     Err(e) => {
-                        let msg = if exit.code().is_none() {
+                        let msg = if exit.code().is_none() || self.stop_requested {
                             "Process was stopped before profile data could be collected".to_string()
                         } else {
                             format!("No profile data: {e}")
@@ -739,6 +744,7 @@ impl ProfileRun {
     }
 
     pub fn stop(&mut self) {
+        self.stop_requested = true;
         if let Some(remote) = &self.remote_xdebug {
             remote.cancelled.store(true, Ordering::Relaxed);
             if remote.receiver.is_some() {
@@ -945,6 +951,7 @@ mod protocol_framing_tests {
             error: None,
             exit_code: None,
             finished: false,
+            stop_requested: false,
             xdebug: None,
             remote_xdebug: None,
         };

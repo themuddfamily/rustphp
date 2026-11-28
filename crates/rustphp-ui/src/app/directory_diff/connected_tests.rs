@@ -38,7 +38,19 @@ fn separate_app_task_domains_cancel_only_their_own_scan_and_acknowledge_retireme
     drain(&mut cancelled);
     drain(&mut retained);
     assert!(!cancelled.take_result().unwrap().unwrap().complete);
-    assert!(retained.take_result().unwrap().unwrap().complete);
+    // The descriptor-relative no-follow inventory exists on Linux only; elsewhere
+    // the retained scan reports itself unsupported (incomplete), never equal.
+    let retained_report = retained.take_result().unwrap().unwrap();
+    assert_eq!(
+        retained_report.complete,
+        cfg!(target_os = "linux"),
+        "{:?}",
+        retained_report
+            .entries
+            .iter()
+            .map(|entry| format!("{:?}", entry.difference))
+            .collect::<Vec<_>>()
+    );
     assert!(!retained_owner.is_cancelled());
     assert!(manager.running_all().is_empty());
 }

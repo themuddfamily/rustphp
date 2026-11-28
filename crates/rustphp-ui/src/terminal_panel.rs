@@ -509,7 +509,7 @@ impl TerminalPanel {
                 changed = true;
                 if !t.renamed {
                     let title = t.terminal.metadata().title;
-                    if !title.is_empty() {
+                    if !title.is_empty() && !console_host_title(&title, &t.terminal.shell) {
                         t.title = title;
                     }
                 }
@@ -1720,8 +1720,46 @@ pub fn venv_env(interpreter: Option<&rustphp_project::Interpreter>) -> Vec<(Stri
     rustphp_project::env::venv_env(interpreter, &std::env::var("PATH").unwrap_or_default())
 }
 
+/// Whether `title` is the one Windows' console host gives every new console:
+/// the launched executable's path. The program did not choose it, so it does
+/// not replace the tab's name (`C:\...\python.exe` instead of "Python Console").
+fn console_host_title(title: &str, program: &str) -> bool {
+    // Either separator: a Windows path title is also recognized off Windows.
+    let stem = |text: &str| {
+        let text = text.trim().trim_matches('"');
+        let name = text.rsplit(['\\', '/']).next().unwrap_or(text);
+        let name = name.to_lowercase();
+        match name.strip_suffix(".exe") {
+            Some(stem) => stem.to_string(),
+            None => name,
+        }
+    };
+    let title = title.trim();
+    (title.contains(['\\', '/']) || title.to_lowercase().ends_with(".exe"))
+        && !stem(title).is_empty()
+        && stem(title) == stem(program)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn console_host_executable_titles_keep_the_tab_name() {
+        use super::console_host_title;
+        let python = r"C:\Python312\python.exe";
+        assert!(console_host_title(python, "python"));
+        assert!(console_host_title(python, python));
+        assert!(console_host_title(
+            r"C:\Windows\system32\cmd.exe",
+            r"C:\Windows\System32\cmd.exe"
+        ));
+        assert!(console_host_title("/usr/bin/python3", "python3"));
+        // Titles a program or shell sets itself still rename the tab.
+        assert!(!console_host_title("python", "python"));
+        assert!(!console_host_title("user@host: ~/src", "bash"));
+        assert!(!console_host_title(python, "cmd.exe"));
+        assert!(!console_host_title("vim notes.txt", "vim"));
+    }
+
     use std::path::PathBuf;
 
     use super::*;

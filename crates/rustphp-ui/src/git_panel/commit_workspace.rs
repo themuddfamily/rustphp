@@ -1608,7 +1608,15 @@ mod tests {
         assert!(reverse.contains("-b\n+a\n"));
         assert_eq!(prepare_patch(&reverse, 0, true).unwrap(), selected[0]);
         let directory = tempfile::tempdir().unwrap();
-        let repo = GitRepo::init(directory.path()).unwrap();
+        drop(GitRepo::init(directory.path()).unwrap());
+        // libgit2 applies patches with the system configuration, which on Git for
+        // Windows sets core.autocrlf=true (it ignores GIT_CONFIG_COUNT): keep the
+        // patched bytes exact with a repository-local setting.
+        let config = directory.path().join(".git").join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[core]\n\tautocrlf = false\n");
+        std::fs::write(&config, text).unwrap();
+        let repo = GitRepo::discover(directory.path()).unwrap();
         let path = directory.path().join("x.py");
         std::fs::write(&path, "a\n").unwrap();
         repo.commit(std::slice::from_ref(&path), "initial", false)
