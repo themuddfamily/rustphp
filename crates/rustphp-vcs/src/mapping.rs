@@ -340,22 +340,25 @@ mod tests {
     #[test]
     fn provider_mappings_override_enclosing_git_without_becoming_git_roots() {
         use crate::provider::Provider;
+        use crate::test_paths::abs;
+        // Driveless `/project` is relative on Windows; provider roots are normalized
+        // against the current directory while Git roots keep their spelling.
         let mut mappings = DirectoryMappings::default();
-        mappings.register(PathBuf::from("/project"));
-        mappings.register_provider(PathBuf::from("/project/vendor/hg"), Provider::Mercurial);
+        mappings.register(abs("/project"));
+        mappings.register_provider(abs("/project/vendor/hg"), Provider::Mercurial);
         assert!(mappings
-            .root_for(Path::new("/project/vendor/hg/file.py"))
+            .root_for(&abs("/project/vendor/hg/file.py"))
             .is_none());
         assert_eq!(
             mappings
-                .provider_for(Path::new("/project/vendor/hg/file.py"))
+                .provider_for(&abs("/project/vendor/hg/file.py"))
                 .map(|(_, p)| p),
             Some(Provider::Mercurial)
         );
         let decoded: DirectoryMappings =
             serde_json::from_slice(&serde_json::to_vec(&mappings).unwrap()).unwrap();
         assert_eq!(
-            decoded.providers.get(Path::new("/project/vendor/hg")),
+            decoded.providers.get(abs("/project/vendor/hg").as_path()),
             Some(&Provider::Mercurial)
         );
     }

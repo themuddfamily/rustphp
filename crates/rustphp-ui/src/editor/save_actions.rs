@@ -219,6 +219,27 @@ pub fn safe_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_impl(path, bytes, || Ok(()))
 }
 
+/// The disk file no longer matches the editor's acknowledged baseline. A distinct
+/// error payload, because the `AlreadyExists` kind alone is ambiguous: Windows reports
+/// ERROR_ALREADY_EXISTS for unrelated failures (a backup folder blocked by a file).
+#[derive(Debug)]
+pub struct DiskChanged(&'static str);
+impl std::fmt::Display for DiskChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for DiskChanged {}
+pub fn disk_changed(message: &'static str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::AlreadyExists, DiskChanged(message))
+}
+/// Whether a checked write refused because the file changed on disk.
+pub fn is_disk_changed(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<DiskChanged>())
+}
+
 /// Rejects unacknowledged disk changes, preserving both disk and editor bytes.
 /// The revision is checked again before replacement. Portable filesystems offer
 /// no compare-and-swap rename: another process can still write after that check.
@@ -236,8 +257,7 @@ pub fn checked_write(
             Err(error) => return Err(error),
         };
         if observed != expected {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
+            return Err(disk_changed(
                 "file changed on disk; reload or explicitly Keep the editor version before saving",
             ));
         }

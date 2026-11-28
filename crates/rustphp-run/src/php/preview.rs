@@ -668,6 +668,9 @@ impl RemoteRelay {
                 }
                 match listener.accept() {
                     Ok((mut socket, _)) => {
+                        // Windows sockets inherit the listener's non-blocking mode, which
+                        // turned a request still in flight into WouldBlock and a 400.
+                        let _ = socket.set_nonblocking(false);
                         let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
                         let request = match read_http_request(&mut socket) {
                             Ok(request) => request,

@@ -972,6 +972,13 @@ mod tests {
             .unwrap()
             .set_str("user.email", "t@example.com")
             .unwrap();
+        // Hermetic line endings: Git for Windows' system configuration sets
+        // core.autocrlf=true, which libgit2 honours on checkout (stash, reset, merge).
+        r.repo
+            .config()
+            .unwrap()
+            .set_bool("core.autocrlf", false)
+            .unwrap();
         std::fs::write(dir.path().join("a.py"), "line1\nline2\nline3\n").unwrap();
         r.commit(&[dir.path().join("a.py")], "initial", false)
             .unwrap();

@@ -685,6 +685,9 @@ fn forward_socket(
     state: &Arc<Shared>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    // Windows sockets inherit the listener's non-blocking mode: reads would return
+    // WouldBlock at once (a pump request per loop) instead of waiting the 20 ms timeout.
+    socket.set_nonblocking(false).map_err(|e| e.to_string())?;
     socket
         .set_read_timeout(Some(Duration::from_millis(20)))
         .map_err(|e| e.to_string())?;

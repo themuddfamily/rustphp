@@ -606,7 +606,7 @@ impl IdeApp {
                 Ok(revision) => revision,
                 Err(error) => {
                     self.set_status(format!("Cannot save {}: {error}", path.display()));
-                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    if crate::editor::save_actions::is_disk_changed(&error) {
                         let observed = match self.file_vfs().read(&path, self.editor_read_limits())
                         {
                             Ok(snapshot) => Some(Some(snapshot.revision)),

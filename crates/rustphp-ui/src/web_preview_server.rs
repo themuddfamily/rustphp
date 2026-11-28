@@ -426,6 +426,9 @@ fn serve(
     token: &str,
     state: &Shared,
 ) -> std::io::Result<()> {
+    // Windows sockets inherit the listener's non-blocking mode; a request not yet
+    // fully arrived must wait for the read timeout instead of failing with WouldBlock.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(150)))?;
     stream.set_write_timeout(Some(Duration::from_millis(150)))?;
     let mut request = Vec::new();
