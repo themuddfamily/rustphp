@@ -21,7 +21,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # Windows needs ~70 min to build before tests start.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       # Same toolchain as local verification (rustfmt output differs between releases).
