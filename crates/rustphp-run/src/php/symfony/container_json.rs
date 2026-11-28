@@ -460,7 +460,7 @@ impl EditorInputs {
             self.dirty = true;
             return;
         }
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let path = rustphp_core::vfs::canonicalize_plain(path).unwrap_or_else(|_| path.into());
         self.stamps.insert(path, fingerprint(bytes));
     }
 }
