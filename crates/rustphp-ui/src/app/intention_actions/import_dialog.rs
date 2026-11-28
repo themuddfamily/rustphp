@@ -2,7 +2,6 @@
 use super::*;
 use crate::a11y::AccessibleCombo;
 use crate::a11y::DialogWindow;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_analysis::intentions::import_actions::{self, ImportRequest};
 
 pub(super) struct ImportDialog {

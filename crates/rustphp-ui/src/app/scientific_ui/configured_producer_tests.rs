@@ -1,7 +1,6 @@
 //! Genuine scientific producers, followed by the existing App publication routes.
 //! Run alone with an explicitly admitted SDK; no fixture installs dependencies.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_notebook::{Cell, CellRunner, Connection, KernelState, Notebook, Output};
 use std::time::{Duration, Instant};
 

@@ -27,7 +27,6 @@
 //!   (`RUSTPHP_LARAVEL_PROJECT`, `RUSTPHP_SYMFONY_PROJECT`, defaults under
 //!   `~/.local/share/rustphp-tools`) and a PHP CLI with Xdebug installed.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_project::php::{project_store_path, PhpInterpreter, PhpInterpreterList, PhpTarget};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

@@ -1,6 +1,5 @@
 //! User stub directories and the Python Stubs library.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 
 impl IdeApp {
     pub(super) fn page_python_stubs(&mut self, ui: &mut egui::Ui) {

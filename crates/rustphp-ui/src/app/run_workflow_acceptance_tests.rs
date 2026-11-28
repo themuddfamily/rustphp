@@ -1,6 +1,5 @@
 //! Real processes through App before-launch and trusted-project startup consumers.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use crate::run_context::RunMode;
 use rustphp_project::run_workflow::{BeforeLaunch, Task};
 use std::time::{Duration, Instant};

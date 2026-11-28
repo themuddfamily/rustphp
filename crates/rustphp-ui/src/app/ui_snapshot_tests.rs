@@ -3,7 +3,6 @@
 //! Goldens live in qa/goldens/ui; they are generated at the verification stage.
 use super::settings_ui::SettingsPage;
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use crate::theme::UiTheme;
 use crate::ui_snapshot::Harness;
 

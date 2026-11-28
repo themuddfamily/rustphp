@@ -1,6 +1,5 @@
 //! Explicit real-SDK App publication acceptance, isolated from ordinary tests.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use std::time::{Duration, Instant};
 
 struct Fixture {

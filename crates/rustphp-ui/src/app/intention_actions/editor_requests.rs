@@ -3,7 +3,6 @@
 use super::*;
 use crate::a11y::DialogWindow;
 use crate::actions::Action as IdeAction;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_analysis::intentions::editor_actions::{self, EditorRequest, Refactoring};
 pub(super) struct EditorState {
     owner: Owner,

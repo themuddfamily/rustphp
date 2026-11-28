@@ -1,6 +1,5 @@
 //! Explicit configured acceptance of documentation Run tasks, not inspection peers.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 
 fn configured_app(root: &Path) -> IdeApp {
     assert!(

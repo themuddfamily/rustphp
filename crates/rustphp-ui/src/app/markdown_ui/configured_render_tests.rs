@@ -2,7 +2,6 @@
 //! capability host and selected headless Chrome. CDP only reads actual engine
 //! output; no DOM injection, provider stand-in or native IDE window is used.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_settings::web_browsers::{DefaultBrowser, Kind, Profile};
 use std::{
     collections::BTreeMap,

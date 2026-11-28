@@ -18,7 +18,6 @@
 //! containers must run on the local Docker daemon; the IDE's listener must
 //! accept external connections from the container network.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_packages::composer::{ComposerAction, ComposerChoice, ComposerSettings};
 use rustphp_project::php::dev_environments::DevEnvironmentKind;
 

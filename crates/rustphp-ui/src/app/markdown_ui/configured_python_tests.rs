@@ -1,6 +1,5 @@
 //! Real painted fenced-Python action, selected SDK and captured editor source.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use std::time::{Duration, Instant};
 
 struct Fixture {

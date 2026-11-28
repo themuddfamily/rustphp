@@ -1,6 +1,5 @@
 //! Real Node + Microsoft js-debug TCP server through the production Web Debug route.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_debug::DebugState;
 use std::time::{Duration, Instant};
 

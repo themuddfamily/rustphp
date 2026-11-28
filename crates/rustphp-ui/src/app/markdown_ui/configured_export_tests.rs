@@ -2,7 +2,6 @@
 //! action, captured RunPanel process and guarded publication. No fake executable,
 //! GUI, network resource or extra PDF engine. Run this one ignored selector alone.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use std::{
     io::Read,
     time::{Duration, Instant},

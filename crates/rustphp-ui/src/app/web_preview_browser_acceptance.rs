@@ -2,7 +2,6 @@
 //! capability preview host, through the App's configured-browser launch path.
 //! This does not substitute for native Wry/WebKitGTK engine acceptance.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use std::{
     collections::BTreeMap,
     io::{Read, Write},

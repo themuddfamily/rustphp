@@ -1,6 +1,5 @@
 //! Explicit acceptance of the same framework shell action used by the Console UI.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use std::time::{Duration, Instant};
 
 struct ShellFixture {

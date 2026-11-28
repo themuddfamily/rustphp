@@ -16,7 +16,6 @@
 //! `RUSTPHP_BROWSER_DAP_KEEP=1` keeps the copy with its stored configuration
 //! and breakpoint (the URL names this run's port).
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_project::configuration_types::{ConfigurationSpec, ConfigurationType};
 use std::time::{Duration, Instant};
 

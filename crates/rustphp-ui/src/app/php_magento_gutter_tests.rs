@@ -1,6 +1,5 @@
 //! Unexecuted native worker/action evidence fixtures. No Magento/PHP processes.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -2,7 +2,6 @@
 //! https://plantuml.com/picoweb and https://plantuml.com/text-encoding define
 //! the loopback endpoint and UTF-8 ~h protocol used by production Markdown.
 use super::*;
-use crate::plain_path::CanonicalizePlain as _;
 use rustphp_settings::web_browsers::{DefaultBrowser, Kind, Profile};
 use std::{
     collections::BTreeMap,
