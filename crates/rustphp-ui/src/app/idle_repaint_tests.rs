@@ -117,6 +117,10 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     // Focus changes after the click (frame, focused id, editor focused).
     let mut focus_changes = Vec::new();
     let mut last_focus = ctx.memory(|m| m.focused());
+    // Where the previous frame's repaint requests came from (egui records the caller).
+    let mut causes = Vec::new();
+    // Tasks seen running during the measurement (they make the status bar poll).
+    let mut seen_tasks = std::collections::BTreeSet::new();
     while started.elapsed() < Duration::from_secs(60) && idle_run < 8 {
         let delay = frame(&mut app, &ctx, now(), vec![]);
         let focus = ctx.memory(|m| m.focused());
@@ -129,6 +133,18 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
             last_focus = focus;
         }
         delays.push(delay);
+        causes.push(
+            ctx.repaint_causes()
+                .iter()
+                .map(|cause| format!("{}:{}", cause.file, cause.line))
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+        seen_tasks.extend(
+            rustphp_core::TaskManager::global()
+                .running()
+                .iter()
+                .map(|task| task.title.clone()),
+        );
         if delay >= Duration::from_millis(100) {
             idle_run += 1;
         } else {
@@ -139,12 +155,13 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     let recent: Vec<_> = delays.iter().rev().take(12).collect();
     assert!(
         idle_run >= 8,
-        "an idle app kept asking for frames sooner than 100 ms: {recent:?}; running tasks: {:?}",
+        "an idle app kept asking for frames sooner than 100 ms: {recent:?}; running tasks: {:?} (seen while measuring: {seen_tasks:?}); repaint requests of the preceding frames: {:?}",
         rustphp_core::TaskManager::global()
             .running()
             .iter()
             .map(|task| task.title.clone())
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>(),
+        causes.iter().rev().take(6).collect::<Vec<_>>()
     );
     // Idle frames wait for the blink: about half a period, never immediate,
     // and the blink itself is still scheduled (not stalled).
