@@ -469,10 +469,10 @@ mod tests {
     /// the host project.
     #[test]
     fn phpunit_9_padded_frames_and_remote_paths_map_to_the_host() {
-        let root = Path::new("/home/u/app");
-        let mut parser = TeamCityParser::new(root);
+        let root = rustphp_core::test_paths::abs("/home/u/app");
+        let mut parser = TeamCityParser::new(&root);
         parser.set_mapper(rustphp_run::php::PathMapper::new([(
-            "/home/u/app",
+            rustphp_core::test_paths::abs_str("/home/u/app").as_str(),
             "/opt/project",
         )]));
         let mut events = Vec::new();
@@ -496,7 +496,11 @@ mod tests {
         assert_eq!(result.outcome, Outcome::Error);
         assert_eq!(
             result.traceback,
-            "/home/u/app/src/Calc.php:14\n/home/u/app/tests/CalcTest.php:29"
+            format!(
+                "{}:14\n{}:29",
+                rustphp_core::test_paths::abs_str("/home/u/app/src/Calc.php"),
+                rustphp_core::test_paths::abs_str("/home/u/app/tests/CalcTest.php")
+            )
         );
         assert!(events.iter().any(|event| matches!(
             event,
