@@ -208,7 +208,12 @@ fn backup_failure_preserves_editor_and_retries_only_after_real_activity() {
     fixture.frame(0., true, vec![]);
     let history = fixture.app.tabs[0].state.doc.undo_history();
     fixture.frame(1., true, vec![]);
-    assert_eq!(std::fs::read(&fixture.path).unwrap(), b"original\r\n");
+    assert_eq!(
+        std::fs::read(&fixture.path).unwrap(),
+        b"original\r\n",
+        "a backup root that is a regular file refuses the save: {:?}",
+        fixture.app.status
+    );
     assert!(fixture.app.tabs[0].state.doc.is_modified());
     assert_eq!(fixture.app.tabs[0].state.doc.undo_history(), history);
     let status = fixture.app.status.clone();
@@ -220,7 +225,9 @@ fn backup_failure_preserves_editor_and_retries_only_after_real_activity() {
     fixture.frame(7., true, vec![]);
     assert_eq!(
         std::fs::read(&fixture.path).unwrap(),
-        "edited π\r\n".as_bytes()
+        "edited π\r\n".as_bytes(),
+        "status {:?}",
+        fixture.app.status
     );
     assert_eq!(
         std::fs::read(crate::editor::file_backups::backup_path(

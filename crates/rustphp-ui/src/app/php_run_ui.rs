@@ -710,13 +710,11 @@ pub(super) mod tests {
 
     #[test]
     fn project_view_run_starts_a_php_script_session() {
-        if std::process::Command::new("php")
-            .arg("-v")
-            .output()
-            .is_err()
-        {
+        // The interpreter's absolute path, as the PHP settings store it (`sh -c
+        // 'command -v php'` is POSIX-only and prints MSYS paths on Windows).
+        let Ok(php) = which::which("php") else {
             return;
-        }
+        };
         let dir = crate::run_context::tests::ScratchDir::new("php-run");
         let script = dir.0.join("hello.php");
         std::fs::write(
@@ -725,16 +723,7 @@ pub(super) mod tests {
         )
         .unwrap();
         // The project interpreter (.rustphp/php.xml + project interpreters) runs it.
-        let php = String::from_utf8(
-            std::process::Command::new("sh")
-                .args(["-c", "command -v php"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap();
-        let mut interpreter =
-            rustphp_project::php::PhpInterpreter::local("Project PHP", php.trim());
+        let mut interpreter = rustphp_project::php::PhpInterpreter::local("Project PHP", php);
         interpreter
             .options
             .push(rustphp_project::php::IniDirective::new(

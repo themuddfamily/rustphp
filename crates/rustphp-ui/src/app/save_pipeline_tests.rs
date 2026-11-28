@@ -660,13 +660,18 @@ fn final_newline_precedence_is_independent_and_explicit_false_removes_newlines()
             let (_directory, mut app, path) = fixture("final.txt", b"nonempty", &ec);
             app.settings.editor.ensure_newline_at_eof = setting;
             app.settings.editor.keep_trailing_spaces_on_caret_line = false;
+            // A file without any line break takes the platform's separator.
             let expected = if ec_final.unwrap_or(setting) {
-                b"nonempty\n".as_slice()
+                format!("nonempty{}", LineEnding::platform().as_str())
             } else {
-                b"nonempty".as_slice()
+                "nonempty".into()
             };
             assert!(app.save_tab(0));
-            assert_eq!(std::fs::read(&path).unwrap(), expected);
+            assert_eq!(
+                String::from_utf8(std::fs::read(&path).unwrap()).unwrap(),
+                expected,
+                "setting {setting}, EditorConfig {ec_final:?}"
+            );
         }
     }
     let (_directory, mut app, path) = fixture(
