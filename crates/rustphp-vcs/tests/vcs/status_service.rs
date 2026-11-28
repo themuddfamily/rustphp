@@ -36,7 +36,7 @@ fn repo_with_files(files: usize) -> (tempfile::TempDir, PathBuf) {
     let sig = git2::Signature::now("Ann", "ann@example.com").unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
         .unwrap();
-    let root = std::fs::canonicalize(&root).unwrap();
+    let root = rustphp_core::vfs::canonicalize_plain(&root).unwrap();
     let root = GitRepo::discover(&root).unwrap().root().to_path_buf();
     (tmp, root)
 }

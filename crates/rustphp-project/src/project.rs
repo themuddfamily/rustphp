@@ -974,7 +974,8 @@ mod tests {
 
     #[test]
     fn roots_from_workspace_json_are_used_without_writing_files() {
-        let dir = tempfile::tempdir().unwrap();
+        // Loaded roots are canonical; Windows `TEMP` may be an 8.3 short name.
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let root = dir.path().to_path_buf();
         let ws = Workspace {
             source_roots: vec![root.join("src")],

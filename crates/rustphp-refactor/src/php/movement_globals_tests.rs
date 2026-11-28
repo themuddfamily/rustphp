@@ -4,6 +4,16 @@ use rustphp_core::test_paths::abs;
 use rustphp_semantic::php::{MemorySource, PhpDb};
 use std::sync::Arc;
 
+/// A fixture path: host paths (temporary directories) as they are, POSIX test
+/// paths through [`abs`] (`/p` is not absolute on Windows).
+fn host(path: &str) -> PathBuf {
+    if Path::new(path).is_absolute() {
+        path.into()
+    } else {
+        abs(path)
+    }
+}
+
 struct Fixture {
     db: PhpDb,
     files: Vec<PathBuf>,
@@ -12,11 +22,11 @@ impl Fixture {
     fn new(files: &[(&str, &str)]) -> Self {
         let source = MemorySource::new();
         for (path, text) in files {
-            source.insert(abs(path), text);
+            source.insert(host(path), text);
         }
         Self {
             db: PhpDb::new(Arc::new(source)),
-            files: files.iter().map(|(p, _)| abs(p)).collect(),
+            files: files.iter().map(|(p, _)| host(p)).collect(),
         }
     }
     fn plan(&self, needle: &str, ns: &str, target: &str) -> Result<MoveGlobalPlan, String> {
@@ -32,19 +42,19 @@ impl Fixture {
             path,
             TextSize::from(at as u32),
             ns,
-            &abs(target),
+            &host(target),
         )
     }
     fn after(&self, plan: &MoveGlobalPlan, path: &str) -> String {
         if let Some(content) = plan.plan.ops.iter().find_map(|op| match op {
-            FileOp::Create(p, s) if *p == abs(path) => Some(s.clone()),
+            FileOp::Create(p, s) if *p == host(path) => Some(s.clone()),
             _ => None,
         }) {
             return content;
         }
         apply_edits(
-            &self.db.text(&abs(path)).unwrap(),
-            &plan.plan.edits_for(&abs(path)),
+            &self.db.text(&host(path)).unwrap(),
+            &plan.plan.edits_for(&host(path)),
         )
     }
 }

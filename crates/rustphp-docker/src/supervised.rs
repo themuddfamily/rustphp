@@ -37,8 +37,8 @@ impl Capture {
             !program.trim().is_empty() && !program.chars().any(char::is_control),
             "Choose a Docker CLI executable"
         );
-        let cwd = cwd
-            .canonicalize()
+        // Plain spelling: `DirectoryIdentity` rejects a verbatim (`\\?\`) root.
+        let cwd = rustphp_core::vfs::canonicalize_plain(cwd)
             .context("Docker working directory is unavailable")?;
         let identity = DirectoryIdentity::capture(&cwd)?;
         let mut environment = std::env::vars_os().collect::<Vec<_>>();

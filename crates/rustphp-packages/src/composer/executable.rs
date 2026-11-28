@@ -538,7 +538,10 @@ mod tests {
         fn map_path(&self, local: &Path) -> Result<String, String> {
             match local.strip_prefix("/home/me/proj") {
                 Ok(rel) if rel.as_os_str().is_empty() => Ok("/app".into()),
-                Ok(rel) => Ok(Path::new("/app").join(rel).display().to_string()),
+                // Container paths are POSIX on every host.
+                Ok(rel) => Ok(rel.components().fold("/app".to_string(), |path, part| {
+                    format!("{path}/{}", part.as_os_str().to_string_lossy())
+                })),
                 Err(_) => Err("path is outside the container project".into()),
             }
         }

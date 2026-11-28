@@ -105,8 +105,27 @@ fn chunked_stream_cut_after_the_stop_reason_still_finishes() {
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().unwrap();
-        let mut req = [0u8; 8192];
-        let _ = sock.read(&mut req);
+        // Consume the whole request: Windows answers a close with unread input by
+        // a reset that discards the reply the client has not read yet.
+        let mut req = Vec::new();
+        let mut buf = [0u8; 8192];
+        while let Ok(n @ 1..) = sock.read(&mut buf) {
+            req.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&req);
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if req.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
         let events = concat!(
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n",
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
@@ -118,7 +137,10 @@ fn chunked_stream_cut_after_the_stop_reason_still_finishes() {
         let _ = sock.write_all(chunk.as_bytes());
         let _ = sock.flush();
         // Close without the terminating 0-size chunk (and without message_stop).
-        let _ = sock.shutdown(std::net::Shutdown::Both);
+        // A half-close sends FIN; draining until the client hangs up keeps the
+        // close graceful on Windows too.
+        let _ = sock.shutdown(std::net::Shutdown::Write);
+        while let Ok(1..) = sock.read(&mut buf) {}
     });
     let cfg = AiConfig {
         provider: crate::Provider::Anthropic,
