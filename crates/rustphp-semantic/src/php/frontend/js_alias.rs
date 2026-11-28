@@ -724,7 +724,10 @@ fn importer_inside(root: &Path, path: &Path) -> bool {
     // that the real path (including any symlinks) stays inside the project.
     let importer = match path.canonicalize_plain() {
         Ok(importer) => importer,
-        Err(_) => match (path.parent().map(Path::canonicalize_plain), path.file_name()) {
+        Err(_) => match (
+            path.parent().map(Path::canonicalize_plain),
+            path.file_name(),
+        ) {
             (Some(Ok(parent)), Some(name)) => parent.join(name),
             _ => return false,
         },
