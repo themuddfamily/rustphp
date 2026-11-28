@@ -278,7 +278,8 @@ impl Streamed {
 
     /// Console-compatible chunks (long physical lines keep their existing
     /// 64 KiB splitting behavior, without trailing newlines).
-    #[cfg(any(feature = "python", test))]
+    // Used by coverage runs (python) and the Unix-only lifecycle tests.
+    #[cfg(any(feature = "python", all(test, unix)))]
     pub(crate) fn poll_lines(&mut self) -> Vec<(String, bool)> {
         self.poll_chunks()
             .into_iter()
@@ -326,7 +327,8 @@ impl Streamed {
         self.exit.as_ref()
     }
 
-    #[cfg(any(feature = "python", test))]
+    // Used by coverage runs (python) and the Unix-only lifecycle tests.
+    #[cfg(any(feature = "python", all(test, unix)))]
     pub(crate) fn is_running(&self) -> bool {
         self.exit.is_none()
     }
