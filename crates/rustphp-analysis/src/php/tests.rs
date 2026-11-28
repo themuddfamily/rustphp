@@ -1286,7 +1286,7 @@ fn project_wide_inspections_without_golden_fixtures() {
     ];
     let db = db_with(&files);
     let codes = |path: &str| -> Vec<String> {
-        inspect_with(&db, Path::new(path), &Options::default())
+        inspect_with(&db, &abs(path), &Options::default())
             .into_iter()
             .map(|p| p.diagnostic.code.to_string())
             .collect()
