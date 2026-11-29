@@ -335,7 +335,7 @@ pub fn path_mapping_script(host: &Path, remote: &str) -> String {
     let remote_root = if remote.is_empty() { "/" } else { remote };
     let remote_prefix = remote_root.trim_end_matches('/');
     format!(
-        "host={}\nremote_root={}\nremote_prefix={}\nworkdir=$remote_root\ncase $caller in \"$host\"/*) workdir=$remote_prefix${{caller#\"$host\"}};; esac\nfor arg do\n  shift\n  case $arg in\n    \"$host\") arg=$remote_root;;\n    \"$host\"/*) arg=$remote_prefix${{arg#\"$host\"}};;\n  esac\n  set -- \"$@\" \"$arg\"\ndone\n",
+        "host={}\nremote_root={}\nremote_prefix={}\nworkdir=$remote_root\ncase $caller in\n  \"$host\"/*) workdir=$remote_prefix${{caller#\"$host\"}};;\n  *)\n    host_physical=$(cd -- \"$host\" 2>/dev/null && pwd -P) || host_physical=$host\n    caller_physical=$(cd -- \"$caller\" 2>/dev/null && pwd -P) || caller_physical=$caller\n    case $caller_physical in \"$host_physical\"/*) workdir=$remote_prefix${{caller_physical#\"$host_physical\"}};; esac;;\nesac\nfor arg do\n  shift\n  case $arg in\n    \"$host\") arg=$remote_root;;\n    \"$host\"/*) arg=$remote_prefix${{arg#\"$host\"}};;\n  esac\n  set -- \"$@\" \"$arg\"\ndone\n",
         quote(host),
         quote(remote_root),
         quote(remote_prefix)
@@ -885,6 +885,29 @@ mod tests {
             "remote shell must receive exact argv bytes"
         );
         assert!(!directory.path().join("INJECTED").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_directory_maps_through_a_symlinked_project_spelling() {
+        // macOS: a project below `/var` is entered as `/private/var/...`, the
+        // physical directory `sh` reports in `$PWD` for a spawned child.
+        let directory = tempfile::tempdir().unwrap();
+        let real = directory.path().join("real");
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        let alias = directory.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let script = format!(
+            "caller=$(pwd -P)\n{}printf '%s' \"$workdir\"\n",
+            path_mapping_script(&alias, "/work")
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .current_dir(alias.join("sub"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "/work/sub");
     }
 
     #[cfg(unix)]
