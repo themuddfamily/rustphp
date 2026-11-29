@@ -114,12 +114,13 @@ fn write_text(path: &Path, text: &str) -> anyhow::Result<()> {
         text.len() <= LIMIT as usize,
         "Settings export exceeds 32 MiB"
     );
-    reject_symlinks(path)?;
+    let folder = path.parent().unwrap_or(path);
+    reject_symlinks(folder, path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let staging = path.with_extension("json.new");
-    reject_symlinks(&staging)?;
+    reject_symlinks(folder, &staging)?;
     std::fs::write(&staging, text)?;
     std::fs::rename(staging, path)?;
     Ok(())
@@ -208,8 +209,16 @@ fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
-fn reject_symlinks(path: &Path) -> anyhow::Result<()> {
-    for ancestor in path.ancestors() {
+/// Refuses `path` when it or any ancestor from `root` down is a symlink. Ancestors
+/// above `root` (the configuration directory, or the folder chosen for an export)
+/// are the user's own system layout and are trusted: macOS temporary and home
+/// paths sit under `/var` → `/private/var`, and home directories may live on a
+/// symlinked volume.
+fn reject_symlinks(root: &Path, path: &Path) -> anyhow::Result<()> {
+    for ancestor in path
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(root))
+    {
         if let Ok(metadata) = std::fs::symlink_metadata(ancestor) {
             anyhow::ensure!(
                 !metadata.file_type().is_symlink(),
@@ -283,7 +292,7 @@ pub fn capture(
     let mut bytes = 0;
     for path in files {
         anyhow::ensure!(!cancel(), "Settings capture cancelled");
-        reject_symlinks(&path)?;
+        reject_symlinks(config, &path)?;
         let metadata = std::fs::metadata(&path)?;
         anyhow::ensure!(
             metadata.len() <= 5 * 1024 * 1024,
@@ -323,7 +332,7 @@ fn collect(
     if !path.exists() {
         return Ok(());
     }
-    reject_symlinks(path)?;
+    reject_symlinks(root, path)?;
     if path.is_file() {
         if path.extension().is_some_and(|s| s == "json") {
             out.push(path.into());
@@ -489,7 +498,7 @@ pub fn apply(
                 .unwrap_or_else(|| defaults[field].clone());
         } else if let Some(relative) = key.strip_prefix("file/") {
             let destination = config.join(relative);
-            reject_symlinks(&destination)?;
+            reject_symlinks(config, &destination)?;
             files.insert(
                 relative.into(),
                 snapshot
@@ -525,7 +534,7 @@ pub fn apply(
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    reject_symlinks(&backup)?;
+    reject_symlinks(config, &backup)?;
     std::fs::create_dir_all(&backup)?;
     if settings_path.is_file() {
         std::fs::copy(&settings_path, backup.join("settings.json"))?;
@@ -549,13 +558,13 @@ pub fn apply(
         for (relative, text) in &files {
             anyhow::ensure!(!cancel(), "Settings import cancelled");
             let destination = config.join(relative);
-            reject_symlinks(&destination)?;
+            reject_symlinks(config, &destination)?;
             if let Some(text) = text {
                 if let Some(parent) = destination.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 let staging = destination.with_extension("json.sync-new");
-                reject_symlinks(&staging)?;
+                reject_symlinks(config, &staging)?;
                 std::fs::write(&staging, text)?;
                 std::fs::rename(staging, &destination)?;
             } else if destination.is_file() {
@@ -644,6 +653,46 @@ pub fn from_bundle(text: &str) -> anyhow::Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_above_the_configuration_are_trusted_but_inside_it_refused() {
+        // macOS: every temporary and many home paths sit below the `/var` symlink.
+        let directory = tempfile::tempdir().unwrap();
+        let real = directory.path().join("real");
+        std::fs::create_dir_all(real.join("config")).unwrap();
+        let alias = directory.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let config = alias.join("config");
+        let settings = crate::Settings::default();
+        std::fs::write(
+            config.join("settings.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let expected =
+            capture(&settings, &config, &Selection::default(), vec![], &|| false).unwrap();
+        let mut incoming = expected.clone();
+        incoming.entries.insert(
+            "file/colors/a.json".into(),
+            Value::String("incoming".into()),
+        );
+        apply(&config, &incoming, &expected, &|| false).unwrap();
+        assert!(real.join("config/colors/a.json").is_file());
+        std::fs::remove_dir_all(config.join("colors")).unwrap();
+        let expected =
+            capture(&settings, &config, &Selection::default(), vec![], &|| false).unwrap();
+        let mut incoming = expected.clone();
+        incoming.entries.insert(
+            "file/colors/a.json".into(),
+            Value::String("incoming".into()),
+        );
+        let outside = directory.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, config.join("colors")).unwrap();
+        let error = apply(&config, &incoming, &expected, &|| false).unwrap_err();
+        assert!(error.to_string().contains("symlink"), "{error}");
+        assert!(!outside.join("a.json").exists());
+    }
     #[test]
     fn hostile_plugin_preferences_cannot_replace_local_execution_authority() {
         let directory = tempfile::tempdir().unwrap();
@@ -961,7 +1010,12 @@ impl Preferences {
         if let Some((scheme, rest)) = self.remote.split_once("://") {
             let authority = rest.split('/').next().unwrap_or_default();
             if let Some((user, _)) = authority.rsplit_once('@') {
-                anyhow::ensure!(!user.contains(':') && !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https"), "Keep credentials out of the repository URL; use Git credentials or SSH authentication");
+                anyhow::ensure!(
+                    !user.contains(':')
+                        && !scheme.eq_ignore_ascii_case("http")
+                        && !scheme.eq_ignore_ascii_case("https"),
+                    "Keep credentials out of the repository URL; use Git credentials or SSH authentication"
+                );
             }
             anyhow::ensure!(
                 !rest.contains('?') && !rest.contains('#'),
