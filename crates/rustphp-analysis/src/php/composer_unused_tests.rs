@@ -353,16 +353,19 @@ fn external_broken_and_retargeted_links_are_not_proven_complete_inventory() {
     std::fs::write(&one, "<?php echo 1;").unwrap();
     std::fs::write(&two, "<?php echo 2;").unwrap();
     symlink("one.php", &alias).unwrap();
-    let before = link_stamp(&alias, fixture.root()).unwrap();
+    // The scan stamps links against the canonical root (macOS temp dirs sit
+    // below the `/var` -> `/private/var` symlink).
+    let root = rustphp_core::vfs::canonicalize_plain(fixture.root()).unwrap();
+    let before = link_stamp(&alias, &root).unwrap();
     std::fs::remove_file(&alias).unwrap();
     symlink("two.php", &alias).unwrap();
-    assert_ne!(link_stamp(&alias, fixture.root()).as_ref(), Some(&before));
+    assert_ne!(link_stamp(&alias, &root).as_ref(), Some(&before));
     // A target replacement also changes the retained identity, even when the
     // link itself has not moved or changed its payload.
-    let before = link_stamp(&alias, fixture.root()).unwrap();
+    let before = link_stamp(&alias, &root).unwrap();
     std::fs::remove_file(&two).unwrap();
     std::fs::write(&two, "<?php echo 3;").unwrap();
-    assert_ne!(link_stamp(&alias, fixture.root()).as_ref(), Some(&before));
+    assert_ne!(link_stamp(&alias, &root).as_ref(), Some(&before));
 }
 
 #[cfg(unix)]
