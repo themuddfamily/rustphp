@@ -62,7 +62,11 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# One feature set in every build (binary, tests, python): a feature that only some
+# builds enable gives serde_json, and every crate above it, a second compiled copy.
+# float_roundtrip: exact float parsing (notebooks must not change numbers on a
+# load/save cycle); unbounded_depth: Deserializer::disable_recursion_limit (php_golden).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
 sha2 = "0.10"
 yaml-rust2 = { version = "=0.13.0", default-features = false }
 parking_lot = "0.12"
@@ -77,7 +81,7 @@ regex = "1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
 unicode-ident = "1"
-dirs = "6"
+dirs = "7"
 
 pulldown-cmark = { version = "0.13", default-features = false }
 notify = "8"
@@ -98,7 +102,9 @@ pretty_assertions = "1"
 tempfile = "3"
 lsp-server = "0.10"
 lsp-types = "0.97"
-url = "2"
+# "serde" for pep508_rs (python builds); enabled everywhere so url and its
+# dependents are not compiled twice.
+url = { version = "2", features = ["serde"] }
 # rustphp-cli: pyproject.toml ([tool.black]) and the single-instance token and lock.
 toml = "1"
 getrandom = "0.3"
