@@ -11,8 +11,8 @@ The repository contains 102 fixed primary-AST goldens, including control flow,
 patterns, comprehensions, source codecs, Unicode identifiers and literal forms:
 
 ```sh
-cargo test --locked -p rustphp-syntax --example cpython_oracle
-cargo build --locked -p rustphp-syntax --example cpython_oracle
+cargo test --locked -p rustphp-syntax --features cpython-oracle --example cpython_oracle
+cargo build --locked -p rustphp-syntax --features cpython-oracle --example cpython_oracle
 ```
 
 For one file, `target/debug/examples/cpython_oracle source.py` emits JSON.
@@ -38,7 +38,7 @@ It never imports or executes corpus modules. Each oracle comes from actual
 ```sh
 python3.12 crates/rustphp-syntax/examples/support/stdlib/prepare_release.py --output /tmp/cpython-3.12.3-lib
 python3.12 crates/rustphp-syntax/examples/support/stdlib/prepare_oracle_v2.py --baseline /tmp/cpython-3.12.3-lib --output /tmp/cpython-3.12.3-v2
-cargo build --locked -p rustphp-syntax --example cpython_oracle
+cargo build --locked -p rustphp-syntax --features cpython-oracle --example cpython_oracle
 sha256sum target/debug/examples/cpython_oracle
 python3.12 crates/rustphp-syntax/examples/support/stdlib/compare_stdlib.py --baseline-manifest /tmp/cpython-3.12.3-lib/manifest.json --baseline-oracle /tmp/cpython-3.12.3-lib/oracles.jsonl.gz --manifest /tmp/cpython-3.12.3-v2/manifest.json --oracle /tmp/cpython-3.12.3-v2/oracles.jsonl.gz --adapter target/debug/examples/cpython_oracle --adapter-sha256 REPLACE_WITH_ACTUAL_SHA256 --output /tmp/cpython-3.12.3-comparison
 ```

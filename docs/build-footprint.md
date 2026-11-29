@@ -207,3 +207,71 @@ equals the shared library's 75 MB. `-C prefer-dynamic` for std alone saves less 
 (std's own code is a few MB; its generics are instantiated per binary).
 Recommendation: keep static linking; test consolidation and the split, compressed
 DWARF are the effective levers.
+
+## Round 2: dependency graph (2026-11-29)
+
+Measured in a private, initially empty target (`-j 6`, 12 cores, nice 10, on a
+shared machine with load 40–60, so times are indicative), main f426d549 vs
+fix/footprint-deps:
+
+| Stage (cumulative) | main: size / time | branch: size / time |
+|---|---|---|
+| `cargo clippy --workspace --all-targets` | 0.86 GB / 786 s | 0.86 GB / 428 s |
+| + `cargo test --workspace --no-run` | 5.61 GB / 1740 s | 5.52 GB / 1161 s |
+| + `cargo build -p rustphp` | **7.23 GB** / 845 s | **6.75 GB** / 374 s |
+| + python clippy and python `test --lib --no-run` (verify.sh python's feature set) | **8.79 GB** / ≈1150 s | **8.37 GB** / 714 s |
+
+Cargo.lock: 871 → 856 packages; names with several versions 70 → 68 (all targets),
+55 → 53 on Linux.
+
+**Feature drift recompiled the dependency graph.** A dependency whose features
+differ between two builds is compiled twice, and so is every crate above it.
+`serde_json` had three feature sets: `cargo build -p rustphp` (no
+`float_roundtrip`: only the python-only notebook enabled it), the workspace build
+(`float_roundtrip`) and every test/`--all-targets` build (`arbitrary_precision`,
+`unbounded_depth` from a rustphp-syntax dev-dependency). Everything above serde_json
+(mongodb, bson, lsp-types, jsonschema, ureq users, all workspace crates) had a copy
+per set, so building the binary after the tests recompiled ~580 crates. Now:
+
+- `serde_json` is declared once with `preserve_order`, `float_roundtrip`,
+  `unbounded_depth` (workspace dependency). Tests also run the serde_json the product
+  ships (before, all tests ran with `arbitrary_precision`, the product without).
+- `arbitrary_precision` only for the `cpython_oracle` example, behind
+  `rustphp-syntax`'s `cpython-oracle` feature
+  (`cargo test -p rustphp-syntax --features cpython-oracle --example cpython_oracle`).
+- `url` with `serde` everywhere (pep508_rs enabled it in python builds only).
+
+Check for drift with
+`diff <(cargo tree -p rustphp -e normal,build --prefix none -f '{p} [{f}]' | sort -u) <(cargo tree --workspace -e normal,build,dev --prefix none -f '{p} [{f}]' | sort -u)`
+(third-party lines should differ only by dev-only crates). The remaining
+binary-vs-tests recompilation is of workspace crates: `--workspace` enables
+`python` through rustphp-notebook's default feature (feature configurations,
+see footprint-variants).
+
+Other changes: unused dependencies removed (cargo-machete: `ureq` in rustphp-debug,
+`log` in rustphp-http and rustphp-updates, `serde_json` in rustphp-net; `tokio` in
+rustphp-db is kept, it turns on the runtime mongodb's sync API needs); `dirs` 6 → 7
+(wry uses 7; only `preference_dir` changed, unused); `windows-sys` 0.59 → 0.61 in
+rustphp-format; `cargo update -p env_logger -p jiff -p notify -p arboard -p
+anstyle-query -p anstyle-wincon -p socket2 -p uds_windows` (drops the windows-sys
+0.59/0.60 families and defmt).
+
+Remaining duplicates, fixable only upstream or with a larger migration:
+
+| Duplicate | Pulled by |
+|---|---|
+| digest 0.10/0.11 (sha1, sha2, hmac, md-5) | mongodb 3.9 uses 0.11; wry, tungstenite 0.26, ed25519-dalek, ours use 0.10 — moving ours would not remove 0.10 |
+| rand 0.9/0.10, getrandom 0.2/0.3/0.4 | bson/mongodb/tungstenite vs boa; ring, tempfile, uuid |
+| thiserror 1, syn 1, toml 0.8/toml_edit/winnow 0.5, heck, proc-macro-crate | gtk-rs 0.18 stack (webkit2gtk for wry on Linux), winit 0.30 (sctk 0.19, calloop 0.13, rustix 0.38), pep508_rs =0.9.2 (python), jni 0.21 |
+| hashbrown 0.14/0.16/0.17, rustc-hash 1 | rowan 0.16, dashmap (boa), accesskit |
+| roxmltree 0.20/0.21 | fontconfig-parser (resvg) needs 0.20; ours pinned to =0.20.0 (0.21 changes `attribute()` name matching) |
+| phf 0.13/0.14, num-bigint 0.4/0.5, itertools | cssparser/selectors vs boa; num vs boa; pep508_rs |
+| webpki-roots 0.26 | ureq 2 (0.26 is a shim over 1.x; ureq 3 is an API migration across 8 crates) |
+| nix 0.28, miniz_oxide 0.8, openssl-probe 0.1, base64 0.23, smol_str 0.2 | portable-pty, png, git2, usvg, winit |
+
+Heavy dependencies were already trimmed in round 1 (default features off for
+mongodb, boa, ureq, tokio, image, resvg, jsonschema; drivers, Boa and D-Bus in
+binary-only crates). git2 keeps `ssh` and `https` (built-in SSH transport; OpenSSL
+on Linux comes from libgit2/libssh2 only). Not changed: `serde-saphyr` (OpenAPI YAML
+in rustphp-http) next to `yaml-rust2` — a small crate, and replacing it changes the
+YAML dialect accepted.
