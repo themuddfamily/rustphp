@@ -380,6 +380,11 @@ impl OutputSplitter {
             // has not fully arrived: decide once the line is complete.
             text.pop();
             self.pending.insert(0, '\n');
+        } else if self.pending.is_empty() && text.ends_with('\n') {
+            // A trailing "\n" may be the separator of a protocol line that
+            // arrives in the next chunk (writes split differently on macOS).
+            text.pop();
+            self.pending.push('\n');
         }
         if !text.is_empty() {
             events.push(PhpConsoleEvent::Output(text));
@@ -777,12 +782,22 @@ mod tests {
             "console## {\"type\":\"result\",\"id\":3,\"ok\":true}\n",
             &mut events,
         );
+        assert_eq!(output(&events), "hi\n");
         assert_eq!(
-            events,
-            vec![
-                PhpConsoleEvent::Output("hi\n".into()),
-                PhpConsoleEvent::Result { id: 3, ok: true }
-            ]
+            events.last(),
+            Some(&PhpConsoleEvent::Result { id: 3, ok: true })
+        );
+        events.clear();
+        // The separator arrives with the output, the protocol line in a later chunk.
+        splitter.push("ran\n\n", &mut events);
+        splitter.push(
+            "##rustphp-php-console## {\"type\":\"result\",\"id\":5,\"ok\":true}\n",
+            &mut events,
+        );
+        assert_eq!(output(&events), "ran\n");
+        assert_eq!(
+            events.last(),
+            Some(&PhpConsoleEvent::Result { id: 5, ok: true })
         );
         events.clear();
         splitter.push("partial", &mut events);

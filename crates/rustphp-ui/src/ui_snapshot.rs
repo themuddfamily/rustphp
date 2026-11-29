@@ -446,7 +446,12 @@ fn text_line(t: &TextShape) -> Option<String> {
         }
     }
     for (range, style) in runs {
-        let _ = write!(line, "\n  [{}..{}] {style}", range.start, range.end);
+        // An elided galley is a machine-specific path: its length is not part of the snapshot.
+        if galley.elided && range.end == galley.job.text.len() {
+            let _ = write!(line, "\n  [{}..] {style}", range.start);
+        } else {
+            let _ = write!(line, "\n  [{}..{}] {style}", range.start, range.end);
+        }
     }
     Some(line)
 }

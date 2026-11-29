@@ -3962,7 +3962,14 @@ mod tests {
                 ui.recording,
                 keymap.shortcut_text(Action::CloseProject).as_str()
             ),
-            (None, "Ctrl+Alt+Shift+K")
+            (
+                None,
+                if cfg!(target_os = "macos") {
+                    "⌘⌥⇧K"
+                } else {
+                    "Ctrl+Alt+Shift+K"
+                }
+            )
         );
         ui.recording = Some(Action::CloseProject);
         assert!(ui.record_key(&mut keymap, egui::Key::Backspace, egui::Modifiers::NONE));

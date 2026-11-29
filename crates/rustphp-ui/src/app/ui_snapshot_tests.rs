@@ -62,7 +62,12 @@ struct ProjectFixture {
 
 fn project_fixture() -> ProjectFixture {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("snapshot_project");
+    // The padding makes the path long enough to be elided in the status bar on every
+    // machine, whatever the length of the temporary directory.
+    let root = dir
+        .path()
+        .join("padding-so-the-status-bar-always-elides-the-project-path")
+        .join("snapshot_project");
     std::fs::create_dir_all(root.join("pkg")).unwrap();
     std::fs::create_dir_all(root.join("tests")).unwrap();
     std::fs::write(root.join("main.py"), PYTHON_SOURCE).unwrap();
