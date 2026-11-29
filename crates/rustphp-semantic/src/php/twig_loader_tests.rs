@@ -251,7 +251,8 @@ fn explicit_external_roots_are_valid_but_template_traversal_and_streams_are_refu
     #[cfg(unix)]
     {
         let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        // The resolved destination is canonical (macOS: `/private/var/...`).
+        let outside = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
         assert_eq!(
             safe_path(root.path(), root.path(), "escape/missing"),

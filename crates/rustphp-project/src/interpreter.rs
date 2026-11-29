@@ -779,8 +779,10 @@ mod tests {
 
     /// A project whose `.venv/bin/python` (or `Scripts/python.exe`) is a marker file.
     fn fake_project(name: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("rustphp-interp-{name}-{}", std::process::id()));
+        // Opened workspace roots are canonical (`trust::root_unchanged`); macOS
+        // temp dirs sit below the `/var` -> `/private/var` symlink.
+        let root = rustphp_core::test_paths::canonical_temp_dir()
+            .join(format!("rustphp-interp-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = if cfg!(windows) { "Scripts" } else { "bin" };
         let exe = if cfg!(windows) {
@@ -916,7 +918,9 @@ mod tests {
     #[cfg(all(unix, feature = "python"))]
     #[test]
     fn finds_conda_installs_outside_home_from_path_activation_and_envs_dirs() {
-        let dir = tempfile::tempdir().unwrap();
+        // A PATH `conda` is followed to its physical install, so expected paths
+        // are canonical (macOS temp dirs sit below `/var` -> `/private/var`).
+        let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
         let home = dir.path().join("home");
         let mk = |prefix: PathBuf| {
             std::fs::create_dir_all(prefix.join("bin")).unwrap();
