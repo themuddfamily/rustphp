@@ -125,8 +125,8 @@ is therefore a second copy of almost every test executable.
 | Mode | Commands |
 |---|---|
 | `php` (default; the product) | `cargo fmt --check`; strict clippy `--workspace --all-targets`; `cargo test --workspace` (default features are PHP-only) |
-| `python` | strict clippy `--workspace --all-targets --features <every crate>/python`, which type-checks all tests and examples without linking executables; then `cargo test --lib` for the library crates with python code |
-| `python --full` | additionally their integration tests and the UI/CLI/LSP/binary crates, i.e. the full second copy, for release verification only |
+| `python` | strict clippy `--workspace --all-targets --features <every crate>/python`, which type-checks all tests and examples without linking executables, plus the `cpython_oracle` example on its own (`--features rustphp-syntax/cpython-oracle`); then `cargo test --workspace --lib` with the same features |
+| `python --full` | `cargo test --workspace` with the python features: also every integration test, i.e. the full second copy, for release verification only |
 | `all` | `php` then `python` |
 
 Resources follow AGENTS.md: `VERIFY_CORES` (default 2) caps Cargo jobs, Rayon
@@ -207,3 +207,67 @@ equals the shared library's 75 MB. `-C prefer-dynamic` for std alone saves less 
 (std's own code is a few MB; its generics are instantiated per binary).
 Recommendation: keep static linking; test consolidation and the split, compressed
 DWARF are the effective levers.
+
+## Round 2: duplicate variants of the same crate (2026-11-29)
+
+A shared target after normal use held `librustphp_ui` in 16 hashed variants,
+`librustphp_settings` in 20 and 82 `rustphp_ui` test files. Cargo hashes every
+unit from its package, target, mode, profile, features, flags, toolchain **and the
+hashes of its dependencies**, and never removes old ones. One differing
+third-party feature therefore re-hashes everything above it. Attribution
+(`.fingerprint/*/*.json` of the shared target, and
+`RUSTC_BOOTSTRAP=1 cargo <cmd> -Zunstable-options --unit-graph` per command):
+
+| Cause | Effect | Fix |
+|---|---|---|
+| 23 crates declared `default = []` | `cargo test/clippy --workspace` built them with feature `default`, `cargo build -p rustphp` (`default-features = false`) without: every workspace crate twice | empty `default` removed |
+| `rustphp-notebook` had `default = ["python"]` | `--workspace` switched python on in console/debug/run/project/syntax, so PHP-only tests ran a configuration the binary does not have | python opt-in; the notebook test `required-features = ["python"]` |
+| `rustphp-syntax` dev-dependency `serde_json` with `arbitrary_precision`, `unbounded_depth` | every test/clippy graph had a different serde_json (and number semantics) than the binary | `arbitrary_precision` behind `rustphp-syntax/cpython-oracle` (its only user); `unbounded_depth` (adds a method only) and `float_roundtrip` (notebook; python builds had it) set once in `[workspace.dependencies]` |
+| `url/serde` only via pep508_rs (python) | url, git2, redis and rustphp-net/-http/-vcs/-db/... differed between PHP-only and python | `url` with `serde` in `[workspace.dependencies]` |
+| `verify.sh python` tested a `-p` subset | features unified over the subset: ~400 of 623 units differed from every other build | `--workspace --lib` |
+| dependency bumps, `-p <crate>` runs | superseded copies stay until cargo-sweep's 3-day age limit, which a daily-used target never reaches | `scripts/dev/prune-variants.sh` (below) |
+
+Not causes: the scripts (`cargo.sh`, `agent-cargo.sh`, `wt-cargo.sh`, `verify.sh`,
+`mac-clippy.sh`, CI) pass no RUSTFLAGS and the same `CARGO_INCREMENTAL=0`;
+clippy vs build is inherent (check-mode `.rmeta` vs `.rlib`); worktree paths do not
+change hashes (above). After the fixes the unit graphs of `cargo clippy --workspace
+--all-targets`, `cargo test --workspace` and `cargo build -p rustphp` (and
+`-p rustphp --test binary`) have identical features for every shared unit; the
+python graph differs from the PHP-only one only in the crates python changes.
+
+Measured in a private target, `-j 6` on 12 cores, from empty; stages cumulative
+(the before run shared the machine with more load, so times are indicative):
+
+| Stage | Before (main f426d549) | After |
+|---|---|---|
+| `cargo clippy --workspace --all-targets` | 0.84 GB, 595 s | 0.83 GB, 414 s |
+| + `cargo test --workspace --no-run` | 5.3 GB, 2286 s | 5.2 GB, 1116 s |
+| + `cargo build -p rustphp` | 6.9 GB, 726 s | 5.8 GB, 266 s |
+| + `verify.sh python` (`VERIFY_NO_RUN=1`) | 8.4 GB, 1452 s | 7.9 GB, 694 s |
+| + `cargo build -p rustphp --features python` | 10.3 GB, 648 s | 8.7 GB, 237 s |
+| total (`du`; target-footprint.sh) | 10.3 GiB / 11.2 GB, 7522 files in deps/, rlib 4.96 GB | 8.7 GiB / 9.5 GB, 6051 files, rlib 3.27 GB |
+| copies of `librustphp_settings` / `librustphp_ui` | 10 / 10 | 4 / 10 |
+
+The python leg now also builds and runs the UI/CLI/LSP python lib tests (+0.5 GB
+of executables, more coverage) and still comes out smaller. What still builds
+`rustphp-ui` twice per configuration is the profile: `[profile.dev]` compiles it at
+opt-level 1, `[profile.test.package.rustphp-ui]` at 0 (about 0.65 GB and 4 min of
+the `build -p rustphp` stage).
+
+`cargo test -p <crate>` still unifies features over that crate alone (e.g. `-p
+rustphp-settings` differs from `--workspace` in 18 dependencies: serde `rc`,
+serde_json `preserve_order`, log `std`, ...), so per-crate runs keep their own
+variant. Cargo's workspace feature unification (`resolver.feature-unification`) is
+still unstable on 1.99 (`-Zfeature-unification`); the stable remedy would be a
+generated workspace-hack crate. Instead, superseded variants are pruned:
+
+`scripts/dev/prune-variants.sh [--delete] [--keep-hours N] [TARGET_DIR]` groups the
+units in `.fingerprint/` by everything except their dependency hashes and keeps,
+per group, the most recently used variant and any used in the last 24 h ("used":
+build time, or the access time of the fingerprint hash / dep-info files that Cargo
+reads on each freshness check). It skips profiles whose Cargo lock is held.
+`target-footprint.sh` reports what it would remove; the daily sweep
+(`rustphp-tools/sweep.sh`) runs it with `--delete` after `cargo sweep --time 3` and
+`cargo sweep --installed`. On the shared target (2026-11-29) it found 3.6 GB of
+superseded variants (3726 entries) with `--keep-hours 0`.
+
