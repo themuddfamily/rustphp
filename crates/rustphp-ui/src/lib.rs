@@ -159,6 +159,13 @@ mod shared_index_download;
 
 mod web_language_protocol;
 
+/// Sources that source-inspection tests read, embedded once for the whole test binary
+/// (each `include_str!` would add another copy).
+#[cfg(test)]
+pub(crate) static APP_RS_SOURCE: &str = include_str!("app.rs");
+#[cfg(test)]
+pub(crate) static EDITOR_VIEW_RS_SOURCE: &str = include_str!("editor/view.rs");
+
 /// Test fixtures: a directory symlink (`symlink_dir` on Windows, which needs Developer
 /// Mode or the privilege; the fixture tests that use it skip without their tools).
 #[cfg(test)]

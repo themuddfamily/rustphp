@@ -1981,7 +1981,7 @@ mod tests {
 
     #[test]
     fn run_menu_actions_are_handled() {
-        let src = include_str!("../app.rs");
+        let src = crate::APP_RS_SOURCE;
         let start = src.find("ui.menu_button(\"Run\"").expect("Run menu");
         let menu = &src[start..start + src[start..].find(']').expect("Run menu actions")];
         let arms = super::super::source_inspection::handled_actions(src);

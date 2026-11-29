@@ -12,32 +12,24 @@ pub const MONO_BOLD: &str = "DejaVuSansMono-Bold";
 pub const MONO_ITALIC: &str = "DejaVuSansMono-Oblique";
 pub const MONO_BOLD_ITALIC: &str = "DejaVuSansMono-BoldOblique";
 
+/// DejaVu Sans Mono (regular). The font files are embedded exactly once, in
+/// these statics: every other use (svg previews, notebooks, tests) refers to
+/// them instead of its own `include_bytes!`, which would add another copy of
+/// the data to every binary that links the UI.
+pub static DEJAVU_SANS_MONO: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono.ttf");
+static DEJAVU_SANS_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf");
+static DEJAVU_SANS_MONO_OBLIQUE: &[u8] =
+    include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf");
+static DEJAVU_SANS_MONO_BOLD_OBLIQUE: &[u8] =
+    include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf");
+
 /// The bundled DejaVu Sans Mono faces: `(font and family name, bold, italic, bytes)`.
-pub const BUNDLED_MONO_FACES: [(&str, bool, bool, &[u8]); 4] = [
-    (
-        MONO_REGULAR,
-        false,
-        false,
-        include_bytes!("../assets/fonts/DejaVuSansMono.ttf"),
-    ),
-    (
-        MONO_BOLD,
-        true,
-        false,
-        include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf"),
-    ),
-    (
-        MONO_ITALIC,
-        false,
-        true,
-        include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf"),
-    ),
-    (
-        MONO_BOLD_ITALIC,
-        true,
-        true,
-        include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf"),
-    ),
+/// A `static`, not a `const`: a const's embedded data is duplicated at each use.
+pub static BUNDLED_MONO_FACES: [(&str, bool, bool, &[u8]); 4] = [
+    (MONO_REGULAR, false, false, DEJAVU_SANS_MONO),
+    (MONO_BOLD, true, false, DEJAVU_SANS_MONO_BOLD),
+    (MONO_ITALIC, false, true, DEJAVU_SANS_MONO_OBLIQUE),
+    (MONO_BOLD_ITALIC, true, true, DEJAVU_SANS_MONO_BOLD_OBLIQUE),
 ];
 
 /// egui's default fonts plus the bundled DejaVu Sans Mono faces, which the

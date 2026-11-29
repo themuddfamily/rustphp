@@ -23,15 +23,16 @@ use crate::theme::{self, MONO_REGULAR};
 pub const BUNDLED_EDITOR_FONT: &str = rustphp_settings::font_names::BUNDLED_MONO_FAMILY;
 
 const BUNDLED_EMOJI: &str = "NotoEmoji-Outline";
+/// The bundled outline emoji font (embedded once; tests refer to this static).
+pub(crate) static NOTO_EMOJI_VARIABLE: &[u8] =
+    include_bytes!("../assets/fonts/NotoEmoji-Variable.ttf");
 
 /// Adds outline emoji usable by egui's glyph rasterizer, even before the
 /// installed-font scan. Bitmap-only system emoji fonts cannot be drawn here.
 pub fn install_emoji_fallback(defs: &mut FontDefinitions) {
     defs.font_data.insert(
         BUNDLED_EMOJI.into(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/NotoEmoji-Variable.ttf"
-        ))),
+        Arc::new(FontData::from_static(NOTO_EMOJI_VARIABLE)),
     );
     for fonts in defs.families.values_mut() {
         fonts.retain(|name| name != BUNDLED_EMOJI);

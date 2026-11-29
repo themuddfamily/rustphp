@@ -275,3 +275,94 @@ binary-only crates). git2 keeps `ssh` and `https` (built-in SSH transport; OpenS
 on Linux comes from libgit2/libssh2 only). Not changed: `serde-saphyr` (OpenAPI YAML
 in rustphp-http) next to `yaml-rust2` — a small crate, and replacing it changes the
 YAML dialect accepted.
+
+## Round 2: profiles, symbols and embedded assets (2026-11-29)
+
+Measured in a private target with the standard developer loop (`cargo clippy --workspace
+--all-targets`, `cargo test --workspace --no-run`, `cargo build -p rustphp`, then
+`verify.sh python`'s clippy and `--lib` test builds), `-j 6` on 12 cores:
+
+| Loop (cumulative) | Before (main f426d549) | After | Test executables | Binaries + proc-macros |
+|---|---|---|---|---|
+| PHP-only (clippy + tests + binary) | 7.3 GB | 7.1 GB (−3%) | — | — |
+| + python (clippy + `--lib` tests) | 9.2 GB | 8.9 GB (−3%) | 2.40 → 2.20 GB (−8%) | 0.41 → 0.37 GB |
+
+Compile times were 55 min before and 22 min after for the PHP loop, but only because
+the machine's load from other builds fell from ~70 to ~30 in between; neither change
+affects compilation (a linker flag and two statics). Test run time is unchanged within
+that noise: rustphp-ui lib tests (2237 passed, 51 ignored) 31.8 s before, 23.9 s after;
+rustphp-semantic lib tests (640 passed) 9.4 s before, 6.0–7.0 s after (8 test threads).
+rlibs, rmeta and split DWARF (6.1 GB of the 8.9) are unchanged: see below for why they
+are large and what would shrink them.
+
+Where a test executable's bytes went before (rustphp-ui lib tests, 286 MB):
+`.text` 114 MB, `.strtab` 73 MB (symbol names), `.rodata` 26 MB, DWARF left in the
+binary 31 MB (zlib), `.eh_frame` 12 MB, `.symtab` 12 MB, `.gcc_except_table` 8 MB.
+
+Applied:
+
+| Change | Effect |
+|---|---|
+| `-Wl,--discard-all` for Linux links (`.cargo/config.toml`) | about −10% per executable; in the loop above, both changes together: rustphp-ui lib tests 286.5 → 252.7 MB, `rustphp` binary ~240 → 217 MB |
+| embed each bundled font and inspected source once (`theme::BUNDLED_MONO_FACES` was a `const`, so its `include_bytes!` data was copied at each use; svg preview, notebook and tests embedded the fonts again) | −4.4 MB on the UI lib test binary (252.4 → 247.9 MB), −2 to −3 MB per other binary linking the UI |
+
+`--discard-all` removes symbols that are local in the input objects (private and
+internal functions). Panic backtraces keep names and file:line for workspace code
+(from the split DWARF), std, and release builds (`debug = 1` for every crate);
+private functions of dependencies, which dev builds compile without debuginfo, show
+as `<unknown>` (checked with a two-crate test: `b::private_helper` → `<unknown>`,
+everything else unchanged). Hidden symbols that the linker turns into locals (most
+generic instantiations, 178k of the UI binary's 225k symbols, 48 MB of names) are
+not affected; only a full `strip` removes them, and that also drops the DWARF
+(no file:line), so it stays rejected.
+
+Evaluated, not applied:
+
+| Option | Result |
+|---|---|
+| `debug = "line-tables-only"` for dependencies (`[profile.dev.package."*"]`) | `cargo test -p rustphp-ui --lib --no-run` target 2.7 → 3.7 GB (+37%: build scripts and proc-macros get DWARF too, rlibs +0.4 GB); UI test binary 252 → 273 MB. Would only restore names of private dependency functions. |
+| zlib-compressed debug sections | still pay off: the UI test binary is 375 MB with them decompressed, 286 MB compressed (−89 MB) |
+| `-Wl,--icf=safe` | −5 MB (−1.7%) on the UI test binary; not worth the longer link |
+| `[profile.dev.build-override]` (strip/debug for build scripts and proc-macros) | proc-macros and build scripts already have no DWARF (`package."*"` applies to them); a separate host profile would compile crates used both at build time and at run time (serde, memchr, …) twice |
+| `codegen-units` | duplicate local instantiations across the 16 CGUs are only 2.7 MB of the UI binary's 114 MB `.text`; fewer units would serialise compilation |
+| v0 vs legacy mangling | v0 is the default; `legacy` needs `-Z unstable-options` |
+| `split-debuginfo` | rustc puts a copy of each `.dwo` inside the rlib as well as beside it (0.37 GB of rlib in the loop above); no stable flag avoids it (`packed` makes a `.dwp` per executable instead) |
+
+Why the workspace rlibs are big: an rlib is mostly object-file overhead, not code.
+`librustphp_settings` (70 MB) has 7.7 MB of machine code; the rest is symbol and
+section names (`-ffunction-sections` puts every function name in the string table
+twice), relocations for the debug sections, the line tables, the `.dwo` copy and
+12 MB of metadata. `librustphp_ui` (374 MB at the test profile's opt-level 0) has
+42 MB of code, 82 MB of string table, 33 MB of debug relocations, 23 MB of code
+relocations, 20 MB of line tables and 36 MB of `.dwo`. Generic code is spread out:
+the largest groups in the UI test binary are drop glue (5.4 MB), serde_json
+deserialisation of derived types (~5.5 MB across `deserialize_struct`, `visit_map`,
+`visit_seq`), egui popups/menus (1.7 MB) and slice sorting (2.5 MB); no single
+monomorphisation hot spot is worth a `dyn` rewrite. Embedded assets are small
+(11 MB of fonts and fixtures in the UI, 1.8 MB spell words, 1.6 MB PHP stubs).
+
+Copies, not single artifacts, dominate the shared targets: `cargo build -p rustphp`
+after `cargo test --workspace` rebuilds most workspace crates because the binary's
+feature set differs from the workspace's (see the variants work).
+
+### Build checkout target and cargo-xwin cache
+
+`/root/.cache/rustphp-build-target` (14.6 GB on 2026-11-29): rlib 6.2 GB, rmeta 2.9 GB,
+test executables 2.7 GB, `.o`/`.dwo` 1.5 GB, build scripts 0.5 GB, proc-macros 0.4 GB.
+It holds 9 builds of `librustphp_semantic` and 12 of `librustphp_settings` (feature
+and dependency variants of the last two days); the daily `cargo-sweep` timer and the
+variant pruning remove the stale ones.
+
+`/root/.cache/cargo-xwin` (5.6 GB) holds two independent toolchain caches:
+
+| Directory | Size | Used by | Last read |
+|---|---|---|---|
+| `xwin/` (MSVC CRT 14.44, Windows SDK 10.0.26100, x86_64 + aarch64) | 1.1 GB | `cargo xwin` default (clang-cl) mode: every local Windows clippy/build | 2026-11-26 (x86_64) |
+| `windows-msvc-sysroot/` (prebuilt sysroot for `--cross-compiler clang`, x86_64, i686, aarch64) | 4.5 GB | only `cargo xwin --cross-compiler clang` | 2026-11-15 |
+
+There is one CRT and one SDK version, so nothing old to prune inside `xwin/`.
+Reclaimable: `windows-msvc-sysroot/` (4.5 GB; cargo-xwin downloads it again if the
+clang mode is ever used), and the aarch64 parts of `xwin/` (`crt/lib/aarch64`,
+`sdk/lib/{um,ucrt}/aarch64`, 0.5 GB; release builds for aarch64 run in CI). cargo-xwin
+does not notice missing parts (it checks `xwin/DONE`), so a later local aarch64 build
+would need `xwin/` deleted and downloaded again.

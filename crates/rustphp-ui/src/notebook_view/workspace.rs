@@ -1215,9 +1215,7 @@ impl NotebookData {
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
                     let mut fonts = resvg::usvg::fontdb::Database::new();
-                    fonts.load_font_data(
-                        include_bytes!("../../assets/fonts/DejaVuSansMono.ttf").to_vec(),
-                    );
+                    fonts.load_font_data(crate::theme::DEJAVU_SANS_MONO.to_vec());
                     let result = crate::editor::svg_preview::rasterize_cancellable(
                         &source,
                         std::sync::Arc::new(fonts),

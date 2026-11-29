@@ -233,7 +233,7 @@ mod tests {
     use super::*;
     fn fonts() -> Arc<usvg::fontdb::Database> {
         let mut database = usvg::fontdb::Database::new();
-        database.load_font_data(include_bytes!("../../assets/fonts/DejaVuSansMono.ttf").to_vec());
+        database.load_font_data(crate::theme::DEJAVU_SANS_MONO.to_vec());
         Arc::new(database)
     }
     fn svg(body: &str) -> String {
@@ -573,12 +573,7 @@ impl SvgJobs {
     }
     pub fn bundled() -> Self {
         let mut fonts = usvg::fontdb::Database::new();
-        for bytes in [
-            include_bytes!("../../assets/fonts/DejaVuSansMono.ttf").as_slice(),
-            include_bytes!("../../assets/fonts/DejaVuSansMono-Bold.ttf").as_slice(),
-            include_bytes!("../../assets/fonts/DejaVuSansMono-Oblique.ttf").as_slice(),
-            include_bytes!("../../assets/fonts/DejaVuSansMono-BoldOblique.ttf").as_slice(),
-        ] {
+        for (_, _, _, bytes) in crate::theme::BUNDLED_MONO_FACES {
             fonts.load_font_data(bytes.to_vec());
         }
         Self::new(Arc::new(fonts))
