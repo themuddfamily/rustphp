@@ -34,3 +34,7 @@ tempfile.workspace = true
 [[test]]
 name = "db"
 path = "tests/db/main.rs"
+
+[package.metadata.cargo-machete]
+# Enables mongodb's sync runtime (feature unification), not used directly.
+ignored = ["tokio"]

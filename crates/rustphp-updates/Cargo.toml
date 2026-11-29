@@ -8,12 +8,11 @@ description = "RustPHP IDE: update checks against GitHub Releases (versions, rel
 autotests = false
 
 [dependencies]
-log.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustphp-net.workspace = true
-url = "2"
+url.workspace = true
 # Declared like rustphp-packages / rustphp-ai do (ureq is not in [workspace.dependencies]).
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 
