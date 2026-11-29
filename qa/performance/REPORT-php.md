@@ -4,6 +4,21 @@ Setup: release builds on WSL2, `nice -n 10`. GUI runs use `scripts/smoke.sh` (pr
 llvmpipe software rendering) via `driver.py --cores 2 --workers 2`; page cache warm.
 Not measured: hardware GPU, Windows, macOS.
 
+## Quiet-machine recheck 2026-11-29 (GPU vs software, load 2.8–4.7)
+
+Same binary and command as below, two alternating GPU/software runs per stage (standard script).
+All GPU runs pass every check; the misses in the busy session were CPU load, not code or GPU.
+
+| Check (target) | native10k GPU | native10k software | memory100k GPU | memory100k software |
+|---|---|---|---|---|
+| Typing p95 (< 16 ms) | 6.5 / 6.2 ✔ | 6.7 / 8.1 ✔ | 10.3 / 8.0 ✔ | 8.8 / 9.7 ✔ |
+| Completion popup p95 (< 100 ms) | 36.5 / 36.9 ✔ | 52.8 / 56.2 ✔ | 51.4 / 57.9 ✔ | 70.0 / 68.6 ✔ |
+| Peak app memory (< 1 GB) | 420 / 417 MB ✔ | 358 / 348 MB ✔ | 832 / 873 MB ✔ | 770 / 832 MB ✔ |
+| Cold start (< 2 s) | 463 / 487 ms ✔ | 268 / 295 ms ✔ | 625 / 596 ms ✔ | 456 / 492 ms ✔ |
+
+The GPU popup is ~30% faster than llvmpipe. One software native10k run had no cancellation
+sample (the standard script's known lack of evidence; see the extended runs below).
+
 ## Hardware GPU 2026-11-29 at main 84b45305
 
 GPU: NVIDIA GeForce RTX 5070 Ti through WSL2 `/dev/dxg`. The IDE reports the adapter as
