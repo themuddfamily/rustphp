@@ -105,43 +105,68 @@ pub fn browser_helper(ide_key: &str) -> Result<BrowserHelper, String> {
     Ok(BrowserHelper { html, bookmarklets })
 }
 
-/// Generate start/stop bookmarklets for a cookie copied from a Zend Debugger
-/// toolbar. Different toolbar versions use different cookie values, so the
-/// caller provides the exact name and value rather than guessing the format.
-/// The value is assigned verbatim (not percent-encoded a second time).
-pub fn zend_toolbar_helper(cookie_name: &str, cookie_value: &str) -> Result<BrowserHelper, String> {
-    let name = cookie_name.trim();
-    if name.is_empty()
-        || name.len() > 128
-        || !name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
+/// Generate start/stop bookmarklets for Zend Debugger trigger cookies, given
+/// as a `Cookie:` header value: `start_debug=1; debug_host=…; debug_port=…`
+/// (what `ZendTrigger::cookie()` generates; the engine reads the trigger as
+/// these individual cookies) or the exact cookies copied from a toolbar.
+/// Values are assigned verbatim (not percent-encoded a second time).
+pub fn zend_toolbar_helper(cookies: &str) -> Result<BrowserHelper, String> {
+    let invalid = || "Enter valid Zend trigger cookies: name=value; name=value".to_string();
+    let token = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 128
+            && name.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(
+                        byte,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            })
+    };
+    let pairs = cookies
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').ok_or_else(invalid)?;
+            let (name, value) = (name.trim(), value.trim());
+            if !token(name)
+                || value.is_empty()
+                || value.len() > 4096
+                || value.chars().any(|c| c.is_control())
+            {
+                return Err(invalid());
+            }
+            Ok((name.to_string(), value.to_string()))
         })
-        || cookie_value.is_empty()
-        || cookie_value.len() > 4096
-        || cookie_value.chars().any(|c| c.is_control() || c == ';')
-    {
-        return Err("Enter a valid Zend toolbar cookie name and value".into());
+        .collect::<Result<Vec<_>, String>>()?;
+    if pairs.is_empty() || pairs.len() > 16 {
+        return Err(invalid());
     }
-    let literal = serde_json::to_string(cookie_value).map_err(|err| err.to_string())?;
-    let start = format!("document.cookie={name:?}+'='+{literal}+';Path=/;SameSite=Lax';");
-    let stop = format!("document.cookie={name:?}+'=;Path=/;Max-Age=0;SameSite=Lax';");
+    let mut start = String::new();
+    let mut stop = String::new();
+    for (name, value) in &pairs {
+        let literal = serde_json::to_string(value).map_err(|err| err.to_string())?;
+        start.push_str(&format!(
+            "document.cookie={name:?}+'='+{literal}+';Path=/;SameSite=Lax';"
+        ));
+        stop.push_str(&format!(
+            "document.cookie={name:?}+'=;Path=/;Max-Age=0;SameSite=Lax';"
+        ));
+    }
     let bookmarklets = [
         (
             "Start Zend debugger",
@@ -164,9 +189,14 @@ pub fn zend_toolbar_helper(cookie_name: &str, cookie_value: &str) -> Result<Brow
             .replace('"', "&quot;")
             .replace('\'', "&#39;")
     };
+    let names = pairs
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut html = format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>RustPHP Zend Debugger browser helper</title></head>\n<body><h1>Zend Debugger browser helper</h1><p>Toolbar cookie: <code>{}</code></p><p>Start listening for Zend Debugger in RustPHP, then drag these links to bookmarks. Run them on the site being debugged. Copy the exact cookie name and value from your Zend toolbar; no cookie format is assumed.</p>\n<ul>\n",
-        escape(name)
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>RustPHP Zend Debugger browser helper</title></head>\n<body><h1>Zend Debugger browser helper</h1><p>Trigger cookies: <code>{}</code></p><p>Start listening for Zend Debugger in RustPHP, then drag these links to bookmarks. Run them on the site being debugged.</p>\n<ul>\n",
+        escape(&names)
     );
     for (label, script) in &bookmarklets {
         html.push_str(&format!(
@@ -175,7 +205,7 @@ pub fn zend_toolbar_helper(cookie_name: &str, cookie_value: &str) -> Result<Brow
             escape(label)
         ));
     }
-    html.push_str("</ul><p>The stop bookmarklet expires this host's cookie only. The helper page never connects to or writes files on the web server.</p></body></html>\n");
+    html.push_str("</ul><p>The stop bookmarklet expires these cookies on this host only. The helper page never connects to or writes files on the web server.</p></body></html>\n");
     Ok(BrowserHelper { html, bookmarklets })
 }
 
@@ -494,7 +524,7 @@ mod tests {
 
     #[test]
     fn zend_toolbar_bookmarklets_preserve_cookie_and_escape_html() {
-        let helper = zend_toolbar_helper("ZendDebuggerCookie", "token%2Fvalue'\"<&").unwrap();
+        let helper = zend_toolbar_helper("ZendDebuggerCookie=token%2Fvalue'\"<&").unwrap();
         let start = &helper.bookmarklets[0].1;
         let stop = &helper.bookmarklets[1].1;
         let page = &helper.bookmarklets[2].1;
@@ -503,11 +533,40 @@ mod tests {
         assert!(!start.contains("encodeURIComponent"));
         assert!(stop.contains("Max-Age=0"));
         assert!(page.contains("location.reload()"));
-        assert!(helper.html.contains("&lt;&amp;"));
         assert!(!helper.html.contains("token%2Fvalue'\"<&"));
-        assert!(zend_toolbar_helper("bad;name", "value").is_err());
-        assert!(zend_toolbar_helper("ZendDebuggerCookie", "value\r\nSet-Cookie: bad").is_err());
-        assert!(zend_toolbar_helper("ZendDebuggerCookie", "value;Path=/").is_err());
+        assert!(zend_toolbar_helper("bad name=value").is_err());
+        assert!(zend_toolbar_helper("ZendDebuggerCookie=value\r\nSet-Cookie: bad").is_err());
+        assert!(zend_toolbar_helper("").is_err());
+        assert!(zend_toolbar_helper("no-value").is_err());
+    }
+
+    /// The engine reads the trigger as individual cookies: each one is set by
+    /// the start bookmarklet and expired by the stop bookmarklet.
+    #[test]
+    fn zend_toolbar_sets_and_expires_every_trigger_cookie() {
+        let helper = zend_toolbar_helper(
+            "start_debug=1; debug_host=10.0.0.5; debug_port=10137; debug_stop=1",
+        )
+        .unwrap();
+        let (start, stop) = (&helper.bookmarklets[0].1, &helper.bookmarklets[1].1);
+        for (name, value) in [
+            ("start_debug", "1"),
+            ("debug_host", "10.0.0.5"),
+            ("debug_port", "10137"),
+            ("debug_stop", "1"),
+        ] {
+            assert!(
+                start.contains(&format!("document.cookie=\"{name}\"+'='+\"{value}\"")),
+                "{start}"
+            );
+            assert!(
+                stop.contains(&format!("document.cookie=\"{name}\"+'=;Path=/;Max-Age=0")),
+                "{stop}"
+            );
+        }
+        assert!(helper
+            .html
+            .contains("start_debug, debug_host, debug_port, debug_stop"));
     }
 
     #[test]

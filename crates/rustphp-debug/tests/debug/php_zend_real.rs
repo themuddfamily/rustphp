@@ -226,12 +226,35 @@ fn zend_cli_session_breakpoints_stack_variables_stepping() {
             .value,
         "23"
     );
-    // The caller frame ({main}) is listed with a captured-values scope, but
-    // Zend Debugger 9.2 sends no global variables in its stack layers: that
-    // scope is empty (open gap, qa/reverify/zend-real.md). Globals are read
-    // through evaluation in the current frame instead.
+    // The caller frame ({main}): the engine captures no globals in its stack
+    // layers, so the IDE shows them as a read-only Globals scope.
     let caller = frames[1].id;
-    assert_eq!(backend.scopes(caller).unwrap().len(), 1);
+    let scopes = backend.scopes(caller).unwrap();
+    assert_eq!(scopes.len(), 1, "{scopes:?}");
+    assert_eq!(scopes[0].name, "Globals");
+    let globals = backend.variables(scopes[0].reference).unwrap();
+    let items = globals
+        .iter()
+        .find(|v| v.name == "$items")
+        .unwrap_or_else(|| panic!("$items not in Globals: {globals:?}"));
+    assert!(items.reference > 0, "{items:?}");
+    assert!(
+        globals
+            .iter()
+            .all(|v| !v.name.starts_with("$_") && v.name != "$GLOBALS"),
+        "superglobals are not listed: {globals:?}"
+    );
+    let children = backend.variables(items.reference).unwrap();
+    assert!(
+        children
+            .iter()
+            .any(|v| v.name.contains('x') && v.value == "1"),
+        "{children:?}"
+    );
+    assert!(
+        items.evaluate_name.is_none(),
+        "globals are read-only (no evaluation path): {items:?}"
+    );
     assert_eq!(
         backend
             .evaluate("$GLOBALS['items']['y'][1]", Some(top), "repl")
@@ -320,6 +343,21 @@ fn web_server(container: &Container, port: u16) -> Server {
         assert!(Instant::now() < deadline, "php -S never started");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The `name=value` cookies a start bookmarklet assigns
+/// (`document.cookie="name"+'='+"value"+…`), as a `Cookie:` header value.
+fn bookmarklet_cookies(script: &str) -> String {
+    script
+        .split("document.cookie=")
+        .skip(1)
+        .filter_map(|part| {
+            let (name, rest) = part.strip_prefix('"')?.split_once("\"+'='+\"")?;
+            let (value, _) = rest.split_once('"')?;
+            Some(format!("{name}={value}"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A request from inside the container (`url`, optional `Cookie:` header);
@@ -425,11 +463,15 @@ fn zend_web_sessions_from_the_query_and_the_toolbar_cookie() {
         String::from_utf8_lossy(&body.stdout).contains("hello zend"),
         "{body:?}"
     );
-    // The toolbar cookie instead of the query.
-    let cookie = ZendTrigger::new("host.docker.internal", listener.port())
+    // The cookies the IDE's browser helper sets ("Generate trigger cookies",
+    // then its Start bookmarklet), read back from the bookmarklet itself.
+    let generated = ZendTrigger::new("host.docker.internal", listener.port())
         .unwrap()
         .with_session("4712")
         .cookie();
+    let helper = rustphp_run::php::web::zend_toolbar_helper(&generated).unwrap();
+    let cookie = bookmarklet_cookies(&helper.bookmarklets[0].1);
+    assert_eq!(cookie, generated);
     let mut page = request(
         &container,
         "http://127.0.0.1:8080/index.php?name=zend",

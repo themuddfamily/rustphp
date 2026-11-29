@@ -3317,5 +3317,9 @@
   "Indent body and closing marker (PHP 7.3+)": "缩进正文和结束标记 (PHP 7.3+)",
   "Instantiation": "实例化",
   "Traits": "特征 (Trait)",
-  "Heredoc / nowdoc": "Heredoc / nowdoc 字符串"
+  "Heredoc / nowdoc": "Heredoc / nowdoc 字符串",
+  "Trigger cookies:": "触发 Cookie：",
+  "Generate trigger cookies": "生成触发 Cookie",
+  "Zend Debugger starts a session for requests carrying the start_debug parameters as cookies. Generate them for this IDE, or paste the exact cookies from your toolbar (name=value; name=value).": "Zend Debugger 会为以 Cookie 形式携带 start_debug 参数的请求启动会话。可为此 IDE 生成这些 Cookie，或粘贴工具栏中的原始 Cookie（name=value; name=value）。",
+  "start_debug=1; debug_host=<reachable IDE host>; debug_port=<Zend listener port>; debug_stop=1": "start_debug=1; debug_host=<可访问的 IDE 主机>; debug_port=<Zend 监听端口>; debug_stop=1"
 }

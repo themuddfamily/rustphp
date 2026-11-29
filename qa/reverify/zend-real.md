@@ -45,3 +45,9 @@ the local copy. RustPHP's `ZendListener` listens on the host; the engine connect
    off.
 7. Evaluation unwrapped every string result once too often. `serialize()` output arrives as is, so string results failed to
    decode.
+
+## Follow-ups (2026-11-27, branch fix/zend-followups)
+- Globals scope: the outermost (`{main}`) frame exposes a read-only Globals scope (superglobals and `$GLOBALS` excluded); child values expand.
+- Browser helper / toolbar: sets the individual Zend trigger cookies (`start_debug`, `debug_host`, `debug_port`, `debug_stop`) in the UI, bookmarklets and catalogues, instead of one combined cookie.
+- Real engine (ZendDebugger 2018_10_02 build, `php:7.2-cli`, Ubuntu `libssl1.0.0_1.0.2g-1ubuntu4.20`, files added with COPY): `php_zend_real` acceptance 2/2 passed at 616b899c (CLI session with breakpoints/stack/Globals/stepping; web sessions from the query string and from the helper cookies). Unit: rustphp-debug lib 144, rustphp-run toolbar 2, rustphp-ui browser helper 2, rustphp-i18n 26/41/4.
+- The image, its base and the build directory were removed afterwards.

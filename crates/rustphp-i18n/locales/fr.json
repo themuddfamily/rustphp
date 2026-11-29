@@ -3345,5 +3345,9 @@
   "Indent body and closing marker (PHP 7.3+)": "Indenter le corps et le marqueur de fin (PHP 7.3+)",
   "Instantiation": "Instanciation",
   "Traits": "Traits",
-  "Heredoc / nowdoc": "Heredoc / nowdoc"
+  "Heredoc / nowdoc": "Heredoc / nowdoc",
+  "Trigger cookies:": "Cookies de déclenchement :",
+  "Generate trigger cookies": "Générer les cookies de déclenchement",
+  "Zend Debugger starts a session for requests carrying the start_debug parameters as cookies. Generate them for this IDE, or paste the exact cookies from your toolbar (name=value; name=value).": "Zend Debugger démarre une session pour les requêtes qui portent les paramètres start_debug sous forme de cookies. Générez-les pour cet IDE ou collez les cookies exacts de votre barre d’outils (name=value; name=value).",
+  "start_debug=1; debug_host=<reachable IDE host>; debug_port=<Zend listener port>; debug_stop=1": "start_debug=1; debug_host=<hôte IDE joignable>; debug_port=<port d'écoute Zend>; debug_stop=1"
 }

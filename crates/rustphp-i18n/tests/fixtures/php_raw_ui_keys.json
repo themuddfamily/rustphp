@@ -22,7 +22,8 @@
       "Start debugger sets XDEBUG_SESSION and XDEBUG_TRIGGER on the current site. Debug this page also reloads it. Stop debugger expires both cookies (undo); it does not stop the IDE listener.",
       "Browser extensions: configure your Xdebug Helper extension with the same IDE key, enable Debug for the target site, and turn it off afterward. Xdebug 3 needs xdebug.mode=debug and xdebug.start_with_request=trigger; the server must connect to the IDE listener.",
       "The helper is generated locally; it never installs files in your web root or contacts a server.",
-      "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one."
+      "Supply a toolbar cookie to enable bookmarklets; the web-page URL action above does not require one.",
+      "Trigger cookies:"
     ],
     "app/php_hierarchy_ui.rs": [
       "Generate for every installed package",
