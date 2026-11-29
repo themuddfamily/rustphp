@@ -4,6 +4,44 @@ Setup: release builds on WSL2, `nice -n 10`. GUI runs use `scripts/smoke.sh` (pr
 llvmpipe software rendering) via `driver.py --cores 2 --workers 2`; page cache warm.
 Not measured: hardware GPU, Windows, macOS.
 
+## Hardware GPU 2026-11-29 at main 84b45305
+
+GPU: NVIDIA GeForce RTX 5070 Ti through WSL2 `/dev/dxg`. The IDE reports the adapter as
+`D3D12 (NVIDIA GeForce RTX 5070 Ti)`, OpenGL 4.6 core, Mesa 25.2.8 d3d12 Gallium driver.
+Command: `driver.py --profile release --renderer gpu --cores 2 --workers 2` under
+`nice -n 10 taskset -c 10,11` (new `RUSTPHP_SMOKE_RENDERER=gpu` in `scripts/smoke.sh`).
+This is the same private Xvfb, with `LIBGL_ALWAYS_SOFTWARE` unset and `GALLIUM_DRIVER=d3d12`.
+Frames are drawn on the GPU and copied into Xvfb (Mesa software-winsys present). There is no DRI3
+there and no window on the desktop. The result JSON records `adapter` and the
+`actual_renderer` check rejects software rasterizers. A private headless weston was unnecessary.
+
+The machine was busy with other agents (load average 12–21; the 11-26 quiet runs were at 3–5).
+That's why software runs of the same binary were interleaved as a same-conditions control.
+Values are run 1 / 2 / 3, and [pair] is one later GPU/software pair at load 6–12.
+
+| Check (target) | native10k GPU | native10k software, same session | memory100k GPU | memory100k software, same session |
+|---|---|---|---|---|
+| Typing p95 (< 16 ms, 57 samples) | 18.4 / 20.9 / 24.1 [18.9] ✘ | 15.1 / 19.2 / 16.2 [15.9] | 18.7 / 18.5 / 20.1 [10.0 ✔] | 22.8 / 19.5 / 10.2 [9.7] |
+| Completion popup p95 (< 100 ms) | 100.2 / 119.4 / 115.6 [99.2] | 121.6 / 117.9 / 125.1 [100.9] | 98.0 / 59.2 / 96.8 [55.8] ✔ | 130.5 / 110.4 / 74.5 [77.8] |
+| Cancellation p95 (`--cancellation-edits 300`) | **28.3 ms, 149 samples** ✔ | — (11-26: 15.4 ms, 19) | **23.4 ms, 140 samples** ✔ | — (11-26: 16.4 ms, 21) |
+| Peak app memory (< 1 GB) | 425–439 MB ✔ | 351–369 MB | 847–908 MB ✔ | 792–826 MB |
+| Cold start (< 2 s) | 915–1,308 ms ✔ | 331–513 ms | 558–844 ms ✔ (1,332 ms in the extended run) | 441–937 ms |
+
+Watcher, Power Save, Invalidate Caches, background indexing, virtualization and process identity
+passed in every run. The GPU run of the last pair passed all memory100k checks.
+
+Findings:
+- Typing and popup latency do not get better on the GPU. Both are UI-thread layout time and
+  the latency depends on CPU contention on the two capped cores. Under the same load,
+  software and GPU runs mostly miss the same targets. native10k typing p95 is ~3–5 ms higher
+  on the GPU, probably because the d3d12 driver and the GPU→CPU frame copy share those two cores.
+- The GPU path costs ~70 MB more resident memory (D3D12/dxcore driver) and 0.4–0.9 s more cold start
+  (device creation). Both stay within target.
+- Extended GPU runs produce ~7× more superseded-analysis cancellations (140–149 vs ~20), all
+  under 30 ms p95.
+- Software runs in this busy session miss targets that the quiet 11-26 runs met (popup 54–85 ms).
+  A quiet-machine recheck should confirm the regression comes from load and not from code.
+
 ## Recheck 2026-11-26 at main e7ce87b7 (after footprint profiles, LSP overlay fix, a11y text runs)
 
 Release `cargo build --release -p rustphp` (PHP-only, 363 MB). `driver.py --profile release --renderer
@@ -96,5 +134,6 @@ edit); hardware GPU, Windows and macOS are not measured.
 
 - `qa/performance/driver.py million --test-binary <php_million_line_project> --cores 2 --workers 2 --execute`
 - `qa/performance/driver.py native10k|memory100k|largefile --profile release --release-binary target/release/rustphp --cores 2 --execute`
+- Hardware GPU: add `--renderer gpu` (private Xvfb, Mesa d3d12 on WSL2; the run fails if the IDE reports a software rasterizer)
 - `qa/performance/ide_memory.py --project <laravel-app|magento2> --open-file <file>`
 - `cargo run --release -p rustphp-analysis --features dev-examples --example php_laravel_latency -- --root <laravel-app> [--file active.php]`
