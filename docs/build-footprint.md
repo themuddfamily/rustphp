@@ -214,13 +214,20 @@ DWARF are the effective levers.
 
 Measured in a private target with the standard developer loop (`cargo clippy --workspace
 --all-targets`, `cargo test --workspace --no-run`, `cargo build -p rustphp`, then
-`verify.sh python`'s clippy and `--lib` test builds), `-j 6` on 12 cores of a shared,
-busy machine (load 30–70 from other builds, so compile times are ±20%):
+`verify.sh python`'s clippy and `--lib` test builds), `-j 6` on 12 cores:
 
-| Loop | Before (main f426d549) | After | Compile time before / after |
-|---|---|---|---|
-| PHP-only (clippy + tests + binary) | @PHP_BEFORE@ | @PHP_AFTER@ | @PHPT_BEFORE@ / @PHPT_AFTER@ |
-| + python (clippy + `--lib` tests) | @PY_BEFORE@ | @PY_AFTER@ | @PYT_BEFORE@ / @PYT_AFTER@ |
+| Loop (cumulative) | Before (main f426d549) | After | Test executables | Binaries + proc-macros |
+|---|---|---|---|---|
+| PHP-only (clippy + tests + binary) | 7.3 GB | 7.1 GB (−3%) | — | — |
+| + python (clippy + `--lib` tests) | 9.2 GB | 8.9 GB (−3%) | 2.40 → 2.20 GB (−8%) | 0.41 → 0.37 GB |
+
+Compile times were 55 min before and 22 min after for the PHP loop, but only because
+the machine's load from other builds fell from ~70 to ~30 in between; neither change
+affects compilation (a linker flag and two statics). Test run time is unchanged within
+that noise: rustphp-ui lib tests (2237 passed, 51 ignored) 31.8 s before, 23.9 s after;
+rustphp-semantic lib tests (640 passed) 9.4 s before, 6.0–7.0 s after (8 test threads).
+rlibs, rmeta and split DWARF (6.1 GB of the 8.9) are unchanged: see below for why they
+are large and what would shrink them.
 
 Where a test executable's bytes go now (rustphp-ui lib tests, 286 MB before):
 `.text` 114 MB, `.strtab` 73 MB (symbol names), `.rodata` 26 MB, DWARF left in the
