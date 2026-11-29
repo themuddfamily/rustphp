@@ -15,11 +15,11 @@
     {
       "id": "com.example.emacs-keymap",
       "name": "Emacs Keymap",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "description": "Emacs-style shortcuts layered over the Default keymap; chord sequences such as Ctrl+X Ctrl+S are approximated by single chords (Alt+W, Ctrl+Y, Ctrl+G, Alt+X). Source: crates/rustphp-plugins/examples/emacs-keymap.",
       "vendor": "RustPHP Examples",
-      "download_url": "https://plugins.example.com/com.example.emacs-keymap/0.3.1.rpplugin",
-      "sha256": "6670d380e8f708c82aa2d7ee1d1d95717af84f6b0c93ba6de2f0af13226d1cfb",
+      "download_url": "https://plugins.example.com/com.example.emacs-keymap/0.3.2.rpplugin",
+      "sha256": "1a69f680905b47544428eebdf2b466fbfe2eacd4aa11ff99d039d0f9900dab9f",
       "homepage": "https://example.com/rustphp-plugins/emacs-keymap",
       "tags": ["keymap", "shortcuts"]
     },

@@ -435,7 +435,7 @@ fn download_errors() {
 /// The example plugins of the bundled catalog: (directory under `examples/`, id, version).
 const SHIPPED: &[(&str, &str, &str)] = &[
     ("solarized-theme", "com.example.solarized-theme", "1.0.0"),
-    ("emacs-keymap", "com.example.emacs-keymap", "0.3.1"),
+    ("emacs-keymap", "com.example.emacs-keymap", "0.3.2"),
     ("pytest-kit", "com.example.pytest-kit", "2.1.0"),
     ("csv-table", "org.rustphp.csv-table", "1.0.0"),
 ];
