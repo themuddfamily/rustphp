@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Reports where a Cargo target directory's disk space goes, by category and,
 # for test/example executables, by crate and feature configuration (php-only
-# vs. python, read from Cargo's fingerprint records). Read-only.
+# vs. python, read from Cargo's fingerprint records), then the superseded build
+# variants that scripts/dev/prune-variants.sh would remove. Read-only.
 #
 #   scripts/dev/target-footprint.sh [TARGET_DIR]        (default: $CARGO_TARGET_DIR or ./target)
 #   TOP=20 scripts/dev/target-footprint.sh               (rows in the per-crate table)
 set -euo pipefail
 target="${1:-${CARGO_TARGET_DIR:-target}}"
 [ -d "$target" ] || { echo "no target directory: $target" >&2; exit 2; }
-exec python3 - "$target" "${TOP:-15}" <<'EOF'
+python3 - "$target" "${TOP:-15}" <<'EOF'
 import json, os, re, stat, sys
 from collections import defaultdict
 
@@ -110,3 +111,6 @@ for profile in sorted(os.listdir(target)):
             detail = ", ".join(f"{c} {v / GB:.2f}" for c, v in sorted(confs.items()))
             print(f"    {sub + '/' + name:<52} {sum(confs.values()) / GB:6.2f} GB  x{copies[(sub, name)]:<3} ({detail})")
 EOF
+echo
+echo "superseded variants (scripts/dev/prune-variants.sh --delete removes them):"
+"$(dirname "$0")/prune-variants.sh" "$target" | sed 's/^/  /'
