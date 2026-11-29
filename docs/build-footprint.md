@@ -229,7 +229,7 @@ rustphp-semantic lib tests (640 passed) 9.4 s before, 6.0–7.0 s after (8 test 
 rlibs, rmeta and split DWARF (6.1 GB of the 8.9) are unchanged: see below for why they
 are large and what would shrink them.
 
-Where a test executable's bytes go now (rustphp-ui lib tests, 286 MB before):
+Where a test executable's bytes went before (rustphp-ui lib tests, 286 MB):
 `.text` 114 MB, `.strtab` 73 MB (symbol names), `.rodata` 26 MB, DWARF left in the
 binary 31 MB (zlib), `.eh_frame` 12 MB, `.symtab` 12 MB, `.gcc_except_table` 8 MB.
 
@@ -237,8 +237,8 @@ Applied:
 
 | Change | Effect |
 |---|---|
-| `-Wl,--discard-all` for Linux links (`.cargo/config.toml`) | rustphp-ui lib tests 286.5 → 252.4 MB (−12%); every executable similar |
-| embed each bundled font and inspected source once (`theme::BUNDLED_MONO_FACES` was a `const`, so its `include_bytes!` data was copied at each use; svg preview, notebook and tests embedded the fonts again) | −4.4 MB per UI test binary, −2 to −3 MB per other binary linking the UI |
+| `-Wl,--discard-all` for Linux links (`.cargo/config.toml`) | about −10% per executable; in the loop above, both changes together: rustphp-ui lib tests 286.5 → 252.7 MB, `rustphp` binary ~240 → 217 MB |
+| embed each bundled font and inspected source once (`theme::BUNDLED_MONO_FACES` was a `const`, so its `include_bytes!` data was copied at each use; svg preview, notebook and tests embedded the fonts again) | −4.4 MB on the UI lib test binary (252.4 → 247.9 MB), −2 to −3 MB per other binary linking the UI |
 
 `--discard-all` removes symbols that are local in the input objects (private and
 internal functions). Panic backtraces keep names and file:line for workspace code
