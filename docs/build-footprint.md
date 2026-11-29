@@ -321,8 +321,15 @@ indicative (the after run on the unmerged branch, under load: 414/1116/266/694/2
 The python leg now also builds and runs the UI/CLI/LSP python lib tests (+0.5 GB
 of executables, more coverage) and still comes out smaller. What still builds
 `rustphp-ui` twice per configuration is the profile: `[profile.dev]` compiles it at
-opt-level 1, `[profile.test.package.rustphp-ui]` at 0 (about 0.65 GB and 4 min of
-the `build -p rustphp` stage).
+opt-level 1, `[profile.test.package.rustphp-ui]` at 0 (about 0.65 GB and most of
+the `build -p rustphp` stage's time; `[profile.*]` is outside this change).
+
+Verified on the merged branch: `verify.sh all` php leg 6758 passed / 0 failed (121
+targets); python `cargo test --workspace --lib` 7978 / 0 (42 binaries); strict clippy
+for x86_64-pc-windows-msvc (cargo xwin) and aarch64-apple-darwin (`mac-clippy.sh`).
+The newly included python UI lib tests contain a TMPDIR-length-sensitive snapshot
+(`ui_snapshot_tests::status_bar_on_fixture_project`: the elided project path's byte
+range); it passes with the usual `TMPDIR=/tmp/rustpy-work/tmp` and fails under a longer one.
 
 `cargo test -p <crate>` still unifies features over that crate alone (e.g. `-p
 rustphp-settings` differs from `--workspace` in 18 dependencies: serde `rc`,
