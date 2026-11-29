@@ -489,7 +489,13 @@ mod platform {
             let result = unsafe { libc::kill(-(self.0 as i32), libc::SIGKILL) };
             if result < 0 {
                 let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
+                // Darwin answers EPERM, not ESRCH, when every member of the
+                // group is a zombie, e.g. the exited, still unreaped leader.
+                // The group is ours (same user, created before exec), so no
+                // live member was refused the signal.
+                let gone = error.raw_os_error() == Some(libc::ESRCH)
+                    || cfg!(target_vendor = "apple") && error.raw_os_error() == Some(libc::EPERM);
+                if !gone {
                     return Err(error);
                 }
             }

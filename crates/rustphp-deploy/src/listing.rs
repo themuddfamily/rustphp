@@ -265,6 +265,18 @@ fn parse_unix_line(line: &str, now: i64) -> Option<RemoteEntry> {
             continue;
         }
         let when = toks[i + 2].1;
+        // BSD `ls -lT`: `Mon DD HH:MM:SS YYYY name`. Plain `ls -l` never prints seconds.
+        if when.matches(':').count() == 2 {
+            if let (Some((h, mi, s)), Some(&(_, year)), Some(&(name, _))) =
+                (parse_hhmm(when), toks.get(i + 3), toks.get(i + 4))
+            {
+                if year.len() == 4 && all_digits(year) {
+                    let size = toks[i - 1].1.parse().ok()?;
+                    let mtime = unix_from_civil(year.parse().ok()?, month, day, h, mi, s);
+                    return entry(kind, size, Some(mtime), &line[name..]);
+                }
+            }
+        }
         let mtime = if let Some((h, mi, s)) = parse_hhmm(when) {
             let mut year = year_of(now);
             let mut t = unix_from_civil(year, month, day, h, mi, s);
@@ -423,6 +435,30 @@ mod tests {
             size,
             mtime: Some(mtime),
         }
+    }
+
+    #[test]
+    fn bsd_full_time_lines_keep_seconds_of_old_files() {
+        // `ls -laT` (macOS): `Mon DD HH:MM:SS YYYY name`, even for files older than six months.
+        assert_eq!(
+            parse_list_line(
+                "-rw-r--r--  1 me  staff  17 Nov 14 22:13:20 2023 a b.py",
+                NOW
+            ),
+            Some(e("a b.py", false, 17, 1_700_000_000))
+        );
+        assert_eq!(
+            parse_list_line(
+                "drwxr-xr-x  3 me  staff  96 Mar 10 12:00:00 2024 2023 dir",
+                NOW
+            ),
+            Some(e("2023 dir", true, 96, NOW))
+        );
+        // Plain `ls -l` never prints seconds: a name starting with a year stays intact.
+        assert_eq!(
+            parse_list_line("-rw-r--r--  1 me  staff  5 Mar 10 12:00 2023 x", NOW),
+            Some(e("2023 x", false, 5, NOW))
+        );
     }
 
     #[test]
