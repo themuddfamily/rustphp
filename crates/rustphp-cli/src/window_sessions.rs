@@ -619,14 +619,12 @@ impl RestoreRound {
     }
     fn accept_receipts(&mut self, deadline: Instant) -> Result<(), RestoreError> {
         while Instant::now() < deadline {
-            let (mut stream, _) = match self.receipt_listener.accept() {
+            // Blocking: the receipt is read with a deadline-bounded read timeout.
+            let (mut stream, _) = match rustphp_core::net::accept_blocking(&self.receipt_listener) {
                 Ok(connection) => connection,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error.into()),
             };
-            // Windows sockets inherit the listener's non-blocking mode; the receipt is
-            // read with a deadline-bounded blocking timeout.
-            stream.set_nonblocking(false)?;
             let receipt: ChildReceipt =
                 serde_json::from_slice(&read_message(&mut stream, deadline)?)
                     .map_err(|error| RestoreError::InvalidChild(error.to_string()))?;

@@ -9,7 +9,6 @@ description = "RustPHP IDE: shared HTTP(S) agent setup — proxy settings (none 
 [dependencies]
 rustphp-settings.workspace = true
 log.workspace = true
-serde_json.workspace = true
 # PAC scripts are evaluated by rustphp-pac (Boa), registered at run time by the rustphp
 # binary (pac::set_engine): crates that only make HTTP requests do not link Boa.
 # Same declaration as the other crates; rustls is used through `ureq::rustls`
@@ -18,7 +17,7 @@ ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 webpki-roots = "1"
 ring = "0.17"
 base64 = "0.22"
-url = "2"
+url.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

@@ -3942,17 +3942,16 @@ mod tests {
         assert!(ui.record_key(
             &mut keymap,
             egui::Key::K,
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                alt: true,
-                shift: true,
-                mac_cmd: false
-            }
+            crate::actions::PRIMARY | egui::Modifiers::ALT | egui::Modifiers::SHIFT
         ));
+        // Menus render the platform's modifier glyphs.
         assert_eq!(
             keymap.shortcut_text(Action::CloseProject),
-            "Ctrl+Alt+Shift+K"
+            if cfg!(target_os = "macos") {
+                "⌘⌥⇧K"
+            } else {
+                "Ctrl+Alt+Shift+K"
+            }
         );
         assert!(!ui.capturing_keys());
         // Esc ends the recording and changes nothing; Backspace removes the shortcut.

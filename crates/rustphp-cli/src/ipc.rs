@@ -1821,7 +1821,7 @@ mod control_tests {
             let deadline = Instant::now() + Duration::from_secs(3);
             let accept = || -> io::Result<TcpStream> {
                 loop {
-                    match listener.accept() {
+                    match rustphp_core::net::accept_blocking(&listener) {
                         Ok((stream, _)) => return Ok(stream),
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             control_remaining(deadline)?;

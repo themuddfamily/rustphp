@@ -40,11 +40,19 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
             "::an_idle_app_with_no_pending_work_waits_for_the_caret_blink"
         );
         let name = name.split_once("::").map_or(name, |(_, rest)| rest);
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
-            .env(ISOLATED, "1")
-            .output()
-            .unwrap();
+            .env(ISOLATED, "1");
+        // The child is a separate IDE process: give it a configuration directory of
+        // its own (the test isolation picks one per process) instead of sharing this
+        // process's directory with the tests running here meanwhile.
+        if std::env::var_os("RUSTPHP_CONFIG_DIR").is_some_and(|dir| {
+            std::path::Path::new(&dir) == crate::test_isolation::config_dir(std::process::id())
+        }) {
+            child.env_remove("RUSTPHP_CONFIG_DIR");
+        }
+        let output = child.output().unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -121,6 +129,10 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     let mut causes = Vec::new();
     // Tasks seen running during the measurement (they make the status bar poll).
     let mut seen_tasks = std::collections::BTreeSet::new();
+    // Deployment uploads queued by file-system events (each keeps a 100 ms poll),
+    // and whether a watcher burst was still settling.
+    let mut seen_transfers = std::collections::BTreeSet::new();
+    let mut fs_dirty_frames = 0;
     while started.elapsed() < Duration::from_secs(60) && idle_run < 8 {
         let delay = frame(&mut app, &ctx, now(), vec![]);
         let focus = ctx.memory(|m| m.focused());
@@ -145,6 +157,13 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
                 .iter()
                 .map(|task| task.title.clone()),
         );
+        seen_transfers.extend(
+            app.deploy
+                .pending_transfers()
+                .into_iter()
+                .map(|(_, label, paths)| format!("{label}: {paths}")),
+        );
+        fs_dirty_frames += usize::from(app.fs_dirty_since.is_some());
         if delay >= Duration::from_millis(100) {
             idle_run += 1;
         } else {
@@ -155,13 +174,15 @@ fn an_idle_app_with_no_pending_work_waits_for_the_caret_blink() {
     let recent: Vec<_> = delays.iter().rev().take(12).collect();
     assert!(
         idle_run >= 8,
-        "an idle app kept asking for frames sooner than 100 ms: {recent:?}; running tasks: {:?} (seen while measuring: {seen_tasks:?}); repaint requests of the preceding frames: {:?}",
+        "an idle app kept asking for frames sooner than 100 ms: {recent:?}; running tasks: {:?} (seen while measuring: {seen_tasks:?}); repaint requests of the preceding frames: {:?}; queued deployment changes seen: {seen_transfers:?}; frames with an unsettled watcher burst: {fs_dirty_frames}/{}; external changes: {:?}",
         rustphp_core::TaskManager::global()
             .running()
             .iter()
             .map(|task| task.title.clone())
             .collect::<Vec<_>>(),
-        causes.iter().rev().take(6).collect::<Vec<_>>()
+        causes.iter().rev().take(6).collect::<Vec<_>>(),
+        delays.len(),
+        app.external_changes
     );
     // Idle frames wait for the blink: about half a period, never immediate,
     // and the blink itself is still scheduled (not stalled).

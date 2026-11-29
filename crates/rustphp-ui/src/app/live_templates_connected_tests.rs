@@ -212,14 +212,7 @@ fn surround_in(
         &mut app,
         &ctx,
         0.1,
-        key(
-            egui::Key::T,
-            egui::Modifiers {
-                ctrl: true,
-                alt: true,
-                ..Default::default()
-            },
-        ),
+        key(egui::Key::T, crate::actions::PRIMARY | egui::Modifiers::ALT),
     );
     assert!(matches!(
         app.choice.as_ref().map(|choice| choice.kind),
@@ -323,14 +316,7 @@ fn surround_escape_cancels_without_mutating_text_selection_or_history() {
         &mut app,
         &ctx,
         0.1,
-        key(
-            egui::Key::T,
-            egui::Modifiers {
-                ctrl: true,
-                alt: true,
-                ..Default::default()
-            },
-        ),
+        key(egui::Key::T, crate::actions::PRIMARY | egui::Modifiers::ALT),
     );
     assert!(app.choice.is_some());
     frame(&mut app, &ctx, 0.2, plain(egui::Key::Escape));

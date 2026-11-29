@@ -324,7 +324,7 @@ impl Echo {
         let cancelled = stop.clone();
         let worker = thread::spawn(move || {
             while !cancelled.load(Ordering::Acquire) {
-                match listener.accept() {
+                match rustphp_core::net::accept_blocking(&listener) {
                     Ok((mut socket, peer)) => {
                         assert!(peer.ip().is_loopback());
                         socket

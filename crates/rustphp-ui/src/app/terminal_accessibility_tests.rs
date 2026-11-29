@@ -114,7 +114,7 @@ fn frame(
     update
 }
 fn focus_controls() -> Vec<egui::Event> {
-    let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+    let modifiers = crate::actions::PRIMARY | egui::Modifiers::ALT;
     vec![
         egui::Event::ModifiersChanged(modifiers),
         egui::Event::Key {
@@ -154,7 +154,14 @@ fn actual_terminal_group_announces_unicode_and_keyboard_returns_to_tool_controls
         })
         .unwrap();
     assert!(status.label().unwrap().contains("π😀"));
-    assert!(status.label().unwrap().contains("Ctrl Alt F6"));
+    assert!(status
+        .label()
+        .unwrap()
+        .contains(if cfg!(target_os = "macos") {
+            "Command Option F6"
+        } else {
+            "Ctrl Alt F6"
+        }));
     assert!(update
         .nodes
         .iter()
@@ -164,7 +171,7 @@ fn actual_terminal_group_announces_unicode_and_keyboard_returns_to_tool_controls
     let controls = frame(app, &ctx, 0.2, focus_controls());
     assert!(
         !app.terminal_panel.focused,
-        "actual CtrlAltF6 escapes terminal's Tab lock without sending shell keys"
+        "actual CtrlAltF6 (⌘⌥F6 on macOS) escapes terminal's Tab lock without sending shell keys"
     );
     assert!(controls.nodes.iter().any(|(_, node)| node
         .label()
@@ -282,7 +289,10 @@ fn ide_shortcuts_not_overridden_by_terminal_reach_actions() {
         app,
         &ctx,
         0.2,
-        menu_key(egui::Key::A, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+        menu_key(
+            egui::Key::A,
+            crate::actions::PRIMARY | egui::Modifiers::SHIFT,
+        ),
     );
     assert!(
         app.everywhere.visible,
@@ -301,7 +311,7 @@ fn ide_shortcuts_not_overridden_by_terminal_reach_actions() {
         app,
         &ctx,
         0.4,
-        menu_key(egui::Key::E, egui::Modifiers::CTRL),
+        menu_key(egui::Key::E, crate::actions::PRIMARY),
     );
     assert!(
         app.nav.recent_files.visible,

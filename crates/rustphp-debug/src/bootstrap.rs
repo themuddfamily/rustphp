@@ -353,7 +353,7 @@ mod tests {
         drop(child.0.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut channel = loop {
-            match listener.accept() {
+            match rustphp_core::net::accept_blocking(&listener) {
                 Ok((channel, _)) => break channel,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock

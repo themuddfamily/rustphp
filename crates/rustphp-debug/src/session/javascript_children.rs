@@ -370,12 +370,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    // Windows: an accepted socket inherits the listener's non-blocking mode.
-                    stream.set_nonblocking(false).unwrap();
-                    return stream;
-                }
+            match rustphp_core::net::accept_blocking(listener) {
+                Ok((stream, _)) => return stream,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
                         && Instant::now() < deadline =>

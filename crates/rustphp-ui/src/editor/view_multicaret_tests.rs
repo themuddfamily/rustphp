@@ -216,12 +216,7 @@ fn actual_occurrence_shortcuts_add_remove_select_all_and_escape() {
         Default::default(),
         vec![event(egui::Key::Home, Default::default())],
     );
-    let all = egui::Modifiers {
-        ctrl: true,
-        command: true,
-        shift: true,
-        ..alt
-    };
+    let all = crate::actions::PRIMARY | egui::Modifiers::SHIFT | alt;
     frame(
         &ctx,
         &mut state,

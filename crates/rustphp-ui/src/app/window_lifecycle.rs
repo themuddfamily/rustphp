@@ -1146,6 +1146,17 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `assert!(matches!(..))` that reports the actual progress (on Windows CI a
+    /// bare assertion hid which process label or rejection was in the way).
+    macro_rules! assert_progress {
+        ($actual:expr, $expected:pat) => {{
+            let actual = $actual;
+            assert!(
+                matches!(actual, $expected),
+                "unexpected quit progress: {actual:?}"
+            );
+        }};
+    }
     fn fixture() -> (tempfile::TempDir, IdeApp) {
         let dir = tempfile::tempdir().unwrap();
         for name in ["first.py", "second.py"] {
@@ -1215,16 +1226,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join(":");
         let context = egui::Context::default();
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("terminal-drain"),
             QuitProgress::PendingProcesses { .. }
-        ));
+        );
         app.answer_coordinated_quit("terminal-drain", QuitAnswer::Continue);
         app.answer_coordinated_quit("terminal-drain", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("terminal-drain", QuitAnswer::Discard)
-        else {
-            panic!("terminal close was not prepared with consent")
+        let progress = app.answer_coordinated_quit("terminal-drain", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("terminal close was not prepared with consent: {progress:?}")
         };
         app.commit_coordinated_quit("terminal-drain", &guard, |transaction, actual| {
             assert_eq!(transaction, "terminal-drain");
@@ -1280,28 +1290,27 @@ mod tests {
         notebook.set_cell_source(0, "retained intent\n".into());
         notebook.set_dirty(true);
         let model = notebook.to_json();
-        assert!(matches!(
+        assert_progress!(
             app.prepare_managed_coordinated_quit("managed"),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         app.answer_coordinated_quit("managed", QuitAnswer::Discard);
         app.answer_coordinated_quit("managed", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("managed", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("managed", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("managed", QuitAnswer::Cancel),
             QuitProgress::Rejected { .. }
-        ));
+        );
         assert!(app.coordinated_quit_active());
         assert!(app.coordinated_quit_cancel_requested("managed"));
         app.validate_coordinated_quit("managed", &guard).unwrap();
-        assert!(matches!(
+        assert_progress!(
             app.poll_coordinated_quit("managed"),
             QuitProgress::Rejected { .. }
-        ));
+        );
         assert_eq!(
             app.abort_coordinated_quit("other"),
             QuitProgress::Rejected {
@@ -1340,10 +1349,10 @@ mod tests {
         );
         app.settings_ui.venv_rx = Some((dir.path().into(), setup, task));
         let owners = app.quit_process_stamp();
-        assert!(matches!(
+        assert_progress!(
             app.prepare_managed_coordinated_quit("owner"),
             QuitProgress::PendingProcesses { .. }
-        ));
+        );
         app.answer_coordinated_quit("owner", QuitAnswer::Cancel);
         assert_eq!(app.quit_process_stamp(), owners);
         assert!(app.coordinated_quit_active());
@@ -1362,10 +1371,9 @@ mod tests {
         let (_dir, mut app) = fixture();
         app.prepare_managed_coordinated_quit("sealed");
         app.answer_coordinated_quit("sealed", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("sealed", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("sealed", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         assert!(app
             .seal_coordinated_quit("sealed", &guard, |_, _| Err(
@@ -1382,14 +1390,14 @@ mod tests {
         })
         .unwrap();
         assert!(app.coordinated_quit_published("sealed"));
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("sealed", QuitAnswer::Cancel),
             QuitProgress::Rejected { .. }
-        ));
-        assert!(matches!(
+        );
+        assert_progress!(
             app.abort_coordinated_quit("sealed"),
             QuitProgress::Rejected { .. }
-        ));
+        );
         assert!(app
             .seal_coordinated_quit("other", &guard, |_, _| panic!("mismatched verification"))
             .is_err());
@@ -1454,14 +1462,14 @@ mod tests {
     fn discard_then_cancel_retains_both_dirty_documents_and_lease() {
         let (_dir, mut app) = fixture();
         let before = app.coordinated_quit_stamp();
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("discard"),
             QuitProgress::PendingDocument { .. }
-        ));
-        assert!(matches!(
+        );
+        assert_progress!(
             app.answer_coordinated_quit("discard", QuitAnswer::Discard),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         assert_eq!(
             app.answer_coordinated_quit("discard", QuitAnswer::Cancel),
             QuitProgress::Aborted
@@ -1473,10 +1481,10 @@ mod tests {
     fn authorized_save_then_cancel_keeps_saved_tab_and_remaining_dirty_tab() {
         let (dir, mut app) = fixture();
         app.prepare_coordinated_quit("save");
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("save", QuitAnswer::Save),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("first.py")).unwrap(),
             "value = 2\n"
@@ -1494,10 +1502,9 @@ mod tests {
         let (_dir, mut app) = fixture();
         app.prepare_coordinated_quit("guard");
         app.answer_coordinated_quit("guard", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("guard", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("guard", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         let before = app.coordinated_quit_stamp();
         assert!(app
@@ -1524,10 +1531,10 @@ mod tests {
             .unwrap();
         let before = app.tabs[0].state.doc.quit_guard_state();
         app.prepare_coordinated_quit("failure");
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("failure", QuitAnswer::Save),
             QuitProgress::PendingDocument { error: Some(_), .. }
-        ));
+        );
         assert_eq!(app.tabs[0].state.doc.quit_guard_state(), before);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("first.py")).unwrap(),
@@ -1541,10 +1548,9 @@ mod tests {
         let (_dir, mut app) = fixture();
         app.prepare_coordinated_quit("commit");
         app.answer_coordinated_quit("commit", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("commit", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("commit", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         assert!(!app.exit_requested);
         app.commit_coordinated_quit("commit", &guard, |tx, passed| {
@@ -1590,10 +1596,10 @@ mod tests {
         assert!(
             matches!(app.prepare_coordinated_quit("notebook"), QuitProgress::PendingDocument { view_id, .. } if view_id == id)
         );
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("notebook", QuitAnswer::Discard),
             QuitProgress::Prepared { .. }
-        ));
+        );
         assert_eq!(
             app.abort_coordinated_quit("notebook"),
             QuitProgress::Aborted
@@ -1626,30 +1632,30 @@ mod tests {
         assert!(
             matches!(app.prepare_coordinated_quit("staged"), QuitProgress::PendingDocument { view_id, .. } if view_id == id)
         );
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("staged", QuitAnswer::Discard),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         app.tabs[0]
             .notebook
             .as_mut()
             .unwrap()
             .set_cell_source(0, "changed intent\n".into());
         let changed = app.tabs[0].notebook.as_ref().unwrap().to_json();
-        assert!(matches!(
+        assert_progress!(
             app.poll_coordinated_quit("staged"),
             QuitProgress::PendingDocument { .. }
-        ));
-        assert!(matches!(
+        );
+        assert_progress!(
             app.answer_coordinated_quit("staged", QuitAnswer::Discard),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         let workspace_path = Workspace::path_for(dir.path());
         let workspace_before = std::fs::read(&workspace_path).ok();
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("staged", QuitAnswer::Discard),
             QuitProgress::Rejected { .. }
-        ));
+        );
         assert_eq!(std::fs::read(workspace_path).ok(), workspace_before);
         assert_eq!(app.abort_coordinated_quit("staged"), QuitProgress::Aborted);
         assert_eq!(app.tabs.len(), 3);
@@ -1671,18 +1677,18 @@ mod tests {
         };
         settings.trust_project(dir.path());
         let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("provisional"),
             QuitProgress::Prepared { .. }
-        ));
+        );
         assert_eq!(std::fs::read(&path).unwrap(), corrupt);
         app.abort_coordinated_quit("provisional");
         app.workspace_client.as_mut().unwrap().pending.interpreter =
             Some(Some(dir.path().join("selected-python")));
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("intent"),
             QuitProgress::Rejected { .. }
-        ));
+        );
         assert!(app
             .workspace_client
             .as_ref()
@@ -1719,10 +1725,10 @@ mod tests {
                 ..Default::default()
             });
         assert!(app.run_panel.sessions.is_empty());
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("watcher"),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         let QuitProgress::PendingProcesses { processes } =
             app.answer_coordinated_quit("watcher", QuitAnswer::Save)
         else {
@@ -1748,14 +1754,14 @@ mod tests {
         let first_owner = app.run_panel.sessions[0].id;
         let first_stamp = app.file_watcher_lifecycle_stamp();
         assert!(app.run_panel.sessions[0].is_running());
-        assert!(matches!(
+        assert_progress!(
             app.answer_coordinated_quit("watcher", QuitAnswer::Continue),
             QuitProgress::PendingDocument { .. }
-        ));
-        assert!(matches!(
+        );
+        assert_progress!(
             app.answer_coordinated_quit("watcher", QuitAnswer::Save),
             QuitProgress::PendingProcesses { .. }
-        ));
+        );
         assert_eq!(
             app.run_panel.sessions.len(),
             1,
@@ -1871,10 +1877,9 @@ mod tests {
         output.drop_without_applying_deltas();
         assert_eq!(app.tabs.len(), 2);
         app.answer_coordinated_quit("native-close", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("native-close", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("native-close", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         let before = app.coordinated_quit_stamp();
         let output = ctx.run_ui(Default::default(), |ui| {
@@ -1900,10 +1905,9 @@ mod tests {
     fn prepare_existing(app: &mut IdeApp, transaction: &str) -> QuitGuard {
         app.prepare_coordinated_quit(transaction);
         app.answer_coordinated_quit(transaction, QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit(transaction, QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit(transaction, QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         guard
     }
@@ -2049,10 +2053,10 @@ mod tests {
             return;
         };
         let (dir, mut app) = fixture();
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("settings-owner"),
             QuitProgress::PendingDocument { .. }
-        ));
+        );
         let marker = dir.path().join("environment_started");
         let setup =
             rustphp_project::setup::Setup::new(dir.path().into(), python.clone(), Vec::new());
@@ -2084,16 +2088,15 @@ mod tests {
             !token.is_cancelled(),
             "Abort cancelled retained environment task"
         );
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("settings-commit"),
             QuitProgress::PendingProcesses { .. }
-        ));
+        );
         app.answer_coordinated_quit("settings-commit", QuitAnswer::Continue);
         app.answer_coordinated_quit("settings-commit", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("settings-commit", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("settings-commit", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         assert!(app
             .commit_coordinated_quit("settings-commit", &guard, |_, _| Err(
@@ -2137,16 +2140,15 @@ mod tests {
             rustphp_debug::DebugSession::launch(777, &cfg, None, dir.path(), Default::default())
                 .unwrap(),
         );
-        assert!(matches!(
+        assert_progress!(
             app.prepare_coordinated_quit("watches"),
             QuitProgress::PendingProcesses { .. }
-        ));
+        );
         app.answer_coordinated_quit("watches", QuitAnswer::Continue);
         app.answer_coordinated_quit("watches", QuitAnswer::Discard);
-        let QuitProgress::Prepared { guard } =
-            app.answer_coordinated_quit("watches", QuitAnswer::Discard)
-        else {
-            panic!("not prepared")
+        let progress = app.answer_coordinated_quit("watches", QuitAnswer::Discard);
+        let QuitProgress::Prepared { guard } = progress.clone() else {
+            panic!("not prepared: {progress:?}")
         };
         app.validate_coordinated_quit("watches", &guard)
             .expect("unchanged retained debug owner matches");

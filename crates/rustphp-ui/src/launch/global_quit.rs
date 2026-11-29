@@ -805,10 +805,12 @@ mod tests {
         let response = fixture
             .exchange(fixture.request(ipc::QuitControl::Prepare))
             .unwrap();
-        assert!(matches!(
+        assert!(
+            matches!(response.status, ipc::ControlStatus::Prepared { .. }),
+            "{:?}; app: {:?}",
             response.status,
-            ipc::ControlStatus::Prepared { .. }
-        ));
+            fixture.app.poll_coordinated_quit("actual-app-quit")
+        );
         assert!(fixture.adapter.active());
         assert!(!fixture.adapter.ready_to_close());
         fixture.app.answer_coordinated_quit(
@@ -837,8 +839,12 @@ mod tests {
         let response = fixture
             .exchange(fixture.request(ipc::QuitControl::Prepare))
             .unwrap();
-        let ipc::ControlStatus::Prepared { guard } = response.status else {
-            panic!("actual Welcome app must prepare")
+        let ipc::ControlStatus::Prepared { guard } = response.status.clone() else {
+            panic!(
+                "actual Welcome app must prepare: {:?}; app: {:?}",
+                response.status,
+                fixture.app.poll_coordinated_quit("actual-app-quit")
+            )
         };
         let certificate = fixture.publish(&guard);
         let response = fixture
@@ -874,7 +880,11 @@ mod tests {
             ipc::ControlStatus::Committed { certificate }
         );
         assert!(fixture.app.coordinated_quit_published("actual-app-quit"));
-        assert!(fixture.adapter.committed());
+        assert!(
+            fixture.adapter.committed(),
+            "{:?}",
+            fixture.adapter.progress()
+        );
         assert!(fixture.adapter.ready_to_close());
     }
     #[test]
@@ -995,7 +1005,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(fixture.adapter.error(), None);
-        assert!(fixture.adapter.ready_to_close());
+        assert!(
+            fixture.adapter.ready_to_close(),
+            "{:?}",
+            fixture.adapter.progress()
+        );
     }
     #[test]
     fn actual_worker_cancel_before_gui_prepare_preserves_membership() {
@@ -1052,7 +1066,11 @@ mod tests {
                 .drive(&mut fixture.app, &fixture.server, &fixture.token);
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(fixture.adapter.committed());
+        assert!(
+            fixture.adapter.committed(),
+            "{:?}",
+            fixture.adapter.progress()
+        );
         assert!(fixture.adapter.ready_to_close());
         assert_eq!(
             fixture.adapter.progress().unwrap().phase,
