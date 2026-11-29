@@ -521,6 +521,8 @@ mod transport_fixtures {
                     Err(error) => panic!("PAC fixture proxy: {error}"),
                 }
             };
+            // Windows sockets inherit the listener's non-blocking mode.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();

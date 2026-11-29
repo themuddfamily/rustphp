@@ -39,7 +39,7 @@ impl Endpoint {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut received = Vec::new();
             while received.len() < requests && !cancelled.load(Ordering::Acquire) {
-                match listener.accept() {
+                match rustphp_core::net::accept_blocking(&listener) {
                     Ok((mut stream, address)) => {
                         assert!(address.ip().is_loopback());
                         stream

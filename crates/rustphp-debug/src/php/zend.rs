@@ -1527,9 +1527,9 @@ impl ZendListener {
     }
     /// An accepted engine connection, if one is waiting.
     pub fn try_accept(&self) -> Option<TcpStream> {
-        let (stream, _) = self.listener.accept().ok()?;
-        stream.set_nonblocking(false).ok()?;
-        Some(stream)
+        rustphp_core::net::accept_blocking(&self.listener)
+            .ok()
+            .map(|(stream, _)| stream)
     }
 }
 

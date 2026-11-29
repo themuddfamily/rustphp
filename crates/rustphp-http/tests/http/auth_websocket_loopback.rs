@@ -78,7 +78,7 @@ fn accept(listener: &TcpListener, stop: &AtomicBool) -> Option<TcpStream> {
         if stop.load(Ordering::Acquire) {
             return None;
         }
-        match listener.accept() {
+        match rustphp_core::net::accept_blocking(listener) {
             Ok((stream, peer)) => {
                 assert!(peer.ip().is_loopback());
                 stream

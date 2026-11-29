@@ -39,7 +39,7 @@ fn server(fail_post: bool, hold_post: bool) -> Server {
     let held_search = hold_search.clone();
     let join = std::thread::spawn(move || {
         while !stopped.load(Ordering::Acquire) {
-            let (mut stream, _) = match listener.accept() {
+            let (mut stream, _) = match rustphp_core::net::accept_blocking(&listener) {
                 Ok(peer) => peer,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(5));

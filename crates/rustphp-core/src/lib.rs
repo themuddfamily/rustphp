@@ -18,6 +18,7 @@ pub mod file_fix;
 pub mod identity;
 pub mod interpreter_launch;
 pub mod memory;
+pub mod net;
 pub mod orphan_guard;
 pub mod parallel;
 pub mod php_names;

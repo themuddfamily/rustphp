@@ -37,10 +37,8 @@ impl Http {
         let stopping = stop.clone();
         let worker = thread::spawn(move || {
             while !stopping.load(Ordering::Acquire) {
-                match listener.accept() {
+                match rustphp_core::net::accept_blocking(&listener) {
                     Ok((stream, _)) => {
-                        // Windows sockets inherit the listener's non-blocking mode.
-                        stream.set_nonblocking(false).unwrap();
                         let request = read_request(&stream);
                         received.lock().unwrap().push(request);
                         let body = replies
