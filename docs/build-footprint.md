@@ -303,16 +303,18 @@ change hashes (above). After the fixes the unit graphs of `cargo clippy --worksp
 `-p rustphp --test binary`) have identical features for every shared unit; the
 python graph differs from the PHP-only one only in the crates python changes.
 
-Measured in a private target, `-j 6` on 12 cores, from empty; stages cumulative
-(the before run shared the machine with more load, so times are indicative):
+Measured in a private target, `-j 6` on 12 cores, from empty; stages cumulative;
+"after" is this branch merged with the dependency-graph work (main 9606df4d). The
+before run shared the machine with far more load, so compare sizes; times are
+indicative (the after run on the unmerged branch, under load: 414/1116/266/694/237 s).
 
 | Stage | Before (main f426d549) | After |
 |---|---|---|
-| `cargo clippy --workspace --all-targets` | 0.84 GB, 595 s | 0.83 GB, 414 s |
-| + `cargo test --workspace --no-run` | 5.3 GB, 2286 s | 5.2 GB, 1116 s |
-| + `cargo build -p rustphp` | 6.9 GB, 726 s | 5.8 GB, 266 s |
-| + `verify.sh python` (`VERIFY_NO_RUN=1`) | 8.4 GB, 1452 s | 7.9 GB, 694 s |
-| + `cargo build -p rustphp --features python` | 10.3 GB, 648 s | 8.7 GB, 237 s |
+| `cargo clippy --workspace --all-targets` | 0.84 GB, 595 s | 0.83 GB, 237 s |
+| + `cargo test --workspace --no-run` | 5.3 GB, 2286 s | 5.2 GB, 703 s |
+| + `cargo build -p rustphp` | 6.9 GB, 726 s | 5.8 GB, 170 s |
+| + `verify.sh python` (`VERIFY_NO_RUN=1`) | 8.4 GB, 1452 s | 7.9 GB, 397 s |
+| + `cargo build -p rustphp --features python` | 10.3 GB, 648 s | 8.7 GB, 116 s |
 | total (`du`; target-footprint.sh) | 10.3 GiB / 11.2 GB, 7522 files in deps/, rlib 4.96 GB | 8.7 GiB / 9.5 GB, 6051 files, rlib 3.27 GB |
 | copies of `librustphp_settings` / `librustphp_ui` | 10 / 10 | 4 / 10 |
 
