@@ -238,10 +238,32 @@ fn sftp_transport_end_to_end() {
     );
 }
 
+/// rsync 3 (with `-s`). macOS's bundled `/usr/bin/rsync` (openrsync, or rsync 2.6) lacks
+/// it; the fake server would then be that same rsync, unlike any real deployment server.
+fn rsync_3_installed() -> bool {
+    let help = |args: &[&str]| {
+        Command::new("rsync").args(args).output().map(|out| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+    };
+    let Ok(text) = help(&["--help"]) else {
+        eprintln!("skipped: rsync is not installed");
+        return false;
+    };
+    let supported = text.contains("--protect-args") || text.contains("--secluded-args");
+    if !supported {
+        eprintln!("skipped: the installed rsync has no -s (openrsync / rsync 2.6); the -s fallback runs against rsync 3 in rsync_client_without_protect_args_end_to_end");
+    }
+    supported
+}
+
 #[test]
 fn rsync_transport_end_to_end() {
-    if !installed("rsync") {
-        eprintln!("skipped: rsync is not installed");
+    if !rsync_3_installed() {
         return;
     }
     let tmp = TempDir::new("rsync");
@@ -262,12 +284,61 @@ fn rsync_transport_end_to_end() {
     );
 }
 
+/// A client like macOS's bundled rsync rejects `-s`: the transport retries without it and
+/// quotes remote paths for the remote shell, against a real rsync 3 server.
+#[test]
+fn rsync_client_without_protect_args_end_to_end() {
+    if !rsync_3_installed() {
+        return;
+    }
+    let tmp = TempDir::new("rsync-old-client");
+    let ssh = fake_ssh(tmp.path(), &tmp.path().join("home"), None);
+    // rsync >= 3.2.4 escapes remote arguments itself unless `--old-args` (the behaviour of the
+    // clients without `-s`) is given.
+    let old_args = Command::new("rsync")
+        .arg("--help")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("--old-args"));
+    let client = tmp.path().join("old rsync");
+    std::fs::write(
+        &client,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> {log}
+for arg do
+  [ "$arg" = -- ] && break
+  [ "$arg" = -s ] && {{ echo 'rsync: invalid option -- s' >&2; exit 1; }}
+done
+exec rsync {old_args}"$@"
+"#,
+            log = sh_quote(&tmp.path().join("client.log")),
+            old_args = if old_args { "--old-args " } else { "" },
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let root = tmp.path().join("remote root/it's here");
+    let t = RsyncTransport::new(
+        SshTarget::new(HOST, 2222, "deploy", None),
+        root.to_str().unwrap(),
+    )
+    .unwrap()
+    .with_programs(ssh, client.to_str().unwrap())
+    .with_timeouts(Duration::from_secs(60), Duration::from_secs(120));
+    exercise(&t, &tmp, &root);
+    let log = read(&tmp.path().join("client.log"));
+    assert_eq!(
+        log.lines().filter(|line| line.contains(" -s ")).count(),
+        1,
+        "only the first transfer tries -s: {log}"
+    );
+}
+
 /// The batch API over rsync: remote directories are created as needed (relative to the login
 /// directory here), wildcard names land where they belong, and the SSH listing plans a sync.
 #[test]
 fn upload_paths_and_sync_over_rsync() {
-    if !installed("rsync") {
-        eprintln!("skipped: rsync is not installed");
+    if !rsync_3_installed() {
         return;
     }
     let tmp = TempDir::new("rsync-batch");

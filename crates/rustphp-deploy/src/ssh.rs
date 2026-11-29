@@ -250,9 +250,12 @@ pub fn remote_sh(script: &str) -> String {
 
 /// Script listing one directory: GNU `find -printf` (NUL-separated records), falling back
 /// to `ls -la` on systems without GNU find (`TZ=UTC0`, so that its dates are UTC like ours).
+/// BSD `ls -laT` (macOS, the BSDs) is tried first: it prints full times, where plain `ls -l`
+/// shows only the date of files older than six months. GNU and busybox `ls` reject `-T`
+/// without an argument and fall through to `ls -la`.
 pub fn list_script(dir: &str) -> String {
     format!(
-        r#"d={}; if find "$d" -maxdepth 0 -printf '' >/dev/null 2>&1; then find -H "$d" -mindepth 1 -maxdepth 1 -printf '%Y %s %T@ %f\0'; else TZ=UTC0 LC_ALL=C QUOTING_STYLE=literal ls -la "$d/"; fi"#,
+        r#"d={}; if find "$d" -maxdepth 0 -printf '' >/dev/null 2>&1; then find -H "$d" -mindepth 1 -maxdepth 1 -printf '%Y %s %T@ %f\0'; else export TZ=UTC0 LC_ALL=C QUOTING_STYLE=literal; ls -laT -- "$d/" 2>/dev/null || ls -la "$d/"; fi"#,
         sh_quote(&shell_path(dir))
     )
 }
@@ -562,6 +565,44 @@ pub fn rsync_download_command(
             rsync_escape_path(&shell_path(remote))
         ))
         .arg(local_arg(local))
+}
+
+/// Whether an rsync client rejected `-s` (protect-args): macOS's bundled `/usr/bin/rsync`
+/// (openrsync, or rsync 2.6) has no such option.
+fn rejects_protect_args(stderr: &str) -> bool {
+    [
+        "invalid option -- s",
+        "invalid option -- 's'",
+        "illegal option -- s",
+        "unknown option -- s",
+        "-s: unknown option",
+    ]
+    .iter()
+    .any(|message| stderr.contains(message))
+}
+
+/// The same transfer for an rsync client without `-s`: the remote rsync's arguments then pass
+/// through the remote shell, so the remote path (already wildcard-escaped, which the remote
+/// rsync still undoes) is single-quoted for it.
+pub fn rsync_without_protect_args(spec: CommandSpec, target: &SshTarget) -> CommandSpec {
+    let prefix = format!("{}:", target.remote_prefix());
+    let mut operands = false;
+    let args = spec
+        .args
+        .into_iter()
+        .filter(|arg| operands || arg != "-s")
+        .map(|arg| {
+            if arg == "--" {
+                operands = true;
+                arg
+            } else if operands && arg.starts_with(&prefix) {
+                format!("{prefix}{}", sh_quote(&arg[prefix.len()..]))
+            } else {
+                arg
+            }
+        })
+        .collect();
+    CommandSpec { args, ..spec }
 }
 
 /// A user-facing hint for common ssh/scp/rsync failures.
@@ -927,6 +968,8 @@ pub struct RsyncTransport {
     rsync_program: String,
     root_path: String,
     transfer_timeout: Duration,
+    /// Cleared once the local rsync rejects `-s`; later transfers go without it.
+    protect_args: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RsyncTransport {
@@ -943,6 +986,7 @@ impl RsyncTransport {
             rsync_program: "rsync".into(),
             root_path,
             transfer_timeout: DEFAULT_TRANSFER_TIMEOUT,
+            protect_args: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
     }
 
@@ -964,8 +1008,22 @@ impl RsyncTransport {
     }
 
     fn transfer(&self, spec: CommandSpec) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering;
+        let spec = spec.with_program(&self.rsync_program);
+        if self.protect_args.load(Ordering::Relaxed) {
+            match exec::run_checked(&spec, self.transfer_timeout, |o| ssh_hint(&o.stderr)) {
+                Err(ExecError::Failed { stderr, .. }) if rejects_protect_args(&stderr) => {
+                    log::info!(
+                        "deployment: {} has no -s; quoting remote paths",
+                        self.rsync_program
+                    );
+                    self.protect_args.store(false, Ordering::Relaxed);
+                }
+                result => return result.map(drop).map_err(Into::into),
+            }
+        }
         exec::run_checked(
-            &spec.with_program(&self.rsync_program),
+            &rsync_without_protect_args(spec, &self.shell.target),
             self.transfer_timeout,
             |o| ssh_hint(&o.stderr),
         )?;
@@ -1427,6 +1485,33 @@ mod tests {
         );
         assert_eq!(strs(&down.args[3..]), ["-e", "'/opt/my ssh' -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -p 2200 -i '/k/o''brien'", "--", "h:rel/x.py", "/p/x.py"]);
 
+        // Clients without `-s` (macOS openrsync, rsync 2.6): the remote shell parses the path.
+        assert!(rejects_protect_args(
+            "rsync: invalid option -- s\nusage: rsync"
+        ));
+        assert!(rejects_protect_args("rsync: -s: unknown option"));
+        assert!(!rejects_protect_args(
+            "rsync: connection unexpectedly closed"
+        ));
+        let plain = rsync_without_protect_args(up, &t);
+        assert_eq!(strs(&plain.args[..3]), ["-az", "-L", "-e"]);
+        assert_eq!(
+            strs(&plain.args[4..]),
+            [
+                "--",
+                "/p/a b.py",
+                r"deploy@example.com:'/srv/it'\''s here/'"
+            ]
+        );
+        let plain = rsync_without_protect_args(
+            rsync_download_command(&t, "ssh", "/srv/[app]/x.py", Path::new("/p/-s")),
+            &t,
+        );
+        assert_eq!(
+            strs(&plain.args[4..]),
+            ["--", r"deploy@example.com:'/srv/\[app\]/x.py'", "/p/-s"]
+        );
+
         // Only segments containing `*?[` are escaped; backslashes elsewhere stay single.
         assert_eq!(
             rsync_escape_path("/srv/[app]/x[1]*.py"),
@@ -1642,23 +1727,32 @@ mod tests {
                 .last()
                 .unwrap(),
         );
-        assert!(out.success, "{}", out.stderr);
-        let mut names: Vec<String> = parse_find_output(&out.stdout)
-            .into_iter()
-            .map(|e| e.name)
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            [
-                "$HOME.txt",
-                "a b.txt",
-                "it's.py",
-                "sub dir",
-                "sub dir/inner.py",
-                "x\"y.md"
-            ]
-        );
+        if out.code == Some(NO_GNU_FIND_EXIT) {
+            // BSD find (macOS): the transport falls back to `walk_recursive`.
+            assert!(
+                out.stderr.contains("GNU find is not available"),
+                "{}",
+                out.stderr
+            );
+        } else {
+            assert!(out.success, "{}", out.stderr);
+            let mut names: Vec<String> = parse_find_output(&out.stdout)
+                .into_iter()
+                .map(|e| e.name)
+                .collect();
+            names.sort();
+            assert_eq!(
+                names,
+                [
+                    "$HOME.txt",
+                    "a b.txt",
+                    "it's.py",
+                    "sub dir",
+                    "sub dir/inner.py",
+                    "x\"y.md"
+                ]
+            );
+        }
 
         let missing = sh(
             ssh_list_recursive_command(&target(), &format!("{dir}/nope"), &[])

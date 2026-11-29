@@ -135,7 +135,8 @@ fn walks_respect_ignore_exclusions_overlap_and_cancellation() {
 #[cfg(unix)]
 #[test]
 fn workspace_folder_identity_deduplicates_symlink_aliases_and_overlap() {
-    let dir = tempfile::tempdir().unwrap();
+    // Folder identity is canonical; macOS temp dirs sit below `/var` -> `/private/var`.
+    let dir = tempfile::tempdir_in(rustphp_core::test_paths::canonical_temp_dir()).unwrap();
     let root = dir.path().join("app");
     write(&root.join("nested/a.py"), "");
     let alias = dir.path().join("alias");

@@ -1,13 +1,8 @@
 //! PSR-4 filename mismatch: preview one guarded, undoable in-project move.
+use rustphp_semantic::php::create_guard;
 use std::path::Path;
 
 use super::{FileOp, PhpRefactoring, PhpWorkspace};
-
-fn symlinked(path: &Path) -> bool {
-    path.ancestors().any(|parent| {
-        std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink())
-    })
-}
 
 pub fn move_class_file(
     ws: &PhpWorkspace<'_>,
@@ -42,15 +37,10 @@ pub fn move_class_file(
         .iter()
         .map(|root| (root.prefix.clone(), root.dir.clone()))
         .collect::<Vec<_>>();
-    if !rustphp_semantic::php::create_guard::writable_target(path, Some(project_root), &roots, None)
-        || !rustphp_semantic::php::create_guard::writable_target(
-            &target,
-            Some(project_root),
-            &roots,
-            None,
-        )
-        || symlinked(path)
-        || symlinked(&target)
+    if !create_guard::writable_target(path, Some(project_root), &roots, None)
+        || !create_guard::writable_target(&target, Some(project_root), &roots, None)
+        || create_guard::symlink_in_owned_path(path, Some(project_root), &roots)
+        || create_guard::symlink_in_owned_path(&target, Some(project_root), &roots)
     {
         return Err("Cannot move a PHP file through an external or symlinked path".into());
     }

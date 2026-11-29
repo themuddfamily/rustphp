@@ -796,10 +796,16 @@ mod remote_xdebug_tests {
     #[test]
     fn remote_transfer_keeps_session_alive_until_report_arrives() {
         let dir = tempfile::tempdir().unwrap();
+        // macOS has no /bin/true.
+        let program = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.exists())
+            .unwrap();
         let mut run = run_with_remote_xdebug_profiler(
             1,
             "remote PHP",
-            Path::new("/bin/true"),
+            program,
             &[],
             dir.path(),
             &Default::default(),

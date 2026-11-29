@@ -130,11 +130,11 @@ impl TemplatePlan {
         Ok(())
     }
     /// Preflight the entire plan before writing. Existing files are never
-    /// overwritten; symlinks in roots, parents and targets are rejected.
+    /// overwritten; symlinks at the root and in parents and targets below it are rejected.
     pub fn write_new(&self, root: &Path) -> io::Result<()> {
         self.validate()
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-        reject_symlinks(root)?;
+        reject_symlinks(root, root)?;
         if !root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -159,7 +159,7 @@ impl TemplatePlan {
         }
         for directory in &directories {
             let target = root.join(directory);
-            reject_symlinks(&target)?;
+            reject_symlinks(root, &target)?;
             if target.exists() && !target.is_dir() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -169,7 +169,7 @@ impl TemplatePlan {
         }
         for file in &self.files {
             let target = root.join(&file.path);
-            reject_symlinks(&target)?;
+            reject_symlinks(root, &target)?;
             if target.exists() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -186,7 +186,7 @@ impl TemplatePlan {
         let result = (|| {
             for directory in directories {
                 let target = root.join(directory);
-                reject_symlinks(&target)?;
+                reject_symlinks(root, &target)?;
                 if !target.exists() {
                     std::fs::create_dir(&target)?;
                     owned_directories.push(target);
@@ -194,7 +194,7 @@ impl TemplatePlan {
             }
             for file in &self.files {
                 let target = root.join(&file.path);
-                reject_symlinks(&target)?;
+                reject_symlinks(root, &target)?;
                 let mut output = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -215,8 +215,13 @@ impl TemplatePlan {
         result
     }
 }
-fn reject_symlinks(path: &Path) -> io::Result<()> {
-    for ancestor in path.ancestors() {
+/// Refuses a symlink at `path` or any ancestor from `root` down. Folders above the
+/// chosen project root are the user's own layout (macOS: `/var` -> `/private/var`).
+fn reject_symlinks(root: &Path, path: &Path) -> io::Result<()> {
+    for ancestor in path
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(root))
+    {
         match std::fs::symlink_metadata(ancestor) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(io::Error::new(
@@ -975,5 +980,24 @@ mod tests {
         };
         assert!(plan.write_new(root.path()).is_err());
         assert!(!outside.path().join("main.py").exists());
+    }
+    #[test]
+    #[cfg(unix)]
+    fn writer_accepts_a_project_below_a_symlinked_folder() {
+        // macOS: new projects under `/var/...` or a symlinked home folder.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("real/project")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("alias")).unwrap();
+        let root = dir.path().join("alias/project");
+        let plan = TemplatePlan {
+            files: vec![TemplateFile {
+                path: "src/main.py".into(),
+                contents: "pass".into(),
+            }],
+            ..Default::default()
+        };
+        plan.write_new(&root).unwrap();
+        assert!(dir.path().join("real/project/src/main.py").is_file());
+        assert!(plan.write_new(&dir.path().join("alias")).is_err());
     }
 }
