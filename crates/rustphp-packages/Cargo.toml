@@ -8,7 +8,6 @@ description = "RustPHP IDE: Composer integration (composer.json/lock model and e
 autotests = false
 
 [features]
-default = []
 # Python package managers, project manifests, requirements, and PyPI integration.
 # Composer, Packagist, and their shared task / OSV infrastructure remain available
 # in the PHP-only build.

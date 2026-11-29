@@ -7,7 +7,6 @@ rust-version.workspace = true
 description = "RustPHP IDE: live templates, surround templates and postfix completion"
 
 [features]
-default = []
 python = ["rustphp-syntax/python"]
 
 [dependencies]

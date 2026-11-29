@@ -8,7 +8,6 @@ description = "RustPHP IDE: deployment to remote servers (local/mounted folders,
 autotests = false
 
 [features]
-default = []
 # Remote-interpreter acceptance tests need Python package management; ordinary
 # deployment and the PHP-only UI do not.
 python = ["rustphp-packages/python"]

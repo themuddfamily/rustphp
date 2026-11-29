@@ -13,7 +13,6 @@ autotests = false
 # literal decoder and Django/Jinja/Mako/Chameleon template grammars.
 # Disabled adapters preserve their public API for shared clients, but report
 # unavailable Python tokenization instead of silently parsing source.
-default = []
 python = []
 # The cpython_oracle example: CPython-exact big integer literals need serde_json's
 # arbitrary_precision. A feature of its own: in dev-dependencies it changed

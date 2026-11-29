@@ -8,7 +8,6 @@ description = "RustPHP IDE: find in files, file finder, structural search and fu
 autotests = false
 
 [features]
-default = []
 python = ["rustphp-semantic/python", "rustphp-syntax/python", "rustphp-project/python"]
 
 [dependencies]

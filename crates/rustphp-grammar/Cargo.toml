@@ -6,7 +6,6 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = []
 python = ["rustphp-syntax/python"]
 
 [dependencies]

@@ -8,10 +8,13 @@
 #         all targets, and every workspace test.
 # python  (opt-in `--features <crate>/python`, the RustPy-compatible library graph):
 #         strict clippy on all targets (type-checks every test and example
-#         without linking executables), then the unit tests of the library
-#         crates that contain python-gated code. --full adds their
-#         integration tests and the UI/CLI/LSP/binary crates, which is a
-#         second copy of the largest test executables (tens of GB).
+#         without linking executables), then the unit tests (`--lib`) of every
+#         crate with python enabled. --full adds the integration tests, a second
+#         copy of the largest test executables.
+#         Both select the whole workspace: Cargo unifies third-party features
+#         over the selected packages only, so a `-p` subset compiled its own
+#         copy of ~400 dependencies; with `--workspace` the python run reuses the
+#         php run's dependencies and the crates python does not change.
 # all     php, then python.
 #
 # Resources (AGENTS.md: shared PC): VERIFY_CORES (default 2) caps cores, Cargo
@@ -41,35 +44,28 @@ python_crates() {
         fi
     done
 }
-# Python tests of these link the whole UI stack: only with --full.
-heavy='^(rustphp|rustphp-ui|rustphp-cli|rustphp-lsp)$'
+# VERIFY_NO_RUN=1 builds the test executables without running them (footprint measurements).
+no_run=()
+[ "${VERIFY_NO_RUN:-0}" = 1 ] && no_run=(--no-run)
 
 verify_php() {
     run cargo fmt --all -- --check
     run cargo clippy --locked --workspace --all-targets -- -D warnings
-    run cargo test --locked --workspace
+    run cargo test --locked --workspace "${no_run[@]}"
 }
 
 verify_python() {
     local all=()
     for c in $(python_crates); do all+=("$c/python"); done
-    (
-        IFS=,
-        run cargo clippy --locked --workspace --all-targets --features "${all[*]}" -- -D warnings
-    )
-    local pkgs=() feats=()
-    for c in $(python_crates); do
-        if [ "$full" = 0 ] && [[ "$c" =~ $heavy ]]; then
-            continue
-        fi
-        pkgs+=(-p "$c")
-        feats+=("$c/python")
-    done
     local IFS=,
+    run cargo clippy --locked --workspace --all-targets --features "${all[*]}" -- -D warnings
+    # The CPython AST oracle example needs serde_json's arbitrary_precision, which would
+    # change serde_json (and everything above it) for the whole graph: checked on its own.
+    run cargo clippy --locked -p rustphp-syntax --features cpython-oracle --example cpython_oracle -- -D warnings
     if [ "$full" = 1 ]; then
-        run cargo test --locked --no-default-features --features "${feats[*]}" "${pkgs[@]}"
+        run cargo test --locked --workspace --features "${all[*]}" "${no_run[@]}"
     else
-        run cargo test --locked --no-default-features --features "${feats[*]}" "${pkgs[@]}" --lib
+        run cargo test --locked --workspace --features "${all[*]}" --lib "${no_run[@]}"
     fi
 }
 

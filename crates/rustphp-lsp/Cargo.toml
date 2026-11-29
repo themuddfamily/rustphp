@@ -7,7 +7,6 @@ rust-version.workspace = true
 description = "RustPHP IDE: Language Server Protocol server exposing the Python intelligence to other editors (`rustphp lsp`)"
 
 [features]
-default = []
 python = ["rustphp-semantic/python", "rustphp-analysis/python", "rustphp-refactor/python", "rustphp-search/python", "rustphp-format/python", "rustphp-templates/python", "rustphp-highlight/python"]
 
 [dependencies]

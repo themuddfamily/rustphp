@@ -8,7 +8,6 @@ description = "RustPHP IDE: shared DAP client and optional debugpy backend"
 autotests = false
 
 [features]
-default = []
 # Opt in to debugpy/pydevd launch, attach and listen plus the embedded Python
 # bootstrap. PHP-only builds retain the DAP client and DBGp bridge.
 python = ["rustphp-run/python"]

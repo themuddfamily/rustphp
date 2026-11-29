@@ -7,7 +7,6 @@ rust-version.workspace = true
 description = "RustPHP IDE: spell checking of identifiers, comments, strings and plain text (bundled English dictionary, user dictionaries, camel-case splitting, suggestions)"
 
 [features]
-default = []
 python = ["rustphp-syntax/python"]
 
 [dependencies]

@@ -12,7 +12,6 @@ name = "corpus_probe"
 required-features = ["python", "dev-examples"]
 
 [features]
-default = []
 # Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
 # not by `cargo test`. Use `--features dev-examples --example <name>`.
 dev-examples = []
