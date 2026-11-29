@@ -1553,10 +1553,11 @@ impl Cx<'_> {
         if !self.writable_create_path(&path)
             || path.exists()
             || self.db.text(&path).is_some()
-            || path.ancestors().any(|parent| {
-                std::fs::symlink_metadata(parent)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            })
+            || rustphp_semantic::php::create_guard::symlink_in_owned_path(
+                &path,
+                facts.map(|facts| facts.root.as_path()),
+                &self.options.root_prefixes,
+            )
         {
             return None;
         }

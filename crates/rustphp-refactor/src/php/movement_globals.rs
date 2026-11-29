@@ -570,23 +570,21 @@ fn same_constant(left: &str, right: &str) -> bool {
 }
 
 fn guard_path(ws: &PhpWorkspace<'_>, path: &Path, project: Option<&Path>) -> Result<(), String> {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-        || path
-            .ancestors()
-            .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
-    {
-        return Err(
-            "Move paths must be absolute project paths without symlinks or traversal".into(),
-        );
-    }
     let roots = ws
         .roots
         .iter()
         .map(|r| (r.prefix.clone(), r.dir.clone()))
         .collect::<Vec<_>>();
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || rustphp_semantic::php::create_guard::symlink_in_owned_path(path, project, &roots)
+    {
+        return Err(
+            "Move paths must be absolute project paths without symlinks or traversal".into(),
+        );
+    }
     if !rustphp_semantic::php::create_guard::writable_target(path, project, &roots, None) {
         return Err("The move would write outside the owned project".into());
     }

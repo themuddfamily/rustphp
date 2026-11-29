@@ -309,10 +309,11 @@ impl Cx<'_> {
                     project,
                     &self.options.root_prefixes,
                     vendor,
-                ) && !path.ancestors().any(|parent| {
-                    std::fs::symlink_metadata(parent)
-                        .is_ok_and(|meta| meta.file_type().is_symlink())
-                })
+                ) && !rustphp_semantic::php::create_guard::symlink_in_owned_path(
+                    path,
+                    project,
+                    &self.options.root_prefixes,
+                )
             };
             if (project.is_some() || !self.options.root_prefixes.is_empty())
                 && path.is_file()

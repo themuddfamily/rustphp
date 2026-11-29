@@ -39,6 +39,28 @@ fn library_path(path: &Path) -> bool {
     })
 }
 
+/// Whether `path` or one of its ancestors inside the outermost owning folder (the
+/// project root or a configured source root containing it) is a symlink. Folders
+/// above the owner are the user's own layout and are not refused: macOS places
+/// temporary and many home paths below the `/var` -> `/private/var` symlink. A
+/// path no owner contains is checked along every ancestor.
+pub fn symlink_in_owned_path(
+    path: &Path,
+    project_root: Option<&Path>,
+    configured_roots: &[(String, PathBuf)],
+) -> bool {
+    let owner = project_root
+        .into_iter()
+        .chain(configured_roots.iter().map(|(_, dir)| dir.as_path()))
+        .filter(|owner| path.starts_with(owner))
+        .min_by_key(|owner| owner.components().count());
+    path.ancestors()
+        .take_while(|ancestor| owner.is_none_or(|owner| ancestor.starts_with(owner)))
+        .any(|ancestor| {
+            std::fs::symlink_metadata(ancestor).is_ok_and(|meta| meta.file_type().is_symlink())
+        })
+}
+
 /// Refuse writes into library/include paths and source-root symlinks escaping
 /// the project. Explicit source/test roots outside a Composer root represent
 /// attached project folders, not implicit include paths.
@@ -144,5 +166,30 @@ mod tests {
                 None
             ));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_symlinks_inside_the_owning_folder_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join("project/src")).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let project = alias.join("project");
+        let file = project.join("src/A.php");
+        assert!(!symlink_in_owned_path(&file, Some(&project), &[]));
+        assert!(!symlink_in_owned_path(
+            &file,
+            None,
+            &[("App".into(), project.join("src"))]
+        ));
+        assert!(symlink_in_owned_path(&file, None, &[]));
+        std::os::unix::fs::symlink(dir.path(), project.join("linked")).unwrap();
+        assert!(symlink_in_owned_path(
+            &project.join("linked/B.php"),
+            Some(&project),
+            &[]
+        ));
     }
 }

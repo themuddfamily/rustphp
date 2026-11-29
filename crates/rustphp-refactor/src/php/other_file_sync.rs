@@ -80,16 +80,16 @@ pub fn rename_file_with_class(
         .map(|r| (r.prefix.clone(), r.dir.clone()))
         .collect();
     for candidate in [path, target] {
-        if candidate
-            .ancestors()
-            .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
-            || !rustphp_semantic::php::create_guard::writable_target(
-                candidate,
-                Some(project_root),
-                &roots,
-                None,
-            )
-        {
+        if rustphp_semantic::php::create_guard::symlink_in_owned_path(
+            candidate,
+            Some(project_root),
+            &roots,
+        ) || !rustphp_semantic::php::create_guard::writable_target(
+            candidate,
+            Some(project_root),
+            &roots,
+            None,
+        ) {
             return Err("Cannot rename through an external, excluded or symlinked path".into());
         }
     }
