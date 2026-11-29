@@ -160,8 +160,12 @@ pub fn zend_toolbar_helper(cookies: &str) -> Result<BrowserHelper, String> {
     let mut stop = String::new();
     for (name, value) in &pairs {
         let literal = serde_json::to_string(value).map_err(|err| err.to_string())?;
-        start.push_str(&format!("document.cookie={name:?}+'='+{literal}+';Path=/;SameSite=Lax';"));
-        stop.push_str(&format!("document.cookie={name:?}+'=;Path=/;Max-Age=0;SameSite=Lax';"));
+        start.push_str(&format!(
+            "document.cookie={name:?}+'='+{literal}+';Path=/;SameSite=Lax';"
+        ));
+        stop.push_str(&format!(
+            "document.cookie={name:?}+'=;Path=/;Max-Age=0;SameSite=Lax';"
+        ));
     }
     let bookmarklets = [
         (
@@ -551,10 +555,18 @@ mod tests {
             ("debug_port", "10137"),
             ("debug_stop", "1"),
         ] {
-            assert!(start.contains(&format!("document.cookie=\"{name}\"+'='+\"{value}\"")), "{start}");
-            assert!(stop.contains(&format!("document.cookie=\"{name}\"+'=;Path=/;Max-Age=0")), "{stop}");
+            assert!(
+                start.contains(&format!("document.cookie=\"{name}\"+'='+\"{value}\"")),
+                "{start}"
+            );
+            assert!(
+                stop.contains(&format!("document.cookie=\"{name}\"+'=;Path=/;Max-Age=0")),
+                "{stop}"
+            );
         }
-        assert!(helper.html.contains("start_debug, debug_host, debug_port, debug_stop"));
+        assert!(helper
+            .html
+            .contains("start_debug, debug_host, debug_port, debug_stop"));
     }
 
     #[test]

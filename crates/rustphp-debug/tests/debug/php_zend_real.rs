@@ -239,12 +239,16 @@ fn zend_cli_session_breakpoints_stack_variables_stepping() {
         .unwrap_or_else(|| panic!("$items not in Globals: {globals:?}"));
     assert!(items.reference > 0, "{items:?}");
     assert!(
-        globals.iter().all(|v| !v.name.starts_with("$_") && v.name != "$GLOBALS"),
+        globals
+            .iter()
+            .all(|v| !v.name.starts_with("$_") && v.name != "$GLOBALS"),
         "superglobals are not listed: {globals:?}"
     );
     let children = backend.variables(items.reference).unwrap();
     assert!(
-        children.iter().any(|v| v.name.contains('x') && v.value == "1"),
+        children
+            .iter()
+            .any(|v| v.name.contains('x') && v.value == "1"),
         "{children:?}"
     );
     assert!(
