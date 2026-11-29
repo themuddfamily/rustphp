@@ -665,11 +665,7 @@ mod tests {
         let (_root, mut app, ctx) = fixture();
         app.handle_action(Action::ToggleProblemsView, &ctx);
         let original = app.tabs[0].state.doc.text();
-        let mods = egui::Modifiers {
-            ctrl: true,
-            alt: true,
-            ..Default::default()
-        };
+        let mods = crate::actions::PRIMARY | egui::Modifiers::ALT;
         let mut updates = Vec::new();
         for (time, events) in [
             (

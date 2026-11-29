@@ -201,13 +201,7 @@ fn actual_insert_template_chooser_recomputes_php_stops_after_padding_and_finishe
         &mut app,
         &ctx,
         0.1,
-        key(
-            egui::Key::J,
-            egui::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
-        ),
+        key(egui::Key::J, crate::actions::PRIMARY),
     );
     assert!(matches!(
         app.choice.as_ref().map(|choice| choice.kind),

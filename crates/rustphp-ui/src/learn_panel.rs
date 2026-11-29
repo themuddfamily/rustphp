@@ -389,7 +389,11 @@ mod tests {
         let km = Keymap::default_keymap();
         assert_eq!(
             render_text("Press {EditorDuplicate} now", &km),
-            "Press Ctrl+D now"
+            if cfg!(target_os = "macos") {
+                "Press ⌘D now"
+            } else {
+                "Press Ctrl+D now"
+            }
         );
     }
 }

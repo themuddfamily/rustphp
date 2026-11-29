@@ -140,12 +140,12 @@ fn fixture(source: &str, language: Language) -> (IdeApp, egui::Context) {
     (app, ctx)
 }
 fn open_replace(app: &mut IdeApp, ctx: &egui::Context) -> Frame {
-    let result = frame(app, ctx, 0.1, key(egui::Key::R, egui::Modifiers::CTRL));
+    let result = frame(app, ctx, 0.1, key(egui::Key::R, crate::actions::PRIMARY));
     assert!(app.find.visible && app.find.replace_mode);
     result
 }
 fn query(app: &mut IdeApp, ctx: &egui::Context, text: &str) -> Frame {
-    frame(app, ctx, 0.2, key(egui::Key::A, egui::Modifiers::CTRL));
+    frame(app, ctx, 0.2, key(egui::Key::A, crate::actions::PRIMARY));
     frame(app, ctx, 0.3, vec![egui::Event::Text(text.into())])
 }
 
@@ -157,7 +157,7 @@ fn multiline_query_enter_is_text_and_control_enter_navigates_without_editor_newl
         &mut app,
         &ctx,
         0.1,
-        key(egui::Key::F, egui::Modifiers::CTRL),
+        key(egui::Key::F, crate::actions::PRIMARY),
     );
     click(&mut app, &ctx, 0.15, painted.point("Multiline"));
     assert!(app.find.multiline);
@@ -175,7 +175,7 @@ fn multiline_query_enter_is_text_and_control_enter_navigates_without_editor_newl
         &mut app,
         &ctx,
         0.6,
-        key(egui::Key::Enter, egui::Modifiers::CTRL),
+        key(egui::Key::Enter, crate::actions::PRIMARY),
     );
     assert_eq!(app.find.query, "a\nb");
     assert_eq!(
@@ -203,7 +203,7 @@ fn multiline_replacement_previews_newline_without_edit_then_control_enter_applie
         &mut app,
         &ctx,
         0.18,
-        key(egui::Key::Enter, egui::Modifiers::CTRL),
+        key(egui::Key::Enter, crate::actions::PRIMARY),
     );
     assert_eq!(
         app.tabs[0]
@@ -231,7 +231,7 @@ fn multiline_replacement_previews_newline_without_edit_then_control_enter_applie
         &mut app,
         &ctx,
         0.6,
-        key(egui::Key::Enter, egui::Modifiers::CTRL),
+        key(egui::Key::Enter, crate::actions::PRIMARY),
     );
     assert_eq!(app.tabs[0].state.doc.text(), "π\n🙂");
     assert!(app.tabs[0].state.undo());
@@ -399,7 +399,7 @@ fn multiline_control_shift_enter_owns_query_navigation_before_global_dispatch() 
         &mut app,
         &ctx,
         0.4,
-        key(egui::Key::Enter, egui::Modifiers::CTRL),
+        key(egui::Key::Enter, crate::actions::PRIMARY),
     );
     assert_eq!(
         app.tabs[0].state.primary().range().start(),
@@ -412,11 +412,7 @@ fn multiline_control_shift_enter_owns_query_navigation_before_global_dispatch() 
         0.6,
         key(
             egui::Key::Enter,
-            egui::Modifiers {
-                ctrl: true,
-                shift: true,
-                ..Default::default()
-            },
+            crate::actions::PRIMARY | egui::Modifiers::SHIFT,
         ),
     );
     assert_eq!(
@@ -442,11 +438,7 @@ fn multiline_control_shift_enter_replaces_all_once_before_global_dispatch() {
         0.4,
         key(
             egui::Key::Enter,
-            egui::Modifiers {
-                ctrl: true,
-                shift: true,
-                ..Default::default()
-            },
+            crate::actions::PRIMARY | egui::Modifiers::SHIFT,
         ),
     );
     assert_eq!(app.tabs[0].state.doc.text(), "bar bar");

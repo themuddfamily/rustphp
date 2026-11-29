@@ -133,10 +133,7 @@ fn actual_unicode_json_error_summary_and_underline_follow_keyboard_repair_and_un
         repaired_version,
         "painting diagnostics creates no extra edit"
     );
-    let ctrl = egui::Modifiers {
-        ctrl: true,
-        ..Default::default()
-    };
+    let ctrl = crate::actions::PRIMARY;
     frame(
         &ctx,
         &mut state,

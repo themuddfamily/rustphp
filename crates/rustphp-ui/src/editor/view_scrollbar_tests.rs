@@ -163,7 +163,7 @@ fn smooth_setting_controls_actual_wheel_and_keyboard_scroll_progression() {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::CTRL,
+                modifiers: crate::actions::PRIMARY,
             }],
             &[],
         );

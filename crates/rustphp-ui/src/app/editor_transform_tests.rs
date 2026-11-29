@@ -100,11 +100,7 @@ fn ctrl_shift_u_and_ctrl_z_reach_the_real_focused_editor() {
     frame(&mut app, &ctx, 0.0, vec![]);
     assert!(app.tabs[0].view.focused);
     let before = app.tabs[0].state.selections();
-    let modifiers = egui::Modifiers {
-        ctrl: true,
-        shift: true,
-        ..Default::default()
-    };
+    let modifiers = crate::actions::PRIMARY | egui::Modifiers::SHIFT;
     frame(
         &mut app,
         &ctx,
@@ -121,10 +117,7 @@ fn ctrl_shift_u_and_ctrl_z_reach_the_real_focused_editor() {
         ],
     );
     assert_eq!(app.tabs[0].state.doc.text(), "STRASSE");
-    let modifiers = egui::Modifiers {
-        ctrl: true,
-        ..Default::default()
-    };
+    let modifiers = crate::actions::PRIMARY;
     frame(
         &mut app,
         &ctx,

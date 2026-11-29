@@ -40,10 +40,8 @@ fn frame(
 
 fn command(key: egui::Key, shift: bool) -> Vec<egui::Event> {
     let modifiers = egui::Modifiers {
-        ctrl: true,
-        command: true,
         shift,
-        ..Default::default()
+        ..crate::actions::PRIMARY
     };
     vec![
         egui::Event::ModifiersChanged(modifiers),

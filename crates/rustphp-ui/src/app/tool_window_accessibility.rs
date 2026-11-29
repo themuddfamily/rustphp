@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(app.layout.bottom_height, (original + 40.0).round());
     }
     fn command(key: egui::Key) -> Vec<egui::Event> {
-        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        let modifiers = crate::actions::PRIMARY | egui::Modifiers::ALT;
         key_events(key, modifiers)
     }
 
@@ -457,7 +457,10 @@ mod tests {
             &mut app,
             &ctx,
             0.5,
-            key_events(egui::Key::F, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+            key_events(
+                egui::Key::F,
+                crate::actions::PRIMARY | egui::Modifiers::SHIFT,
+            ),
         );
         assert!(
             app.find_in_files.visible,

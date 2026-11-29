@@ -40,20 +40,20 @@ fn frame(app: &mut IdeApp, ctx: &egui::Context, time: f64, events: Vec<egui::Eve
 }
 fn digit(key: egui::Key) -> Vec<egui::Event> {
     vec![
-        egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+        egui::Event::ModifiersChanged(crate::actions::PRIMARY),
         egui::Event::Key {
             key,
             physical_key: Some(key),
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::CTRL,
+            modifiers: crate::actions::PRIMARY,
         },
         egui::Event::Key {
             key,
             physical_key: Some(key),
             pressed: false,
             repeat: false,
-            modifiers: egui::Modifiers::CTRL,
+            modifiers: crate::actions::PRIMARY,
         },
         egui::Event::ModifiersChanged(egui::Modifiers::NONE),
     ]

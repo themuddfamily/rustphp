@@ -564,12 +564,7 @@ mod tests {
             ("Last".into(), vec!["text:WRONG".into()]),
         ];
         app.settings.macro_shortcuts = vec![binding("First")];
-        let modifiers = egui::Modifiers {
-            ctrl: true,
-            alt: true,
-            shift: true,
-            ..Default::default()
-        };
+        let modifiers = crate::actions::PRIMARY | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
         frame(&mut app, &ctx, 0.1, key(modifiers), false).drop_without_applying_deltas();
         let i = app.active.unwrap();
         assert_eq!(app.tabs[i].state.doc.text(), "παβ");

@@ -123,11 +123,7 @@ fn default_column_shortcut_and_shift_rectangle_paste_undo_redo() {
     );
     assert_eq!(state.doc.text(), "éAcd\nxB\n C");
     let pasted_carets = state.carets.clone();
-    let command = egui::Modifiers {
-        ctrl: true,
-        command: true,
-        ..Default::default()
-    };
+    let command = crate::actions::PRIMARY;
     frame(
         &ctx,
         &mut state,

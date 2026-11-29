@@ -675,6 +675,22 @@ pub fn is_modifier_key(key: Key) -> bool {
     )
 }
 
+/// The key a keymap `Ctrl+` chord stands for, as the windowing backend reports
+/// it: ⌘ on macOS (egui sets `mac_cmd` and `command`), Ctrl elsewhere. Tests
+/// press shortcuts with it so they exercise each platform's real binding.
+#[cfg(test)]
+pub(crate) const PRIMARY: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        mac_cmd: true,
+        command: true,
+    }
+} else {
+    Modifiers::CTRL
+};
+
 /// A key with modifiers, e.g. `Ctrl+Shift+Z`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyChord {
@@ -1537,11 +1553,7 @@ mod tests {
     #[test]
     fn shifted_symbols_fall_back_to_the_physical_key() {
         let km = Keymap::default_keymap();
-        let ctrl_shift = Modifiers {
-            ctrl: true,
-            shift: true,
-            ..Modifiers::NONE
-        };
+        let ctrl_shift = PRIMARY | Modifiers::SHIFT;
         // US layout: Ctrl+Shift+/ arrives as `?` with the physical key `/`.
         assert_eq!(
             km.lookup_key(Key::Questionmark, Some(Key::Slash), ctrl_shift),
@@ -1553,14 +1565,7 @@ mod tests {
         );
         // A bound logical chord wins over the physical key.
         assert_eq!(
-            km.lookup_key(
-                Key::Slash,
-                Some(Key::Num7),
-                Modifiers {
-                    ctrl: true,
-                    ..Modifiers::NONE
-                }
-            ),
+            km.lookup_key(Key::Slash, Some(Key::Num7), PRIMARY),
             Some(Action::CommentLine)
         );
         assert_eq!(km.lookup_key(Key::Questionmark, None, ctrl_shift), None);

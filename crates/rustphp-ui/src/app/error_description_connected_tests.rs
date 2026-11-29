@@ -74,11 +74,7 @@ fn default_shortcuts_show_description_and_navigate_configured_severity_without_e
     assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(4));
     frame(&mut app, &ctx, key(egui::Key::F2, egui::Modifiers::NONE));
     assert_eq!(app.tabs[0].state.primary().head(), TextSize::new(7));
-    let ctrl = egui::Modifiers {
-        ctrl: true,
-        command: true,
-        ..egui::Modifiers::NONE
-    };
+    let ctrl = crate::actions::PRIMARY;
     frame(&mut app, &ctx, key(egui::Key::F1, ctrl));
     let labels = frame(&mut app, &ctx, vec![]);
     assert!(labels.iter().any(|label| label == "Error Description"));
