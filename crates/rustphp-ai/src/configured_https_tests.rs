@@ -64,6 +64,8 @@ impl Server {
                         }
                         Err(error) => panic!("owned fixture accept: {error}"),
                     };
+                    // Windows sockets inherit the listener's non-blocking mode.
+                    tcp.set_nonblocking(false).unwrap();
                     tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                     tcp.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
                     let mut tls = rustls::StreamOwned::new(

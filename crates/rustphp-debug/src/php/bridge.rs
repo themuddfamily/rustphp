@@ -118,7 +118,7 @@ fn serve(
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(60);
     let stream = loop {
-        match listener.accept() {
+        match rustphp_core::net::accept_blocking(&listener) {
             Ok((stream, _)) => break stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if Instant::now() > deadline {
@@ -130,7 +130,6 @@ fn serve(
             Err(error) => return Err(error.into()),
         }
     };
-    stream.set_nonblocking(false)?;
     let _ = stream.set_nodelay(true);
     let mut writer = Writer {
         stream: stream.try_clone()?,

@@ -425,7 +425,7 @@ fn accept_until(
             let Some(listener) = guard.as_ref() else {
                 return Err("Stopped waiting for pydevd connection".into());
             };
-            listener.accept()
+            rustphp_core::net::accept_blocking(listener)
         };
         match result {
             Ok((stream, _)) => {
@@ -433,10 +433,6 @@ fn accept_until(
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .take();
-                // Windows: an accepted socket inherits the listener's non-blocking mode.
-                stream
-                    .set_nonblocking(false)
-                    .map_err(|error| format!("Cannot accept pydevd connection: {error}"))?;
                 let _ = stream.set_nodelay(true);
                 return Ok(stream);
             }
@@ -926,12 +922,8 @@ mod worker_retirement_tests {
         listener.set_nonblocking(true).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut peer = loop {
-            match listener.accept() {
-                Ok((peer, _)) => {
-                    // Windows: an accepted socket inherits the listener's non-blocking mode.
-                    peer.set_nonblocking(false).unwrap();
-                    break peer;
-                }
+            match rustphp_core::net::accept_blocking(&listener) {
+                Ok((peer, _)) => break peer,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
                         && Instant::now() < deadline =>

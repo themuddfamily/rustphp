@@ -56,7 +56,7 @@ impl Server {
             let config = Arc::new(config);
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
-                    let tcp = match listener.accept() {
+                    let tcp = match rustphp_core::net::accept_blocking(&listener) {
                         Ok((tcp, _)) => tcp,
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
