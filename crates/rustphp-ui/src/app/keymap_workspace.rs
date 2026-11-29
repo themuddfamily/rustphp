@@ -553,6 +553,12 @@ impl IdeApp {
                 {
                     continue;
                 }
+                // Same ownership as keymap chords: popups, completion and
+                // intentions keep Emacs chords (e.g. ⌃K on macOS) from the buffer.
+                if Self::is_emacs_action(action) && !self.emacs_keyboard_owned() {
+                    self.emacs_editing.interrupt();
+                    continue;
+                }
                 ui.input_mut(|i| {
                     i.consume_key(mods, key);
                     if !mods.ctrl && !mods.command && !mods.alt {

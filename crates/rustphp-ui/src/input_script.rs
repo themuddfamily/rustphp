@@ -506,21 +506,27 @@ mod tests {
             raw.events
         };
         let is_key = |e: &Event| matches!(e, Event::Key { .. });
-        let copy = frame("key C ctrl");
+        // The clipboard key is ⌘ on macOS, where `ctrl` is the physical Control key.
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let copy = frame(&format!("key C {primary}"));
         assert!(
             copy.contains(&Event::Copy) && !copy.iter().any(is_key),
             "{copy:?}"
         );
-        let copy_shift = frame("key C ctrl shift");
+        let copy_shift = frame(&format!("key C {primary} shift"));
         assert!(
             copy_shift.contains(&Event::Copy),
             "Ctrl+Shift+C is a copy too: {copy_shift:?}"
         );
         // The shift state is visible to the widget at the time of the event.
         assert!(
-            matches!(copy_shift.first(), Some(Event::ModifiersChanged(m)) if m.shift && m.ctrl)
+            matches!(copy_shift.first(), Some(Event::ModifiersChanged(m)) if m.shift && (m.ctrl || m.command))
         );
-        let cut = frame("key X ctrl");
+        let cut = frame(&format!("key X {primary}"));
         assert!(
             cut.contains(&Event::Cut) && !cut.iter().any(is_key),
             "{cut:?}"
@@ -530,7 +536,7 @@ mod tests {
             "a plain C is a key press"
         );
         assert!(
-            frame("key V ctrl").iter().any(is_key),
+            frame(&format!("key V {primary}")).iter().any(is_key),
             "paste stays a key press"
         );
     }

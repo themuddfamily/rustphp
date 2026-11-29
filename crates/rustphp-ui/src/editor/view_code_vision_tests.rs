@@ -374,7 +374,7 @@ fn actual_ctrl_scroll_resolves_header_to_real_source_row() {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::CTRL,
+                modifiers: crate::actions::PRIMARY,
             }],
         );
         output.drop_without_applying_deltas();

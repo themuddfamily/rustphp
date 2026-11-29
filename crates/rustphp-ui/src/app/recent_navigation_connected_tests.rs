@@ -65,7 +65,7 @@ fn actual_ctrl_e_keyboard_can_show_tool_without_toggling_it_off_or_editing_host(
             &mut app,
             &ctx,
             base,
-            egui::Modifiers::CTRL,
+            crate::actions::PRIMARY,
             Some(egui::Key::E),
             None,
         );
@@ -124,7 +124,7 @@ fn actual_ctrl_e_filters_edited_files_and_speed_search_then_enters_exact_file() 
         &mut app,
         &ctx,
         0.1,
-        egui::Modifiers::CTRL,
+        crate::actions::PRIMARY,
         Some(egui::Key::E),
         None,
     );
@@ -133,7 +133,7 @@ fn actual_ctrl_e_filters_edited_files_and_speed_search_then_enters_exact_file() 
         &mut app,
         &ctx,
         0.2,
-        egui::Modifiers::CTRL,
+        crate::actions::PRIMARY,
         Some(egui::Key::E),
         None,
     );
@@ -176,11 +176,7 @@ fn actual_ctrl_shift_e_shows_unsaved_unicode_snippet_and_changed_only_navigates(
     app.observe_navigation();
     let version = app.tabs[i].state.doc.version();
     frame(&mut app, &ctx, 0.0, egui::Modifiers::NONE, None, None);
-    let mods = egui::Modifiers {
-        ctrl: true,
-        shift: true,
-        ..Default::default()
-    };
+    let mods = crate::actions::PRIMARY | egui::Modifiers::SHIFT;
     frame(&mut app, &ctx, 0.1, mods, Some(egui::Key::E), None);
     assert!(app.nav.recent_locations.visible);
     assert!(app
@@ -234,8 +230,8 @@ fn recent_tool_enter_does_not_activate_the_python_gutter_run_menu() {
     frame(&mut app, &ctx, 0.0, egui::Modifiers::NONE, None, None);
     let mut focus_trace = vec![ctx.memory(|m| m.focused())];
     for (time, modifiers, key) in [
-        (0.1, egui::Modifiers::CTRL, egui::Key::Home),
-        (0.2, egui::Modifiers::CTRL, egui::Key::E),
+        (0.1, crate::actions::PRIMARY, egui::Key::Home),
+        (0.2, crate::actions::PRIMARY, egui::Key::E),
         (0.3, egui::Modifiers::NONE, egui::Key::ArrowLeft),
         (0.4, egui::Modifiers::NONE, egui::Key::ArrowDown),
     ] {

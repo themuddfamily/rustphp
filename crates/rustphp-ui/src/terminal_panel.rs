@@ -12,6 +12,13 @@ use rustphp_terminal::{vt100, BufferPos, Key, Mods, Terminal};
 use crate::text_selection::{unit_span, SelectUnit, TextPos, TextSelection};
 use crate::theme::UiTheme;
 
+/// The default Focus Tool Window Controls chord as a screen reader speaks it:
+/// the keymap's `Ctrl+Alt+F6` is ⌘⌥F6 on macOS.
+const FOCUS_CONTROLS_SPOKEN: &str = if cfg!(target_os = "macos") {
+    "Command Option F6"
+} else {
+    "Ctrl Alt F6"
+};
 pub struct TerminalTab {
     last_bells: u64,
     input_line: String,
@@ -1041,7 +1048,7 @@ impl TerminalPanel {
                     }
                     if count >= 160 { break; }
                 }
-                format!("Terminal {}. Row {}, column {}. {}{}. Ctrl Alt F6 returns to tool controls. {}",
+                format!("Terminal {}. Row {}, column {}. {}{}. {FOCUS_CONTROLS_SPOKEN} returns to tool controls. {}",
                     tab.title, row + 1, column + 1,
                     if tab.has_selection() { "Selection active. " } else { "" },
                     if screen.scrollback() > 0 { "Viewing scrollback. " } else { "" },
@@ -1934,6 +1941,16 @@ mod tests {
         assert!(ctx.output(|o| o
             .commands
             .contains(&egui::OutputCommand::CopyText("READY".into()))));
+        if cfg!(target_os = "macos") {
+            // ⌘C keeps the selection and never interrupts: the physical
+            // Control+C reaches the shell as an ordinary key there.
+            assert!(tab.selection.is_some());
+            tab.selection = None;
+            tab.clipboard_shortcut(&ctx, ClipboardShortcut::Copy, false);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!tab.terminal.contents().contains("GOT_SIGINT"));
+            return;
+        }
         assert!(tab.selection.is_none());
         assert!(!tab.terminal.contents().contains("GOT_SIGINT"));
         // ... and without one it interrupts the program.

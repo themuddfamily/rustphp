@@ -255,10 +255,7 @@ fn default_ctrl_m_dispatch_centers_without_changing_selection_or_history() {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
+            modifiers: crate::actions::PRIMARY,
         }],
     );
     frame(&ctx, &mut state, &mut view, 0.15, 180.0, vec![]);

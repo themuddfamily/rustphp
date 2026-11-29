@@ -50,7 +50,8 @@ impl IdeApp {
                         ..
                     } => !self
                         .keymap
-                        .lookup_key(*key, *physical_key, *modifiers)
+                        .physical_control_action(*key, *modifiers)
+                        .or_else(|| self.keymap.lookup_key(*key, *physical_key, *modifiers))
                         .is_some_and(Self::is_emacs_action),
                     egui::Event::Key { pressed: false, .. }
                     | egui::Event::ModifiersChanged(_)

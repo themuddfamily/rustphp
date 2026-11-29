@@ -47,7 +47,7 @@ const BUNDLED_CATALOG: &str = include_str!("../assets/catalog.json");
 /// `tests/catalog.rs` checks they match the examples and the catalog).
 const SHIPPED_BUNDLES: &[&[u8]] = &[
     include_bytes!("../assets/bundles/com.example.solarized-theme-1.0.0.rpplugin"),
-    include_bytes!("../assets/bundles/com.example.emacs-keymap-0.3.1.rpplugin"),
+    include_bytes!("../assets/bundles/com.example.emacs-keymap-0.3.2.rpplugin"),
     include_bytes!("../assets/bundles/com.example.pytest-kit-2.1.0.rpplugin"),
     include_bytes!("../assets/bundles/org.rustphp.csv-table-1.0.0.rpplugin"),
 ];

@@ -299,7 +299,11 @@ fn layout_actions_are_find_action_entries_and_keymap_assignable() {
     keymap.set_shortcut(Action::RestoreNamedLayout, chord);
     assert_eq!(
         keymap.shortcut_text(Action::RestoreNamedLayout),
-        "Ctrl+Alt+Shift+L"
+        if cfg!(target_os = "macos") {
+            "⌘⌥⇧L"
+        } else {
+            "Ctrl+Alt+Shift+L"
+        }
     );
 }
 #[test]

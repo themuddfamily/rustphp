@@ -455,7 +455,7 @@ mod tests {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::CTRL,
+            modifiers: crate::actions::PRIMARY,
         };
         frame(&mut app, &ctx, 0.3, vec![undo]);
         assert_eq!(app.tabs[0].state.doc.text(), "value = 1\n");
