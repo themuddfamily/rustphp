@@ -9,5 +9,10 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # Compress the DWARF left in Linux executables (line tables, ranges) at link time:
 # with split-debuginfo = "unpacked" this removes a further ~25% from each test
 # binary. zlib, not zstd: std's backtrace symbolizer reads zlib sections only.
+# --discard-all drops the input-local (internal) symbols from executables: their
+# long v0-mangled names were ~12% of every test binary.
+# Backtraces keep names and file:line for workspace code, std and release
+# builds (from DWARF); only private functions of dependencies, which dev
+# builds compile without debuginfo, show as <unknown>. See docs/build-footprint.md.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]
+rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib", "-C", "link-arg=-Wl,--discard-all"]
