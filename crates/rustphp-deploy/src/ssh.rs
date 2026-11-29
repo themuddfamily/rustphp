@@ -480,6 +480,28 @@ pub fn rsync_shell(target: &SshTarget, ssh_program: &str) -> String {
         .join(" ")
 }
 
+/// Reverses [`rsync_escape_path`]: exactly the segments containing a wildcard were escaped.
+fn rsync_unescape_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            if !has_wildcard(seg) {
+                return seg.to_string();
+            }
+            let mut out = String::with_capacity(seg.len());
+            let mut chars = seg.chars();
+            while let Some(c) = chars.next() {
+                out.push(if c == '\\' {
+                    chars.next().unwrap_or(c)
+                } else {
+                    c
+                });
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn has_wildcard(s: &str) -> bool {
     s.contains(['*', '?', '['])
 }
@@ -582,26 +604,27 @@ fn rejects_protect_args(stderr: &str) -> bool {
 }
 
 /// The same transfer for an rsync client without `-s`: the remote rsync's arguments then pass
-/// through the remote shell, so the remote path (already wildcard-escaped, which the remote
-/// rsync still undoes) is single-quoted for it.
+/// through the remote shell, so the remote path is single-quoted for it. Such a server takes
+/// paths literally, so the wildcard escaping of [`rsync_escape_path`] is undone.
 pub fn rsync_without_protect_args(spec: CommandSpec, target: &SshTarget) -> CommandSpec {
     let prefix = format!("{}:", target.remote_prefix());
     let mut operands = false;
-    let args = spec
-        .args
-        .into_iter()
-        .filter(|arg| operands || arg != "-s")
-        .map(|arg| {
-            if arg == "--" {
-                operands = true;
-                arg
-            } else if operands && arg.starts_with(&prefix) {
-                format!("{prefix}{}", sh_quote(&arg[prefix.len()..]))
-            } else {
-                arg
+    let mut args = Vec::with_capacity(spec.args.len());
+    for arg in spec.args {
+        if operands {
+            if let Some(path) = arg.strip_prefix(&prefix) {
+                // A server reached without `-s` takes its paths literally (no wildcard
+                // expansion): undo `rsync_escape_path`.
+                args.push(format!("{prefix}{}", sh_quote(&rsync_unescape_path(path))));
+                continue;
             }
-        })
-        .collect();
+        } else if arg == "-s" {
+            continue;
+        } else if arg == "--" {
+            operands = true;
+        }
+        args.push(arg);
+    }
     CommandSpec { args, ..spec }
 }
 
@@ -1509,7 +1532,7 @@ mod tests {
         );
         assert_eq!(
             strs(&plain.args[4..]),
-            ["--", r"deploy@example.com:'/srv/\[app\]/x.py'", "/p/-s"]
+            ["--", "deploy@example.com:'/srv/[app]/x.py'", "/p/-s"]
         );
 
         // Only segments containing `*?[` are escaped; backslashes elsewhere stay single.
@@ -1517,6 +1540,13 @@ mod tests {
             rsync_escape_path("/srv/[app]/x[1]*.py"),
             r"/srv/\[app\]/x\[1\]\*.py"
         );
+        for path in [
+            "/srv/[app]/x[1]*.py",
+            r"/srv/back\slash/[a]\b?.py",
+            "/plain",
+        ] {
+            assert_eq!(rsync_unescape_path(&rsync_escape_path(path)), path);
+        }
         assert_eq!(rsync_escape_path(r"/srv/a\b/c?.py"), r"/srv/a\b/c\?.py");
         assert_eq!(rsync_escape_path(r"/srv/a\b[1]"), r"/srv/a\\b\[1\]");
         assert_eq!(
