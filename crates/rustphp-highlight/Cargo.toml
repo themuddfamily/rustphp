@@ -8,7 +8,6 @@ description = "RustPHP IDE: highlight"
 autotests = false
 
 [features]
-default = []
 python = ["rustphp-syntax/python"]
 
 [dependencies]

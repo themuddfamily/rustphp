@@ -13,8 +13,13 @@ autotests = false
 # literal decoder and Django/Jinja/Mako/Chameleon template grammars.
 # Disabled adapters preserve their public API for shared clients, but report
 # unavailable Python tokenization instead of silently parsing source.
-default = []
 python = []
+# The `cpython_oracle` example: CPython's AST carries integer literals of any
+# size, which serde_json keeps exact only with `arbitrary_precision`. That
+# feature changes serde_json for every crate in the build, so it is opt-in
+# rather than a dev-dependency feature (which switched it on for the whole
+# `cargo test --workspace` graph and rebuilt it apart from the binary).
+cpython-oracle = ["python", "serde_json/arbitrary_precision"]
 
 [dependencies]
 rustphp-core.workspace = true
@@ -29,12 +34,15 @@ yaml-rust2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-serde_json = { workspace = true, features = ["arbitrary_precision", "unbounded_depth"] }
+# `unbounded_depth` (php_golden reads deeply nested oracle ASTs) is enabled for the
+# whole workspace in the root manifest: it only adds a method, and a dev-only
+# feature here would give the test graph a different serde_json than the binary.
+serde_json.workspace = true
 unicode-normalization = "=0.1.22"
 
 [[example]]
 name = "cpython_oracle"
-required-features = ["python"]
+required-features = ["cpython-oracle"]
 
 [[test]]
 name = "syntax"

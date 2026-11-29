@@ -9,9 +9,10 @@ autotests = false
 
 [features]
 # The crate is Python-only (Jupyter kernels, debugpy). Without `python` it is
-# empty, so PHP-only workspace builds do not switch Python on in
-# rustphp-console / rustphp-debug and their dependents.
-default = ["python"]
+# empty. Not a default feature: as a default, `cargo test --workspace` and
+# `cargo clippy --workspace` switched Python on in rustphp-console/-debug/-run/
+# -project/-syntax and rebuilt everything above them in a configuration that
+# differs from the PHP-only binary (docs/build-footprint.md, "Round 2").
 python = ["rustphp-console/python", "rustphp-debug/python"]
 
 [dependencies]
@@ -24,8 +25,9 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
-# Exact float parsing: notebooks must not change numbers on a load/save cycle.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+# Exact float parsing (`float_roundtrip`, enabled in the workspace manifest):
+# notebooks must not change numbers on a load/save cycle.
+serde_json.workspace = true
 
 [dev-dependencies]
 rustphp-debug.workspace = true
@@ -35,3 +37,4 @@ tempfile.workspace = true
 [[test]]
 name = "notebook"
 path = "tests/notebook/main.rs"
+required-features = ["python"]

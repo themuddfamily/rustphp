@@ -8,7 +8,6 @@ description = "RustPHP IDE: test discovery and pytest/unittest/behave/Twisted Tr
 autotests = false
 
 [features]
-default = []
 python = ["rustphp-syntax/python", "rustphp-run/python", "dep:toml", "dep:getrandom"]
 
 [dependencies]

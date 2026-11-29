@@ -8,7 +8,6 @@ description = "RustPHP IDE: Python Console backend (interactive helper process s
 autotests = false
 
 [features]
-default = []
 # The embedded Python console helper and value engine. Without it (the default
 # `rustphp` binary) no helper is embedded and starting a console fails with
 # "not available".

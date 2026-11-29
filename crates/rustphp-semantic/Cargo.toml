@@ -10,7 +10,6 @@ build = "build.rs"
 autotests = false
 
 [features]
-default = []
 # Corpus, acceptance and diagnostic examples (hundreds of MB each): built only on request,
 # not by `cargo test`. Use `--features dev-examples --example <name>`.
 dev-examples = []

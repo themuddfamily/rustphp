@@ -8,7 +8,6 @@ description = "RustPHP IDE: process execution, consoles, coverage and profiling"
 autotests = false
 
 [features]
-default = []
 # Python documentation dumping is opt-in; shared DTOs and native PHP stay available.
 python = ["rustphp-project/python"]
 

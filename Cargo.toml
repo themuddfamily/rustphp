@@ -62,7 +62,13 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# One serde_json configuration for every crate, so that test, clippy, PHP-only and python
+# builds share it and everything above it (docs/build-footprint.md, "Round 2"):
+# float_roundtrip: exact float parsing (rustphp-notebook needs it: notebooks must not
+# change numbers on a load/save cycle; python builds had it already);
+# unbounded_depth: only adds `Deserializer::disable_recursion_limit` (rustphp-syntax's
+# php_golden example).
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 sha2 = "0.10"
 yaml-rust2 = { version = "=0.13.0", default-features = false }
 parking_lot = "0.12"
@@ -98,7 +104,10 @@ pretty_assertions = "1"
 tempfile = "3"
 lsp-server = "0.10"
 lsp-types = "0.97"
-url = "2"
+# serde: pep508_rs (python builds) enables it; enabling it everywhere keeps url and the
+# crates above it (git2, redis, rustphp-net/-http/-vcs/-db, ...) identical in the
+# PHP-only and python builds. It only adds Serialize/Deserialize impls.
+url = { version = "2", features = ["serde"] }
 # rustphp-cli: pyproject.toml ([tool.black]) and the single-instance token and lock.
 toml = "1"
 getrandom = "0.3"
