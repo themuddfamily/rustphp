@@ -107,7 +107,13 @@ impl IdeApp {
             crate::i18n::tr(name).into_owned()
         };
         if self.settings.chrome.tool_window_numbers {
-            let shortcut = self.keymap.shortcut_text(action);
+            // The portable definition: menu text renders Alt as ⌥ on macOS.
+            let shortcut = self
+                .keymap
+                .shortcut_definitions(action)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
             if let Some(digit) = shortcut
                 .strip_prefix("Alt+")
                 .filter(|value| value.len() == 1 && matches!(value.as_bytes()[0], b'1'..=b'9'))
@@ -633,6 +639,23 @@ mod tests {
             click(&mut app, &ctx, 1500.0, pos);
             assert!(!app.stripe_selected(tool));
         }
+    }
+
+    #[test]
+    fn tool_window_numbers_prefix_captions_on_every_platform() {
+        // macOS menus render Alt+1 as ⌥1; the stripe number reads the binding itself.
+        let mut app = app_with_project();
+        app.settings.chrome.new_ui = false;
+        app.settings.chrome.tool_window_numbers = true;
+        assert_eq!(
+            app.stripe_caption("Project", Action::ToggleProjectView),
+            "1 Project"
+        );
+        app.settings.chrome.tool_window_numbers = false;
+        assert_eq!(
+            app.stripe_caption("Project", Action::ToggleProjectView),
+            "Project"
+        );
     }
 
     #[test]
