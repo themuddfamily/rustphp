@@ -774,6 +774,10 @@ pub struct Keymap {
     base_extended: Vec<(Action, shortcuts::Shortcut)>,
 }
 
+/// Default shortcuts that stay on the physical Control key on macOS, as in the
+/// reference IDE's macOS keymap: the system owns ⌘Tab (its application switcher).
+const MACOS_PHYSICAL_CONTROL: &[Action] = &[Action::Switcher];
+
 /// `format` of an exported keymap file.
 const KEYMAP_FORMAT: &str = "rustphp-keymap";
 
@@ -896,9 +900,29 @@ impl Keymap {
         for definition in ["Mouse:Ctrl+Primary", "Mouse:Middle"] {
             let _ = km.bind_definition(Action::GoToDeclaration, definition, false);
         }
+        if cfg!(target_os = "macos") {
+            km.use_physical_control(MACOS_PHYSICAL_CONTROL);
+        }
         km.base = km.by_action.clone();
         km.base_extended = km.extended.clone();
         km
+    }
+
+    /// Moves `actions`' primary-modifier chords to the physical Control key.
+    fn use_physical_control(&mut self, actions: &[Action]) {
+        for &action in actions {
+            for chord in self.shortcuts(action).to_vec() {
+                if !chord.ctrl {
+                    continue;
+                }
+                let text = chord.to_string();
+                self.remove_definition(action, &text);
+                let physical = text.replacen("Ctrl+", "Control+", 1);
+                if let Err(error) = self.bind_definition(action, &physical, false) {
+                    log::warn!("default shortcut {physical:?} of {action:?}: {error}");
+                }
+            }
+        }
     }
 
     pub fn bind(&mut self, chord: KeyChord, action: Action) {
@@ -1548,6 +1572,33 @@ mod tests {
             .iter()
             .filter(|a| !a.is_python_only())
             .all(|a| a.available()));
+    }
+
+    #[test]
+    fn switcher_never_needs_the_system_application_switcher_chord() {
+        let km = Keymap::default_keymap();
+        let control = Modifiers::CTRL;
+        assert_eq!(
+            km.physical_control_action(Key::Tab, control)
+                .or_else(|| km.lookup_key(Key::Tab, Some(Key::Tab), control)),
+            Some(Action::Switcher),
+            "the physical Control+Tab opens the Switcher"
+        );
+        if cfg!(target_os = "macos") {
+            // ⌘Tab belongs to macOS; the reference macOS keymap keeps ⌃Tab.
+            assert_eq!(km.lookup_key(Key::Tab, Some(Key::Tab), PRIMARY), None);
+            assert_eq!(km.shortcut_text(Action::Switcher), "⌃Tab");
+            assert!(km.is_default(Action::Switcher));
+        } else {
+            assert_eq!(km.shortcut_text(Action::Switcher), "Ctrl+Tab");
+        }
+        // Presets layer over the platform's Default keymap.
+        assert_eq!(
+            Keymap::preset("macOS")
+                .physical_control_action(Key::Tab, control)
+                .or_else(|| Keymap::preset("macOS").lookup_key(Key::Tab, None, control)),
+            Some(Action::Switcher)
+        );
     }
 
     #[test]
