@@ -67,6 +67,12 @@ class NativeAcceptanceContracts(unittest.TestCase):
         next(r for r in rows if r["kind"] == "first_frame")["epoch_ns"]=3_000_000_000
         self.assertEqual(evaluate(rows,run)["status"],"fail")
 
+    def test_gpu_run_requires_a_hardware_adapter(self):
+        rows,run=native_trace();run["renderer"]="gpu"
+        next(r for r in rows if r["kind"] == "renderer")["data"]["renderer"]="D3D12 (NVIDIA GeForce RTX 5070 Ti)"
+        check=next(c for c in evaluate(rows,run)["checks"] if c["name"] == "actual_renderer")
+        self.assertTrue(check["passed"])
+
     def test_foreign_pid_wrong_sentinel_and_nonvirtualized_layout_are_rejected(self):
         rows,run=native_trace()
         for mutation in ("pid","sentinel","viewport"):

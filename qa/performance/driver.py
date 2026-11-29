@@ -9,9 +9,11 @@ Examples (FINAL GATE ONLY, not feature implementation):
   python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --seconds 300 --cores 2 --workers 2 --execute
 Native GUI execution is ONLY through scripts/smoke.sh and its private Xvfb;
 inherited real DISPLAY is removed. smoke.sh launches ./target/<profile>/rustphp
-(RUSTPHP_SMOKE_PROFILE) with a forced software renderer; --profile both measures
-the debug and release builds and labels the release result as the one the
-roadmap latency targets apply to. Hardware acceptance is unavailable here.
+(RUSTPHP_SMOKE_PROFILE) with a forced software renderer by default; --profile both
+measures the debug and release builds and labels the release result as the one the
+roadmap latency targets apply to. --renderer gpu (RUSTPHP_SMOKE_RENDERER=gpu) renders
+on the hardware GPU (WSL2: Mesa d3d12) while presenting into the same private Xvfb;
+the adapter the IDE actually got is recorded and must not be a software rasterizer.
 The capture waits for the whole input script (RUSTPHP_SMOKE_AWAIT_SCRIPT) up to
 --seconds; script steps that never ran are reported as "not reached" (fail).
 --cores is the CPU-affinity cap (default/max 2, the shared PC policy) and
@@ -52,8 +54,8 @@ def smoke_binary(profile):
 
 def native_contract(seconds, renderer):
     """Returns (minimum capture delay, capture deadline) for a native run."""
-    if renderer != "software":
-        raise ValueError("unavailable: scripts/smoke.sh forces software GL; hardware measurement needs a separately authorized native path")
+    if renderer not in ("software", "gpu"):
+        raise ValueError("--renderer must be software or gpu")
     if not 60 <= seconds <= 900:
         raise ValueError("unavailable: native smoke runs require 60..900s")
     # smoke.sh's hard timeout is the run budget; capture at least 5 s before.
@@ -79,8 +81,9 @@ def measured_binary(requested, actual):
     return actual.resolve(), actual_sha
 
 
-def smoke_environment(environment, delay, profile="debug", timeout=120, deadline=None):
+def smoke_environment(environment, delay, profile="debug", timeout=120, deadline=None, renderer="software"):
     env = environment.copy()
+    env["RUSTPHP_SMOKE_RENDERER"] = renderer
     env["RUSTPHP_SMOKE_DELAY"] = str(delay)
     env["RUSTPHP_SMOKE_UNTRUSTED"] = "1"
     env["RUSTPHP_SMOKE_PROFILE"] = profile
@@ -414,7 +417,7 @@ def run_native(args, output, env, cpus, workers, profile):
     env["RUSTPHP_PERFORMANCE_TRACE"] = str(output/"trace.jsonl")
     env["RUSTPHP_PERFORMANCE_TRACE_MAX_ROWS"] = str(args.trace_max_rows)
     env["RUSTPHP_PERFORMANCE_TRACE_COUNT_ONLY"] = args.trace_count_only
-    env = smoke_environment(env,delay,profile,args.seconds,deadline)
+    env = smoke_environment(env,delay,profile,args.seconds,deadline,args.renderer)
     command = smoke_command(project,active,script,output)
     metadata.update(binary_sha256=binary_sha, binary_path=str(binary), profile=profile,
                     roadmap_target_profile=ROADMAP_TARGET_PROFILE,
@@ -423,17 +426,25 @@ def run_native(args, output, env, cpus, workers, profile):
                     screenshot_delay_seconds=delay, screenshot_deadline_seconds=deadline,
                     trace_max_rows=args.trace_max_rows,
                     trace_count_only=[k for k in args.trace_count_only.split(",") if k.strip()],
-                    hardware_measurement="unavailable: smoke.sh forces software renderer")
+                    hardware_measurement=("hardware GL presented into the private Xvfb (RUSTPHP_SMOKE_RENDERER=gpu); adapter from the IDE trace"
+                                          if args.renderer == "gpu" else "not requested: smoke.sh software renderer"))
     # The wrapper's own timeout ends the run; the driver's watchdog is a backstop.
     supervise(command, output, env, metadata, args.seconds+10, args.memory_limit_bytes, project, binary_sha)
     trace = output/"trace.jsonl"
     try: rows = [json.loads(line) for line in trace.read_text().splitlines()]
     except (OSError,ValueError) as error: rows = []; metadata["trace_error"] = str(error)
     result = evaluate(rows,metadata)
-    result.update(profile=profile, applies_to_roadmap_target=profile == ROADMAP_TARGET_PROFILE)
+    result.update(profile=profile, applies_to_roadmap_target=profile == ROADMAP_TARGET_PROFILE,
+                  renderer=args.renderer, adapter=adapter(rows))
     (output/"run.json").write_text(json.dumps(metadata,indent=2))
     (output/"acceptance.json").write_text(json.dumps(result,indent=2))
     return result
+
+
+def adapter(rows):
+    """The GL vendor/renderer/version the IDE reported in its trace, or None."""
+    reported = [r.get("data", {}) for r in rows if r.get("kind") == "renderer"]
+    return {k: reported[-1].get(k) for k in ("backend", "vendor", "renderer", "version")} if reported else None
 
 
 def supervise(command, output, env, metadata, seconds, memory_limit, project=None, binary_sha=None):

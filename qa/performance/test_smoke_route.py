@@ -28,11 +28,14 @@ class SmokeRouteContracts(unittest.TestCase):
         self.assertEqual(after['RUSTPHP_SMOKE_TIMEOUT'],'300')
         self.assertEqual(after['RUSTPHP_SMOKE_AWAIT_SCRIPT'],'1')
         self.assertEqual(after['RUSTPHP_SMOKE_DEADLINE'],'295')
+        self.assertEqual(after['RUSTPHP_SMOKE_RENDERER'],'software')
+        self.assertEqual(smoke_environment(before,70,'release',300,295,'gpu')['RUSTPHP_SMOKE_RENDERER'],'gpu')
 
     def test_native_budget_is_configurable_and_capture_waits_within_it(self):
         self.assertEqual(native_contract(90,'software'),(70,85))
         self.assertEqual(native_contract(300,'software'),(90,295))
-        for seconds,renderer in ((901,'software'),(59,'software'),(90,'gpu')):
+        self.assertEqual(native_contract(90,'gpu'),(70,85))
+        for seconds,renderer in ((901,'software'),(59,'software'),(901,'gpu'),(90,'vulkan')):
             with self.assertRaises(ValueError): native_contract(seconds,renderer)
 
     def test_smoke_wrapper_selects_profile_binary_and_timeout(self):
@@ -40,6 +43,10 @@ class SmokeRouteContracts(unittest.TestCase):
         self.assertIn('RUSTPHP_SMOKE_PROFILE:-debug',text)
         self.assertIn('RUSTPHP_SMOKE_TIMEOUT:-120',text)
         self.assertIn('xvfb-run',text)
+        # Software stays the default; the GPU mode keeps the private Xvfb.
+        self.assertIn('RUSTPHP_SMOKE_RENDERER:-software',text)
+        self.assertIn('export LIBGL_ALWAYS_SOFTWARE=1',text)
+        self.assertIn('GALLIUM_DRIVER=d3d12',text)
         self.assertTrue(str(smoke_binary('release')).endswith('target/release/rustphp'))
 
     def test_worker_count_and_core_cap_are_explicit(self):
