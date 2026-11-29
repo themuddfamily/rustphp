@@ -66,8 +66,8 @@ fn handled_actions(app_src: &str) -> HashSet<String> {
 
 #[test]
 fn edit_and_context_menu_actions_are_all_handled() {
-    let app_src = include_str!("../app.rs");
-    let view_src = include_str!("../editor/view.rs");
+    let app_src = crate::APP_RS_SOURCE;
+    let view_src = crate::EDITOR_VIEW_RS_SOURCE;
     let handled = handled_actions(app_src);
     assert!(
         handled.contains("Cut") && handled.contains("Paste") && handled.contains("PasteSimple"),
@@ -102,7 +102,7 @@ fn edit_and_context_menu_actions_are_all_handled() {
 
 #[test]
 fn view_menu_and_tool_window_actions_are_all_handled() {
-    let app_src = include_str!("../app.rs");
+    let app_src = crate::APP_RS_SOURCE;
     let handled = handled_actions(app_src);
     let actions = actions_in(
         app_src,

@@ -371,7 +371,7 @@ mod tests {
     }
     #[test]
     fn actual_dispatch_includes_every_wrapped_debugger_alternative() {
-        let handled = handled_actions(include_str!("../app.rs"));
+        let handled = handled_actions(crate::APP_RS_SOURCE);
         for name in [
             "ViewBreakpoints",
             "RunToCursor",

@@ -1047,9 +1047,9 @@ mod tests {
     use std::time::Duration;
 
     /// A font egui can parse (it has no CJK glyphs, `fake_font` claims some).
-    const MONO: &[u8] = include_bytes!("../../assets/fonts/DejaVuSansMono.ttf");
+    static MONO: &[u8] = crate::theme::DEJAVU_SANS_MONO;
     /// A bundled font egui can load that maps a few CJK-block symbols (㊙, 〽).
-    const EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji-Variable.ttf");
+    static EMOJI: &[u8] = crate::fonts::NOTO_EMOJI_VARIABLE;
 
     /// [`vertical_center`] of Yu Gothic (ascent 0.88, descent -0.222, line gap 0.5 em).
     const YU_GOTHIC_CENTER: f32 = 0.079;

@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn the_main_menu_and_the_editor_context_menu_are_localized() {
         // Their labels are English literals that `LocalizedUi` translates: without it they stay English.
-        let app = include_str!("app.rs");
+        let app = crate::APP_RS_SOURCE;
         let menu_bar = &app[app.find("    fn menu_bar(").expect("IdeApp::menu_bar")..];
         let menu_bar = &menu_bar[..menu_bar[1..]
             .find("\n    fn ")
@@ -443,7 +443,7 @@ mod tests {
             menu_bar.contains("LocalizedUi::new(ui)"),
             "IdeApp::menu_bar builds its menus on crate::i18n::LocalizedUi"
         );
-        let view = include_str!("editor/view.rs");
+        let view = crate::EDITOR_VIEW_RS_SOURCE;
         assert!(
             context_menu_prologue(view).contains("LocalizedUi::new(ui)"),
             "the editor context menu is built on crate::i18n::LocalizedUi"
