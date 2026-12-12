@@ -81,7 +81,7 @@ KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE = 1, 2, 8
 KEYS = {
     "Home": (0x24, True), "End": (0x23, True), "Left": (0x25, True), "Up": (0x26, True),
     "Right": (0x27, True), "Down": (0x28, True), "Prior": (0x21, True), "Next": (0x22, True),
-    "Return": (0x0D, False), "Escape": (0x1B, False), "Tab": (0x09, False), "space": (0x20, False),
+    "Return": (0x0D, False), "BackSpace": (0x08, False), "Escape": (0x1B, False), "Tab": (0x09, False), "space": (0x20, False),
     "F10": (0x79, False), "F6": (0x75, False), "Insert": (0x2D, True),
     # Numeric keypad with NumLock off (NVDA desktop-layout review keys).
     "KP_Up": (0x26, False), "KP_Prior": (0x21, False), "KP_Home": (0x24, False),
