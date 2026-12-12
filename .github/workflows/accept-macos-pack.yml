@@ -1,15 +1,160 @@
 name: accept-macos-pack
-# Manual trigger only. Platform acceptance for the final verification stage;
-# dispatched by the owner with: gh workflow run accept-macos-pack.yml --ref <branch>
+# Manual trigger only. macOS acceptance for the final verification stage: the universal
+# RustPHP.app and disk image built the release way (packaging/macos/build-app.sh), then
+# installed and checked on another runner (bundle, Info.plist, icon, signature, launchers,
+# document types, launch) together with the WKWebView built-in preview and the Safari
+# browser entry (scripts/qa/macos-pack/accept.sh). Dispatched by the owner with:
+#   gh workflow run accept-macos-pack.yml --ref <branch> -R themuddfamily/rustphp
+# macOS minutes are billed tenfold: `binaries_run` / `probe_run` reuse the compiled
+# artifacts of an earlier run, so that only packaging and acceptance run again.
 on:
   workflow_dispatch:
+    inputs:
+      binaries_run:
+        description: Run id whose release binaries are reused (empty = compile)
+        default: ''
+      probe_run:
+        description: Run id whose acceptance probe is reused (empty = compile)
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: accept-macos-pack-${{ github.ref }}
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+  TOOLCHAIN: 1.99.1
 jobs:
-  accept:
-    runs-on: ubuntu-24.04
+  compile:
+    if: ${{ inputs.binaries_run == '' }}
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-14
+    timeout-minutes: 180
     steps:
-      - run: echo "placeholder until the acceptance recipe lands"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-pack-${{ matrix.target }}
+          cache-on-failure: true
+      # macOS has no ODBC driver manager; the one that is bundled is built from source for
+      # both architectures (Homebrew's has only the runner's).
+      - name: unixODBC (universal)
+        run: |
+          packaging/macos/build-unixodbc.sh --universal --prefix "$PWD/target/macos-unixodbc"
+          echo "LIBRARY_PATH=$PWD/target/macos-unixodbc/lib" >> "$GITHUB_ENV"
+      - name: Release binary
+        run: cargo build --locked --release -p rustphp --features native-web-preview --target ${{ matrix.target }}
+      - name: Stage
+        run: |
+          mkdir -p stage/${{ matrix.target }}/release
+          cp target/${{ matrix.target }}/release/rustphp stage/${{ matrix.target }}/release/rustphp
+          if [ '${{ matrix.target }}' = aarch64-apple-darwin ]; then cp -R target/macos-unixodbc stage/macos-unixodbc; fi
+          tar -C stage -cf binaries-${{ matrix.target }}.tar .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          path: binaries-${{ matrix.target }}.tar
+          if-no-files-found: error
+          retention-days: 14
+  probe:
+    if: ${{ inputs.probe_run == '' }}
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-pack-probe
+          cache-on-failure: true
+      - name: unixODBC
+        run: |
+          packaging/macos/build-unixodbc.sh --prefix "$PWD/target/macos-unixodbc"
+          echo "LIBRARY_PATH=$PWD/target/macos-unixodbc/lib" >> "$GITHUB_ENV"
+      - name: Acceptance probe (rustphp-ui example)
+        run: cargo build --locked -p rustphp-ui --example macos_browser_acceptance --features dev-examples,native-web-preview
+      # The probe runs on another runner: its non-system libraries travel beside it.
+      - name: Stage
+        run: |
+          mkdir -p probe
+          cp target/debug/examples/macos_browser_acceptance probe/
+          otool -L probe/macos_browser_acceptance | awk '/^[[:space:]]/ { print $1 }' | grep -vE '^(/usr/lib/|/System/)' | while read -r dep; do
+            name="$(basename "$dep")"
+            cp -L "target/macos-unixodbc/lib/$name" "probe/$name"
+            install_name_tool -change "$dep" "@executable_path/$name" probe/macos_browser_acceptance
+          done
+          codesign --force --sign - probe/*.dylib probe/macos_browser_acceptance || codesign --force --sign - probe/macos_browser_acceptance
+          otool -L probe/macos_browser_acceptance
+          tar -cf probe.tar probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe
+          path: probe.tar
+          if-no-files-found: error
+          retention-days: 14
+  package:
+    needs: compile
+    if: ${{ always() && (needs.compile.result == 'success' || needs.compile.result == 'skipped') }}
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+          run-id: ${{ inputs.binaries_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Universal bundle and DMG
+        run: |
+          mkdir -p target
+          for t in binaries-*.tar; do tar -C target -xf "$t"; done
+          RUSTPHP_MACOS_DYLIB_DIR="$PWD/target/macos-unixodbc" packaging/macos/build-app.sh --universal --no-build
+          cd target/macos && shasum -a 256 *.dmg | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: |
+            target/macos/*.dmg
+            target/macos/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+  accept:
+    needs: [package, probe]
+    if: ${{ always() && needs.package.result == 'success' && (needs.probe.result == 'success' || needs.probe.result == 'skipped') }}
+    # A different macOS release than the build host, without the build's libraries.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dmg
+          path: dmg
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe
+          run-id: ${{ inputs.probe_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Acceptance
+        run: |
+          tar -xf probe.tar
+          (cd dmg && shasum -a 256 -c SHA256SUMS)
+          scripts/qa/macos-pack/accept.sh dmg/*.dmg "$PWD/probe/macos_browser_acceptance" "$PWD/acceptance"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance
+          path: acceptance
+          retention-days: 30
