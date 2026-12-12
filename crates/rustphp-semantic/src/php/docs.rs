@@ -9,14 +9,14 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use rustphp_core::TextSize;
+use rustphp_syntax::php::PhpSyntaxNode;
 use rustphp_syntax::php::ast::{ClassLike, MethodDecl, PhpAstNode, PropertyDecl};
 use rustphp_syntax::php::query::{doc_comment, is_declaration, significant_token_at};
-use rustphp_syntax::php::PhpSyntaxNode;
 
 use super::db::{MemberKind, MemberRef, PhpDb};
 use super::model::{ClassInfo, ClassKind, Location, Visibility};
 use super::names::NameContext;
-use super::query::{resolve_at, Resolved};
+use super::query::{Resolved, resolve_at};
 use super::signature::{param_text, short_type};
 use super::types::PhpType;
 
@@ -754,40 +754,82 @@ pub fn reader_doc(db: &PhpDb, path: &Path, start: TextSize, literal: &str) -> St
 }
 
 /// The PHP versions a runtime-stub declaration exists in, from its
-/// `#[…StubsElementAvailable(from: '8.0', to: '8.3')]` attribute
-/// (bundled PHP runtime stubs): "**PHP:** 8.0+", "**PHP:** 7.0 – 8.3".
+/// PHPDoc, legacy availability attributes, or native `Since` / `Until`
+/// attributes. Native upper bounds are rendered as exclusive.
 pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
     let parse = db.parse(&location.path)?;
     let root = parse.syntax_node();
     let token = significant_token_at(&root, location.range.start())?;
     let decl = token.parent_ancestors().find(is_declaration)?;
+    declaration_availability(&decl)
+}
+
+fn declaration_availability(decl: &PhpSyntaxNode) -> Option<String> {
     let mut from = None;
     let mut to = None;
-    for group in decl
-        .children()
-        .filter(|c| c.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::AttributeGroup))
-    {
-        let text = group.text().to_string();
-        if !rustphp_core::php_names::mentions_availability_attribute(&text) {
-            continue;
-        }
-        let quoted = |key: &str| -> Option<String> {
-            let at = text.find(key)?;
-            let rest = &text[at + key.len()..];
-            let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-            let q = rest.chars().next()?;
-            let body = &rest[1..];
-            Some(body[..body.find(q)?].to_string())
-        };
-        from = quoted("from").or(from);
-        to = quoted("to").or(to);
-        if from.is_none() && to.is_none() {
-            // Positional: `#[…StubsElementAvailable('8.0')]`.
-            if let Some(open) = text.find("('") {
-                let body = &text[open + 2..];
-                from = body.find('\'').map(|e| body[..e].to_string());
+    let mut until = None;
+    if let Some(doc) = doc_comment(decl) {
+        for line in doc.text().lines() {
+            let line = line
+                .trim_start()
+                .trim_start_matches(['/', '*'])
+                .trim_start();
+            let version = |text: &str| {
+                text.split_whitespace()
+                    .next()
+                    .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+                    .map(str::to_owned)
+            };
+            if let Some(rest) = line.strip_prefix("@since ") {
+                from = version(rest);
+            }
+            if let Some(rest) = line.strip_prefix("@removed ") {
+                until = version(rest);
             }
         }
+    }
+    for group in decl
+        .children()
+        .filter_map(rustphp_syntax::php::ast::AttributeGroup::cast)
+    {
+        for attr in group.attributes() {
+            let Some(name) = attr.name() else { continue };
+            let name = name.text_name();
+            let short = name.rsplit('\\').next().unwrap_or("");
+            let native = matches!(name.trim_start_matches('\\'), "Since" | "Until");
+            if !native && !rustphp_core::php_names::is_availability_attribute(short) {
+                continue;
+            }
+            let Some(args) = attr.args() else { continue };
+            for (index, arg) in args.args().enumerate() {
+                let Some(rustphp_syntax::php::ast::Expr::Literal(value)) = arg.value() else {
+                    continue;
+                };
+                let Some(token) = value.token() else { continue };
+                let value = token.text().trim_matches(['\'', '"']).to_owned();
+                if native {
+                    if index == 0 {
+                        if short == "Since" {
+                            from = Some(value);
+                        } else {
+                            until = Some(value);
+                        }
+                    }
+                    continue;
+                }
+                match (arg.name().map(|n| n.name()).as_deref(), index) {
+                    (Some("from"), _) | (None, 0) => from = Some(value),
+                    (Some("to"), _) | (None, 1) => to = Some(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Some(until) = until {
+        return Some(match from {
+            Some(from) => format!("**PHP:** {from} – before {until}"),
+            None => format!("**PHP:** before {until}"),
+        });
     }
     match (from, to) {
         (None, None) => None,
@@ -918,6 +960,34 @@ pub fn documentation(db: &PhpDb, path: &Path, offset: TextSize) -> Option<PhpDoc
 #[cfg(test)]
 mod tests {
     #[test]
+    fn native_version_boundaries_render_the_exclusive_end() {
+        let parsed = rustphp_syntax::php::parse(
+            r"<?php
+#[\Since('8.1')]
+#[\Until('8.4')]
+function variant() {}
+/** @since 7.4 */
+function doc_version() {}
+",
+        );
+        let declarations: Vec<_> = parsed
+            .syntax_node()
+            .descendants()
+            .filter(|node| {
+                node.kind().node() == Some(rustphp_syntax::php::PhpNodeKind::FunctionDecl)
+            })
+            .collect();
+        assert_eq!(
+            declaration_availability(&declarations[0]).as_deref(),
+            Some("**PHP:** 8.1 – before 8.4")
+        );
+        assert_eq!(
+            declaration_availability(&declarations[1]).as_deref(),
+            Some("**PHP:** 7.4+")
+        );
+    }
+
+    #[test]
     fn stub_html_descriptions_render_as_markdown() {
         let md = super::render_doc(
             "/**\n * Applies the <b>callback</b> to the elements.\n * <p>\n * Returns <code>a &lt; b</code> when 1 < 2.<br>\n * Also 1 <2 and <3.\n * Returns array<int, User> items.\n * See <a href=\"https://php.net/x\">the manual</a>.\n * </p>\n * @param callable|null $callback <p>Callback to run.</p>\n * @param array<int, string> $map\n */",
@@ -950,7 +1020,9 @@ mod tests {
             ("callable(int): void", " $cb")
         );
         assert_eq!(split_type("int | null $x"), ("int | null", " $x"));
-        let md = render_doc("/**\n * @param array<int, User> $users The users\n * @return Collection<int, User>\n * @see Collection<int, User> Reference\n */");
+        let md = render_doc(
+            "/**\n * @param array<int, User> $users The users\n * @return Collection<int, User>\n * @see Collection<int, User> Reference\n */",
+        );
         assert!(md.contains("``array<int, User> $users`` The users"), "{md}");
         assert!(md.contains("``Collection<int, User>``"), "{md}");
         assert!(md.contains("``Collection<int, User>`` Reference"), "{md}");
@@ -1040,9 +1112,11 @@ mod tests {
             "{}",
             child.contents
         );
-        assert!(child
-            .contents
-            .contains("[the API](https://example.test/api)"));
+        assert!(
+            child
+                .contents
+                .contains("[the API](https://example.test/api)")
+        );
         assert!(!child.contents.contains("inheritDoc"));
         let base = documentation(
             &db,
@@ -1056,9 +1130,10 @@ mod tests {
             base.origin
         );
         assert_eq!(base.contents.matches("*Tools for models.*").count(), 1);
-        assert!(base
-            .contents
-            .contains("[Guide](https://example.test/guide)"));
+        assert!(
+            base.contents
+                .contains("[Guide](https://example.test/guide)")
+        );
     }
 
     #[test]
@@ -1250,7 +1325,9 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("**Returns:**\n- `User|null`"), "{md}");
-        let asserts = render_doc("/**\n * @phpstan-assert !null $this->getFoo()\n * @psalm-assert-if-true =int $value\n * @phpstan-assert-if-false array<int, string> $rows['ids'] reason\n * @assert !null $this->getFoo()\n */");
+        let asserts = render_doc(
+            "/**\n * @phpstan-assert !null $this->getFoo()\n * @psalm-assert-if-true =int $value\n * @phpstan-assert-if-false array<int, string> $rows['ids'] reason\n * @assert !null $this->getFoo()\n */",
+        );
         assert!(
             asserts.contains("**Asserts:**\n- `$this->getFoo()` is `!null`\n"),
             "{asserts}"
@@ -1308,7 +1385,9 @@ mod tests {
             d.contents
         );
         // Bundled-stub availability.
-        let stub = &rustphp_index::php::stubs::expand_stub_names("<?php\n#[@AVAILABLE@(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n");
+        let stub = &rustphp_index::php::stubs::expand_stub_names(
+            "<?php\n#[@AVAILABLE@(from: '8.0')]\nfunction str_contains(string $haystack, string $needle): bool {}\n",
+        );
         db.set_overlay("/p/stubs/standard.php", stub);
         let loc = Location {
             path: "/p/stubs/standard.php".into(),

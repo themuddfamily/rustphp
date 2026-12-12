@@ -8,7 +8,7 @@
 //! expressions). The CST-based PHP parser can replace it without changing the
 //! index.
 
-use rustphp_syntax::php::{tokenize, PhpToken, PhpTokenKind as K};
+use rustphp_syntax::php::{PhpToken, PhpTokenKind as K, tokenize};
 use serde::{Deserialize, Serialize};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -169,6 +169,7 @@ fn scan_with_target(src: &str, target: Option<u32>) -> (PhpFileSymbols, Option<S
         parens: 0,
         classes: Vec::new(),
         available: None,
+        until: None,
         doc: None,
         pending_body: None,
         bodies: Vec::new(),
@@ -211,6 +212,8 @@ struct Scanner<'a> {
     classes: Vec<OpenClass>,
     /// Pending `#[…StubsElementAvailable]` for the next declaration.
     available: Option<(Option<String>, Option<String>)>,
+    /// Exclusive upper bound from php-src stub #[Until].
+    until: Option<String>,
     /// Pending PHPDoc of the next declaration.
     doc: Option<&'a str>,
     /// Pending `#[Deprecated]`.
@@ -283,7 +286,7 @@ impl<'a> Scanner<'a> {
                 .map(str::to_owned)
         };
         let since = version("@since");
-        let removed = version("@removed");
+        let removed = self.until.take().or_else(|| version("@removed"));
         let deprecated = std::mem::take(&mut self.deprecated)
             || doc.is_some_and(|doc| doc_tag(doc, "@deprecated").is_some());
         self.out.symbols.push(PhpSymbol {
@@ -418,6 +421,7 @@ impl<'a> Scanner<'a> {
                         self.pending_body = None;
                     }
                     self.available = None;
+                    self.until = None;
                     self.doc = None;
                     self.deprecated = false;
                     self.at += 1;
@@ -477,7 +481,7 @@ impl<'a> Scanner<'a> {
                             K::Comma | K::Semicolon
                                 if self.depth == depth && self.parens == parens =>
                             {
-                                break
+                                break;
                             }
                             K::LBrace => {
                                 // Property hooks `{ get => … }`.
@@ -531,6 +535,8 @@ impl<'a> Scanner<'a> {
         let mut nesting = 1usize;
         let mut available = None::<(Option<String>, Option<String>)>;
         let mut in_available = false;
+        let mut boundary = None;
+        let mut until = None;
         let mut argument = 0usize;
         let mut named: Option<String> = None;
         while let Some(kind) = self.kind(self.at) {
@@ -551,9 +557,16 @@ impl<'a> Scanner<'a> {
                     if name.rsplit('\\').next() == Some("Deprecated") && self.parens == 0 {
                         self.deprecated = true;
                     }
-                    in_available = rustphp_core::php_names::is_availability_attribute(name);
+                    let short = name.trim_start_matches('\\');
+                    boundary = match short {
+                        "Since" => Some(false),
+                        "Until" => Some(true),
+                        _ => None,
+                    };
+                    in_available = rustphp_core::php_names::is_availability_attribute(name)
+                        || boundary.is_some();
                     if in_available {
-                        available = Some((None, None));
+                        available.get_or_insert((None, None));
                         argument = 0;
                     }
                 }
@@ -569,7 +582,9 @@ impl<'a> Scanner<'a> {
                 K::ConstantEncapsedString if in_available && nesting == 2 => {
                     let text = self.text(self.at);
                     let value = text[1..text.len().saturating_sub(1)].to_owned();
-                    if let Some((from, to)) = available.as_mut() {
+                    if boundary == Some(true) {
+                        until = Some(value);
+                    } else if let Some((from, to)) = available.as_mut() {
                         match named.as_deref() {
                             Some("from") => *from = Some(value),
                             Some("to") => *to = Some(value),
@@ -585,8 +600,17 @@ impl<'a> Scanner<'a> {
         }
         // Attributes on parameters do not describe the next declaration.
         if self.parens == 0 {
-            if let Some(found) = available {
-                self.available = Some(found);
+            if until.is_some() {
+                self.until = until;
+            }
+            if let Some((from, to)) = available {
+                let pending = self.available.get_or_insert((None, None));
+                if from.is_some() {
+                    pending.0 = from;
+                }
+                if to.is_some() {
+                    pending.1 = to;
+                }
             }
         }
     }
@@ -1044,6 +1068,27 @@ class ArrayObject {
         assert_eq!(get("method").available_from, None);
         assert_eq!(get("plain").available_to, None);
         assert_eq!(get("ArrayObject").available_from, None);
+    }
+
+    #[test]
+    fn php_src_version_boundaries_merge_across_attribute_groups() {
+        let src = r"<?php
+#[\Since('8.1')]
+#[\Until('8.4')]
+#[\Deprecated]
+function old_variant() {}
+#[\Since('8.4')]
+function new_variant() {}
+function plain() {}
+";
+        let symbols = scan(src).symbols;
+        let old = &symbols[0];
+        assert_eq!(old.available_from.as_deref(), Some("8.1"));
+        assert_eq!(old.removed.as_deref(), Some("8.4"));
+        assert!(old.deprecated);
+        assert_eq!(symbols[1].available_from.as_deref(), Some("8.4"));
+        assert!(symbols[1].removed.is_none());
+        assert!(symbols[2].available_from.is_none());
     }
 
     #[test]
