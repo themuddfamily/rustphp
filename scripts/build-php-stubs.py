@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Deterministically bundle php-src declarations; never read the replaced archive."""
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+PHPSTAN_PIN = 'd6bffbcc3afad4eb789240915e3690eefcc3e279'
+PHP_SRC_PIN = '685e99655ae97c667950f7f7d176985958718f56'
+GENERATOR_VERSION = '1'
+
+
+def verify_checkout(path, revision):
+    actual = subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
+    if actual != revision:
+        raise ValueError(f'{path}: expected {revision}, got {actual}')
+    if subprocess.check_output(['git', '-C', str(path), 'status', '--porcelain', '--untracked-files=no']):
+        raise ValueError(f'{path}: source checkout has tracked modifications')
+
+
+def destination(relative):
+    parts = relative.parts
+    if parts[0] == 'ext':
+        return Path(*parts[1:])
+    if parts[0] in ('Zend', 'main', 'sapi'):
+        return Path('Core', *parts)
+    raise ValueError(f'Unexpected upstream stub directory: {relative}')
+
+
+def build(phpstan, php_src, manual, redis, xdebug, out):
+    verify_checkout(phpstan, PHPSTAN_PIN)
+    verify_checkout(php_src, PHP_SRC_PIN)
+    members = {}
+    for source in sorted((phpstan / 'stubs').rglob('*.php')):
+        members[str(destination(source.relative_to(phpstan / 'stubs')))] = source.read_bytes()
+    # phpstan's extractor omits global constants. Supplement only top-level
+    # const declarations from official stable PHP 8.5.0 stubs.
+    # Keep original expressions, including UNKNOWN placeholders, and @var docs.
+    constants = 0
+    for source in sorted(php_src.rglob('*.stub.php')):
+        relative = source.relative_to(php_src)
+        if relative.parts[0] not in ('ext', 'Zend', 'main', 'sapi') or 'zend_test' in relative.parts:
+            continue
+        extracted = json.loads(subprocess.check_output(
+            ['php', str(Path(__file__).with_name('php-stub-constants.php'))], input=source.read_bytes()))
+        declarations = []
+        seen = set()
+        for item in extracted:
+            namespace, doc, declaration = item['namespace'], item['doc'], item['declaration']
+            name = declaration.split('=', 1)[0].strip()
+            if (namespace, name) in seen:
+                continue
+            seen.add((namespace, name))
+            body = (doc + '\n' if doc else '') + declaration
+            declarations.append('namespace ' + namespace + ' {\n' + body + '\n}')
+        if declarations:
+            target = destination(relative).with_suffix('.constants.php')
+            members[str(target)] = ('<?php\n\n' + '\n\n'.join(declarations) + '\n').encode()
+            constants += len(declarations)
+    members['superglobals/superglobals.php'] = b'''<?php
+/** @var array<string, mixed> */ $GLOBALS = [];
+/** @var array<string, mixed> */ $_SERVER = [];
+/** @var array<string, mixed> */ $_GET = [];
+/** @var array<string, mixed> */ $_POST = [];
+/** @var array<string, mixed> */ $_FILES = [];
+/** @var array<string, mixed> */ $_COOKIE = [];
+/** @var array<string, mixed> */ $_SESSION = [];
+/** @var array<string, mixed> */ $_REQUEST = [];
+/** @var array<string, string> */ $_ENV = [];
+/** @var list<string> */ $argv = [];
+/** @var int */ $argc = 0;
+'''
+    members['meta/attributes/Attributes.php'] = b'''<?php
+namespace RustPHP\\Stub;
+#[\\Attribute(\\Attribute::TARGET_ALL)] class Deprecated { public function __construct(?string $reason = null, ?string $since = null) {} }
+#[\\Attribute(\\Attribute::TARGET_ALL)] class Pure {}
+#[\\Attribute(\\Attribute::TARGET_ALL)] class ArrayShape { public function __construct(array $shape) {} }
+#[\\Attribute(\\Attribute::TARGET_ALL)] class ExpectedValues { public function __construct(array $values = [], array $flags = []) {} }
+#[\\Attribute(\\Attribute::TARGET_ALL)] class NoReturn {}
+#[\\Attribute(\\Attribute::TARGET_ALL)] class Language { public function __construct(string $language) {} }
+'''
+    members['meta/attributes/internal/PhpVersion.php'] = b'''<?php
+namespace RustPHP\\Stub\\Internal;
+#[\\Attribute(\\Attribute::TARGET_ALL)] class PhpVersion { public function __construct(?string $from = null, ?string $to = null) {} }
+'''
+    members['LICENSE'] = (b'PHPStan php-8-stubs: MIT license\n\n' + (phpstan / 'LICENSE').read_bytes()
+                          + b'\n\nPHP-derived declarations: PHP License 3.01\n\n' + (phpstan / 'stubs/LICENSE').read_bytes()
+                          + b'\n\nOfficial PHP 8.5.0 source license\n\n' + (php_src / 'LICENSE').read_bytes()
+                          + b'\nRustPHP-authored metadata and superglobal declarations: project Apache-2.0 license.\n')
+    verify_checkout(manual, 'ee9166267b0e0313b1ccddc97f50065f26f44136')
+    with tempfile.TemporaryDirectory(dir=out.parent) as staging:
+        stage = Path(staging)
+        for name in members:
+            if name.endswith('.php'):
+                (stage / name.split('/')[0]).mkdir(exist_ok=True)
+        subprocess.run(['python3', str(Path(__file__).with_name('php-manual-stubs.py')), str(manual), str(stage)], check=True, stdout=subprocess.DEVNULL)
+        verify_checkout(redis, '4b2f460a81916fcca2323c10296f73eaff7e90e3')
+        verify_checkout(xdebug, '61a5212380bbd6f4f173ac4b869ba43fc8f5168f')
+        subprocess.run(['python3', str(Path(__file__).with_name('php-first-party-stubs.py')), str(redis), str(xdebug), str(stage)], check=True, stdout=subprocess.DEVNULL)
+        for source in sorted(stage.rglob('*')):
+            if source.is_file():
+                members[source.relative_to(stage).as_posix()] = source.read_bytes()
+    members['LICENSE'] += b'\n\nPHP manual-derived supplemental declarations\n\n' + members['LICENSE-PHP-MANUAL']
+    members['LICENSE'] += b'\n\n' + members['LICENSE-PHPREDIS'] + b'\n\n' + members['LICENSE-XDEBUG']
+    digest = hashlib.sha256()
+    for name, content in sorted(members.items()):
+        digest.update(name.encode() + b'\0' + content + b'\0')
+    bundle_id = f'php-src-v{GENERATOR_VERSION}-{digest.hexdigest()}'
+    revision = f'''Bundled PHP runtime declarations: independent php-src-derived sources.
+PHPStan php-8-stubs: https://github.com/phpstan/php-8-stubs
+Commit: {PHPSTAN_PIN}
+Upstream extractor: extractor/extract.php; upstream .github/workflows/update.yml
+extracts official php/php-src PHP 8.0 through 8.6 branches. Declaration PHP files
+are unchanged, with Zend/main/sapi mapped under Core and ext/<name> under <name>.
+Version attributes preserve availability, including unreleased PHP 8.6 symbols.
+Official PHP source: https://github.com/php/php-src
+Tag: php-8.5.0; commit: {PHP_SRC_PIN}
+Global constants: {constants}, extracted from top-level .stub.php declarations;
+conditional duplicate names collapse to the first declaration in each input file.
+Supplemental PHP extension declarations: official PHP Documentation Group,
+https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f44136.
+DocBook API synopses transformed by scripts/php-manual-stubs.py; documented
+functions/classes/methods only, first overload; constants and inheritance omitted.
+Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
+First-party extension declarations (unchanged source stubs):
+https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
+https://github.com/xdebug/xdebug at 61a5212380bbd6f4f173ac4b869ba43fc8f5168f.
+First-party provenance: archive PHP_FIRST_PARTY_PROVENANCE.json.
+Additional licenses: PHP-3.01 (phpredis), Xdebug License 1.03 (Xdebug).
+Licenses: MIT (PHPStan), PHP-3.01 (PHP-derived declarations),
+CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
+copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.
+No declarations from the replaced reference-IDE stubs are inputs to this bundle.
+Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version {GENERATOR_VERSION}.
+Bundle ID: {bundle_id}
+'''
+    members['THIRD_PARTY_REVISION'] = revision.encode()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'REVISION').write_text(revision)
+    (out / 'BUNDLE_ID').write_text(bundle_id + '\n')
+    with (out / 'php-stubs.tar.gz').open('wb') as raw:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0, compresslevel=9) as compressed:
+            with tarfile.open(mode='w', fileobj=compressed, format=tarfile.USTAR_FORMAT) as archive:
+                for name, content in sorted(members.items()):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(content)
+                    info.mode = 0o644
+                    info.mtime = 0
+                    archive.addfile(info, io.BytesIO(content))
+    print(f'Bundled {len(members)} members, {constants} constants; {bundle_id}')
+
+
+if __name__ == '__main__':
+    build(*(Path(arg) for arg in sys.argv[1:]))
