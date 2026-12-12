@@ -98,7 +98,7 @@ Run 49007549389 (commit `28a56cefc`, same runner type, AMD EPYC 9V74, standard p
 | Re-index after one changed file, 100k | 10–14 s | 0.44–0.67 s (2.4 s once, while the initial save ran) |
 | Re-index after one changed file, 10k | – | 40–87 ms |
 | `memory100k` typing p95 | 23.5–42.7 ms | 8.3 ms ✔, 21.5 ms ✘ (cancellation run 7.9 ms ✔) |
-| `memory100k` popup p95 | 68–108 ms | 67.1 / 68.0 ms ✔ |
+| `memory100k` popup p95 | 103–108 ms on the slower (Xeon) runner | 67.1 / 68.0 ms ✔ (EPYC runner; the Xeon runner type was not drawn again) |
 | `memory100k` peak working set | – | 528–539 MB |
 | `native10k` typing p95 | – | 7.9, 5.6 ms ✔, 16.2 ms ✘ |
 | `native10k` popup p95 | – | 55–62 ms ✔ |
