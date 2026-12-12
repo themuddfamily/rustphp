@@ -83,7 +83,8 @@ FONT_SUFFIXES = ('.ttf', '.otf', '.ttc', '.woff', '.woff2')
 # The PHP stubs: the one .tar.gz in a folder of rustphp-index. Its top-level LICENSE / NOTICE /
 # provenance members are the stubs' notices.
 STUBS_PARENT = 'crates/rustphp-index'
-ARCHIVE_NOTICE_PREFIXES = ('LICENSE', 'LICENCE', 'NOTICE', 'COPYING', 'THIRD_PARTY_REVISION')
+ARCHIVE_NOTICE_PREFIXES = ('LICENSE', 'LICENCE', 'NOTICE', 'COPYING', 'THIRD_PARTY_REVISION',
+                           'PHP_MANUAL_PROVENANCE', 'PHP_FIRST_PARTY_PROVENANCE')
 
 HEADER = """RustPHP — bundled third-party resource notices
 ============================================
@@ -102,16 +103,19 @@ covered by the retained dependency supplement below.
 
 ARCHIVED_NOTE = """
 
-Bundled PHP stubs (MIT / PHP License 3.01)
+Bundled PHP stubs (multiple licences)
 Source: {archive}
 ------------------------------------------------------------------------
 The PHP stubs that RustPHP bundles for the standard library and extensions are
-independently sourced from phpstan/php-8-stubs (MIT) and php-src (PHP License
-3.01). Their licence and provenance
+independently sourced from phpstan/php-8-stubs and php-src (MIT / PHP-3.01),
+PHP manual synopses (CC-BY-3.0-or-later), and first-party extension sources:
+phpredis/AMQP (PHP-3.01), Xdebug (Xdebug License 1.03), ast/msgpack
+(BSD-3-Clause), and rdkafka (MIT). RustPHP authors metadata/superglobals.
+Their full LICENSE and LICENSE-* texts, THIRD_PARTY_REVISION and JSON provenance
 files are shipped inside the stubs archive itself and are reproduced in full in
 the THIRD-PARTY-NOTICES.txt of every RustPHP package (generated at packaging
 time by `packaging/update-notices.py --packaged`). The spelling vocabulary's
-PHP API names are derived from the same stubs under the same licence.
+PHP API names are derived from the same bundle with these source attributions.
 """
 
 # Names that must not appear in the tracked notices. Stored encoded so that this script stays

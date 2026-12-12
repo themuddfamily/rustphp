@@ -6,7 +6,7 @@ Sources
 * ``words_alpha.txt`` from https://github.com/dwyl/english-words (Unlicense):
   kept are the words of length 2..=20 that consist of lowercase ASCII letters
   only, minus a short list of well-known misspellings that the list contains.
-* Identifier parts harvested from the independent phpstan/php-8-stubs (MIT / PHP-3.01), the
+* Identifier parts harvested from the the independent bundled runtime declarations (see NOTICE.md for sources/licences), the
   declarations of PHP's core and extension API: the names of functions,
   classes, interfaces, traits, enums, methods and constants are split like
   ``rustphp_spell::split_identifier`` does and the lowercase parts that are not
@@ -187,7 +187,7 @@ def front_code(words: list[str]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--words", help="local copy of words_alpha.txt (downloaded when omitted)")
-    ap.add_argument("--stubs", required=True, help="independent phpstan/php-8-stubs stubs directory to harvest")
+    ap.add_argument("--stubs", required=True, help="directory extracted from the independent bundled php-stubs.tar.gz")
     ap.add_argument("--typeshed", help="also harvest a typeshed stdlib directory (Python names)")
     ap.add_argument("--out", default=os.path.join(CRATE, "src", "words.txt"))
     args = ap.parse_args()

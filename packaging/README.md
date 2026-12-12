@@ -441,12 +441,14 @@ the Cargo dependency license/advisory gate.
 
 Packages do not ship the tracked file as is: licence and provenance files that
 travel inside a bundled archive (the PHP stubs archive under
-`crates/rustphp-index/` carries the independent phpstan/php-8-stubs MIT and PHP-3.01
+`crates/rustphp-index/` carries independent runtime declarations under MIT, PHP-3.01,
+CC-BY-3.0-or-later, BSD-3-Clause and Xdebug License 1.03, plus full source
 licences and provenance) are left out
 of the tracked file, which only points at the archive. Every package build runs
 `python3 packaging/update-notices.py --packaged [OUT]` (default
 `packaging/generated/THIRD-PARTY-NOTICES.txt`, ignored by Git) to write the full
-notices — the tracked text plus those archive members — and installs that file
+notices — the tracked text plus LICENSE, LICENSE-*, THIRD_PARTY_REVISION
+and both PHP_*_PROVENANCE.json archive members — and installs that file
 as `THIRD-PARTY-NOTICES.txt`. The Windows scripts call it through
 `packaging/windows/notices.ps1` (needs `python3`, `python` or `py -3`). Self-tests:
 `python3 packaging/test_update_notices.py`.
