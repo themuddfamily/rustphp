@@ -1,15 +1,124 @@
 name: accept-windows-perf-a11y
-# Manual trigger only. Platform acceptance for the final verification stage;
-# dispatched by the owner with: gh workflow run accept-windows-perf-a11y.yml --ref <branch>
+# Manual trigger only. Windows evidence for the performance targets and the
+# NVDA screen-reader acceptance (final verification stage); dispatched by the
+# owner with: gh workflow run accept-windows-perf-a11y.yml --ref <branch>
 on:
   workflow_dispatch:
+    inputs:
+      binary_run:
+        description: Run id whose rustphp-windows-release artifact is reused (empty builds it)
+        required: false
+        default: ''
+      suites:
+        description: Suites to run (perf, nvda)
+        required: false
+        default: 'perf,nvda'
+      perf_only:
+        description: Performance run labels or stages (empty runs the whole plan)
+        required: false
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: accept-windows-perf-a11y-${{ github.ref }}
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  PYTHONUTF8: '1'
+  GH_TOKEN: ${{ github.token }}
 jobs:
   accept:
-    runs-on: ubuntu-24.04
+    runs-on: windows-2025
+    timeout-minutes: 300
     steps:
-      - run: echo "placeholder until the acceptance recipe lands"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        if: inputs.binary_run == ''
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.binary_run == ''
+        with:
+          shared-key: windows-release
+      - name: Release build
+        if: inputs.binary_run == ''
+        run: cargo build --locked --release -p rustphp --bin rustphp
+      - name: Reuse the release build of an earlier run
+        if: inputs.binary_run != ''
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          gh run download '${{ inputs.binary_run }}' -R '${{ github.repository }}' -n rustphp-windows-release -D target/release
+          Get-Item target/release/rustphp.exe
+      - uses: actions/upload-artifact@v4
+        if: inputs.binary_run == ''
+        with:
+          name: rustphp-windows-release
+          path: target/release/rustphp.exe
+          if-no-files-found: error
+          retention-days: 14
+      # Hosted runners have no GPU and only the GDI generic OpenGL 1.1: the IDE
+      # needs an OpenGL 2+ implementation. Mesa's llvmpipe next to the
+      # executable is a software renderer, like the Linux software runs.
+      - name: Software OpenGL (Mesa llvmpipe) next to the executable
+        shell: pwsh
+        run: |
+          $dl = Join-Path $env:RUNNER_TEMP 'mesa'
+          gh release download -R pal1000/mesa-dist-win --pattern 'mesa3d-*-release-msvc.7z' -D $dl
+          $archive = Get-ChildItem $dl -Filter '*.7z' | Select-Object -First 1
+          7z x $archive.FullName "-o$dl\x" -y | Out-Null
+          foreach ($name in 'opengl32.dll', 'libgallium_wgl.dll', 'libglapi.dll') {
+            $file = Join-Path "$dl\x\x64" $name
+            if (Test-Path $file) { Copy-Item $file target/release/ }
+          }
+          "MESA_ARCHIVE=$($archive.Name)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "GALLIUM_DRIVER=llvmpipe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem target/release -Filter '*.dll' | Format-Table Name, Length
+      - name: Desktop session and system facts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution: $_" }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $os = Get-CimInstance Win32_OperatingSystem
+          $video = Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution
+          $defender = try { (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { "unknown: $_" }
+          [ordered]@{
+            commit = '${{ github.sha }}'; ref = '${{ github.ref_name }}'; run = '${{ github.run_id }}'
+            binary_run = '${{ inputs.binary_run }}'
+            os = "$($os.Caption) $($os.Version)"; cpu = $cpu.Name; logical_cpus = $cpu.NumberOfLogicalProcessors
+            memory_gb = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+            video = $video; defender_realtime = $defender; mesa = $env:MESA_ARCHIVE
+            session = (Get-Process -Id $PID).SessionId
+            binary_sha256 = (Get-FileHash target/release/rustphp.exe -Algorithm SHA256).Hash.ToLower()
+          } | ConvertTo-Json -Depth 4 | Tee-Object out/system.json
+          python -m pip install --quiet psutil uiautomation pillow
+      - name: Performance stages
+        if: contains(inputs.suites, 'perf')
+        shell: pwsh
+        run: |
+          $only = '${{ inputs.perf_only }}'
+          $extra = @(); if ($only) { $extra = @('--only', $only) }
+          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output out/perf @extra
+          if (Test-Path out/perf/summary.md) { Get-Content out/perf/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+      - name: NVDA portable copy
+        if: always() && contains(inputs.suites, 'nvda')
+        shell: pwsh
+        run: scripts/qa/windows-perf-a11y/Get-Nvda.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'nvda-portable')
+      - name: NVDA acceptance
+        if: always() && contains(inputs.suites, 'nvda')
+        shell: pwsh
+        run: |
+          $extra = @(); if ($env:NVDA_EXE) { $extra = @('--nvda', $env:NVDA_EXE) }
+          python scripts/qa/windows-perf-a11y/nvda_acceptance.py --binary target/release/rustphp.exe --output out/nvda @extra
+          $code = $LASTEXITCODE
+          if (Test-Path out/nvda/summary.md) { Get-Content out/nvda/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+          Remove-Item -Recurse -Force out/nvda/system, out/nvda/nvda-config -ErrorAction SilentlyContinue
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-perf-a11y-results
+          path: out
+          retention-days: 30
