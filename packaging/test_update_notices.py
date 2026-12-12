@@ -70,6 +70,8 @@ class UpdateNotices(unittest.TestCase):
                             ('LICENSE-XDEBUG', 'Xdebug licence text\n'),
                             ('PHP_MANUAL_PROVENANCE.json', '{"manual_source": "abc"}\n'),
                             ('PHP_FIRST_PARTY_PROVENANCE.json', '{"extension_source": "def"}\n'),
+                            ('PHP_HISTORICAL_PROVENANCE.json', '{"historical_source": "ghi"}\n'),
+                            ('RUSTPHP_CORE_DOCS_PROVENANCE.json', '{"authored_docs": true}\n'),
                             ('Core/LICENSE', 'nested, not a notice\n'),
                             ('Core/Core.php', '<?php\n')])
         text = self.n.packaged_text()
@@ -79,6 +81,8 @@ class UpdateNotices(unittest.TestCase):
         self.assertIn('Xdebug licence text', text)
         self.assertIn('{"manual_source": "abc"}', text)
         self.assertIn('{"extension_source": "def"}', text)
+        self.assertIn('{"historical_source": "ghi"}', text)
+        self.assertIn('{"authored_docs": true}', text)
         self.assertNotIn('nested, not a notice', text)
 
     def test_packaged_refuses_an_archive_without_licence(self):

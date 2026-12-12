@@ -448,7 +448,7 @@ of the tracked file, which only points at the archive. Every package build runs
 `python3 packaging/update-notices.py --packaged [OUT]` (default
 `packaging/generated/THIRD-PARTY-NOTICES.txt`, ignored by Git) to write the full
 notices — the tracked text plus LICENSE, LICENSE-*, THIRD_PARTY_REVISION
-and both PHP_*_PROVENANCE.json archive members — and installs that file
+and all PHP_*_PROVENANCE.json / RUSTPHP_CORE_DOCS_PROVENANCE.json archive members — and installs that file
 as `THIRD-PARTY-NOTICES.txt`. The Windows scripts call it through
 `packaging/windows/notices.ps1` (needs `python3`, `python` or `py -3`). Self-tests:
 `python3 packaging/test_update_notices.py`.
