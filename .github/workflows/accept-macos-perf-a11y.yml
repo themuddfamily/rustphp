@@ -23,18 +23,20 @@ concurrency:
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
-  BINARY_KEY: rustphp-release-${{ inputs.runner }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'vendor/**') }}
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+      # Tree hash of everything the binary is built from.
+      - id: key
+        run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: binary
         uses: actions/cache@v4
         with:
           path: target/release/rustphp
-          key: ${{ env.BINARY_KEY }}
+          key: ${{ steps.key.outputs.key }}
       - uses: dtolnay/rust-toolchain@master
         if: steps.binary.outputs.cache-hit != 'true'
         with:
@@ -57,10 +59,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # Tree hash of everything the binary is built from.
+      - id: key
+        run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         with:
           path: target/release/rustphp
-          key: ${{ env.BINARY_KEY }}
+          key: ${{ steps.key.outputs.key }}
           fail-on-cache-miss: true
       - uses: actions/setup-python@v5
         with:
@@ -83,10 +88,13 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      # Tree hash of everything the binary is built from.
+      - id: key
+        run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         with:
           path: target/release/rustphp
-          key: ${{ env.BINARY_KEY }}
+          key: ${{ steps.key.outputs.key }}
           fail-on-cache-miss: true
       - uses: actions/setup-python@v5
         with:
