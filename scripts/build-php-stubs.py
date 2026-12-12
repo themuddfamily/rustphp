@@ -32,7 +32,7 @@ def destination(relative):
     raise ValueError(f'Unexpected upstream stub directory: {relative}')
 
 
-def build(phpstan, php_src, manual, out):
+def build(phpstan, php_src, manual, redis, xdebug, out):
     verify_checkout(phpstan, PHPSTAN_PIN)
     verify_checkout(php_src, PHP_SRC_PIN)
     members = {}
@@ -99,10 +99,14 @@ namespace RustPHP\\Stub\\Internal;
             if name.endswith('.php'):
                 (stage / name.split('/')[0]).mkdir(exist_ok=True)
         subprocess.run(['python3', str(Path(__file__).with_name('php-manual-stubs.py')), str(manual), str(stage)], check=True, stdout=subprocess.DEVNULL)
+        verify_checkout(redis, '4b2f460a81916fcca2323c10296f73eaff7e90e3')
+        verify_checkout(xdebug, '61a5212380bbd6f4f173ac4b869ba43fc8f5168f')
+        subprocess.run(['python3', str(Path(__file__).with_name('php-first-party-stubs.py')), str(redis), str(xdebug), str(stage)], check=True, stdout=subprocess.DEVNULL)
         for source in sorted(stage.rglob('*')):
             if source.is_file():
                 members[source.relative_to(stage).as_posix()] = source.read_bytes()
     members['LICENSE'] += b'\n\nPHP manual-derived supplemental declarations\n\n' + members['LICENSE-PHP-MANUAL']
+    members['LICENSE'] += b'\n\n' + members['LICENSE-PHPREDIS'] + b'\n\n' + members['LICENSE-XDEBUG']
     digest = hashlib.sha256()
     for name, content in sorted(members.items()):
         digest.update(name.encode() + b'\0' + content + b'\0')
@@ -123,6 +127,11 @@ https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f4413
 DocBook API synopses transformed by scripts/php-manual-stubs.py; documented
 functions/classes/methods only, first overload; constants and inheritance omitted.
 Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
+First-party extension declarations (unchanged source stubs):
+https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
+https://github.com/xdebug/xdebug at 61a5212380bbd6f4f173ac4b869ba43fc8f5168f.
+First-party provenance: archive PHP_FIRST_PARTY_PROVENANCE.json.
+Additional licenses: PHP-3.01 (phpredis), Xdebug License 1.03 (Xdebug).
 Licenses: MIT (PHPStan), PHP-3.01 (PHP-derived declarations),
 CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
 copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.

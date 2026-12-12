@@ -31,4 +31,14 @@ if [[ ! -d "$manual" ]]; then
     mkdir -p "$manual"
     fetch https://github.com/php/doc-extensions.git ee9166267b0e0313b1ccddc97f50065f26f44136 "$manual"
 fi
-python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$here/crates/rustphp-index/php-stubs"
+redis="${PHPREDIS_SOURCE:-$work/phpredis}"
+if [[ ! -d "$redis" ]]; then
+    mkdir -p "$redis"
+    fetch https://github.com/phpredis/phpredis.git 4b2f460a81916fcca2323c10296f73eaff7e90e3 "$redis"
+fi
+xdebug="${XDEBUG_SOURCE:-$work/xdebug}"
+if [[ ! -d "$xdebug" ]]; then
+    mkdir -p "$xdebug"
+    fetch https://github.com/xdebug/xdebug.git 61a5212380bbd6f4f173ac4b869ba43fc8f5168f "$xdebug"
+fi
+python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$here/crates/rustphp-index/php-stubs"

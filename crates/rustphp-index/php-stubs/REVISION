@@ -14,9 +14,14 @@ https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f4413
 DocBook API synopses transformed by scripts/php-manual-stubs.py; documented
 functions/classes/methods only, first overload; constants and inheritance omitted.
 Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
+First-party extension declarations (unchanged source stubs):
+https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
+https://github.com/xdebug/xdebug at 61a5212380bbd6f4f173ac4b869ba43fc8f5168f.
+First-party provenance: archive PHP_FIRST_PARTY_PROVENANCE.json.
+Additional licenses: PHP-3.01 (phpredis), Xdebug License 1.03 (Xdebug).
 Licenses: MIT (PHPStan), PHP-3.01 (PHP-derived declarations),
 CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
 copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.
 No declarations from the replaced reference-IDE stubs are inputs to this bundle.
 Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version 1.
-Bundle ID: php-src-v1-032ab79f9da6b013266fac910b2afa78db0e36fa1cb0952596f163a1c9d40c4b
+Bundle ID: php-src-v1-c9c0b9b9d792aa9fcd2b6bfce5fa1ea250c403d9d56d8c68971a87f327517419
