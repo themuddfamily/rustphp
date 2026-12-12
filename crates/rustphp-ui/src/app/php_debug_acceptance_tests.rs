@@ -23,6 +23,11 @@
 //!   test in a mount namespace that hides the WSL marker of `/proc/version`.
 //! * `RUSTPHP_PHPUNIT_FIXTURE`: a directory with `vendor/bin/phpunit`
 //!   (PHPUnit 11; default `~/.local/share/rustphp-tools/p3-debug-fixtures/phpunit`).
+//! * `RUSTPHP_WSL_ACCEPTANCE=1` on Windows (see
+//!   `rustphp_project::php::wsl_acceptance`) with `RUSTPHP_WSL_PHPUNIT_PHAR`
+//!   (a `phpunit.phar` on the Windows side): the distribution needs PHP with
+//!   Xdebug installed, and Windows must admit the distribution's connection to
+//!   the IDE's listener (an inbound firewall rule under NAT networking).
 //! * `RUSTPHP_LIVE_TEMPLATE_DEBUG=1` with the Laravel / Symfony skeletons
 //!   (`RUSTPHP_LARAVEL_PROJECT`, `RUSTPHP_SYMFONY_PROJECT`, defaults under
 //!   `~/.local/share/rustphp-tools`) and a PHP CLI with Xdebug installed.
@@ -952,6 +957,63 @@ fn compose_interpreter_debugs_a_script_and_a_phpunit_test() {
         .arg(&compose)
         .args(["down", "--remove-orphans"])
         .output();
+}
+
+/// A PHP script and a PHPUnit test debugged through a WSL interpreter from a
+/// Windows IDE: the project lives on the Windows side (`/mnt/<drive>` in the
+/// distribution), Xdebug connects from the distribution to the IDE's listener
+/// on the Windows host (the NAT gateway, or loopback in mirrored mode / WSL 1)
+/// and `/mnt/<drive>` paths map back to the Windows project.
+#[test]
+fn wsl_interpreter_debugs_a_script_and_a_phpunit_test_from_the_windows_host() {
+    use rustphp_project::php::wsl_acceptance::WslAcceptance;
+    let Some(wsl) = WslAcceptance::from_env() else {
+        return;
+    };
+    let Some(phar) = std::env::var_os("RUSTPHP_WSL_PHPUNIT_PHAR").map(PathBuf::from) else {
+        eprintln!("SKIP: RUSTPHP_WSL_PHPUNIT_PHAR is not set");
+        return;
+    };
+    let dir = Scratch::under(&wsl.scratch, "p3-wsl-debug");
+    let root = &dir.0;
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("src").join("Calc.php"), CALC).unwrap();
+    std::fs::write(root.join("tests").join("CalcTest.php"), CALC_TEST).unwrap();
+    std::fs::write(root.join("calc.php"), SCRIPT).unwrap();
+    std::fs::copy(&phar, root.join("phpunit.phar")).expect("RUSTPHP_WSL_PHPUNIT_PHAR");
+    std::fs::write(
+        root.join("phpunit.xml"),
+        "<?xml version=\"1.0\"?>\n<phpunit cacheResult=\"false\" colors=\"false\">\n  <testsuites><testsuite name=\"unit\"><directory>tests</directory></testsuite></testsuites>\n</phpunit>\n",
+    )
+    .unwrap();
+    // Xdebug's own log (collected by the acceptance workflow) shows where it connected.
+    let mut interpreter = wsl.interpreter("WSL Xdebug");
+    interpreter
+        .options
+        .push(rustphp_project::php::IniDirective::new(
+            "xdebug.log",
+            "/tmp/rustphp-wsl-xdebug-session.log",
+        ));
+    let name = save_interpreter(root, interpreter);
+    let mut app = debug_app(root);
+    app.settings_ui.php.project.debug.accept_external = true;
+    debug_script_through(&mut app, root, &name);
+    let commands = app
+        .run_panel
+        .sessions
+        .iter()
+        .map(|s| s.command_line.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        commands
+            .iter()
+            .any(|c| c.contains("wsl.exe") && c.contains(&wsl.distribution)),
+        "the script runs through wsl.exe in the distribution: {commands:?}"
+    );
+    eprintln!("WSL debug commands: {commands:?}");
+    debug_phpunit_through(&mut app, root, &name);
+    app.toggle_php_listening();
 }
 
 /// A copy of a framework skeleton (`env` or `~/.local/share/rustphp-tools/<default>`).

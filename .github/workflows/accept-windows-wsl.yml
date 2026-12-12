@@ -1,15 +1,68 @@
 name: accept-windows-wsl
-# Manual trigger only. Platform acceptance for the final verification stage;
-# dispatched by the owner with: gh workflow run accept-windows-wsl.yml --ref <branch>
+# Manual trigger only. WSL -> Windows Xdebug acceptance for the final verification
+# stage (qa/reverify/windows-wsl.md); dispatched by the owner with:
+#   gh workflow run accept-windows-wsl.yml --ref <branch>
 on:
   workflow_dispatch:
+    inputs:
+      wsl_version:
+        description: WSL version for the distribution (2 or 1)
+        default: '2'
 permissions:
   contents: read
 concurrency:
   group: accept-windows-wsl-${{ github.ref }}
   cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: '4'
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
 jobs:
   accept:
-    runs-on: ubuntu-24.04
+    runs-on: windows-2025
+    timeout-minutes: 150
     steps:
-      - run: echo "placeholder until the acceptance recipe lands"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: accept-windows-wsl
+          save-if: 'true'
+          cache-on-failure: true
+      - uses: Vampire/setup-wsl@v6
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: ${{ inputs.wsl_version }}
+          use-cache: 'false'
+      - name: Provision PHP and Xdebug in the distribution
+        shell: wsl-bash {0}
+        run: |
+          # The Windows checkout may carry CRLF line endings.
+          tr -d '\r' < "$(wslpath -u '${{ github.workspace }}')/scripts/qa/windows-wsl/provision-distribution.sh" > /tmp/provision.sh
+          bash /tmp/provision.sh > /tmp/provision.log 2>&1 || { cat /tmp/provision.log; exit 1; }
+          cat /tmp/provision.log
+      # Build before opening the listener so compile time is not part of the session.
+      - name: Build the gated test executable
+        run: cargo test --locked -p rustphp-ui --lib --no-run
+      - name: WSL to Windows debug acceptance
+        shell: pwsh
+        timeout-minutes: 30
+        env:
+          WSL_ACCEPTANCE_LOGS: ${{ runner.temp }}\wsl-acceptance-logs
+        run: scripts/qa/windows-wsl/run-acceptance.ps1 -Distribution Ubuntu-24.04
+      - name: Distribution-side logs
+        if: always()
+        timeout-minutes: 3
+        shell: cmd
+        run: |
+          if not exist "%RUNNER_TEMP%\wsl-acceptance-logs" mkdir "%RUNNER_TEMP%\wsl-acceptance-logs"
+          wsl.exe --distribution Ubuntu-24.04 --exec cat /tmp/provision.log < NUL > "%RUNNER_TEMP%\wsl-acceptance-logs\provision.log" 2>&1
+          wsl.exe --distribution Ubuntu-24.04 --exec sh -c "cat /tmp/rustphp-wsl-xdebug*.log" < NUL > "%RUNNER_TEMP%\wsl-acceptance-logs\xdebug.log" 2>&1
+          exit /b 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wsl-acceptance-logs
+          path: ${{ runner.temp }}\wsl-acceptance-logs
