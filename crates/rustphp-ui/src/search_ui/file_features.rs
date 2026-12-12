@@ -45,8 +45,7 @@ impl FindInFiles {
     pub fn set_named_scopes(&mut self, scopes: Vec<(String, Vec<PathBuf>)>) {
         self.features.named_scopes = scopes;
     }
-    pub fn set_extra_sources(&mut self, changed: Vec<PathBuf>, libraries: Vec<PathBuf>) {
-        self.features.changed_files = changed;
+    pub fn set_library_roots(&mut self, libraries: Vec<PathBuf>) {
         self.features.library_roots = libraries;
     }
     pub fn snapshot(&self, title: String) -> SavedSearch {

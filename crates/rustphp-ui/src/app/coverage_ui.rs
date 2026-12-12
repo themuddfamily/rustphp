@@ -2,24 +2,14 @@
 use super::*;
 impl IdeApp {
     pub(super) fn configure_coverage(&mut self) {
-        let changed = self
+        let root_changed = self
             .coverage_panel
-            .set_root(self.project.as_ref().map(|project| project.root.clone()))
-            || self.coverage_panel.settings != self.settings.coverage;
+            .set_root(self.project.as_ref().map(|project| project.root.clone()));
+        let changed = root_changed || self.coverage_panel.settings != self.settings.coverage;
         self.coverage_panel.settings = self.settings.coverage.clone();
         self.coverage_panel.branch = self.settings.coverage.branch;
-        self.coverage_panel.modified_files = self
-            .project
-            .as_ref()
-            .map(|project| project.tree.vcs_status.keys().cloned().collect())
-            .unwrap_or_default();
-        for tab in &self.tabs {
-            if tab.state.doc.is_modified() {
-                if let Some(path) = &tab.state.path {
-                    self.coverage_panel.modified_files.insert(path.clone());
-                }
-            }
-        }
+        // Paths with a VCS status and modified buffers, per status snapshot.
+        self.sync_coverage_modified_files(root_changed);
         if changed {
             self.coverage_project_badges();
         }
