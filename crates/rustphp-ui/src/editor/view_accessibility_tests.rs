@@ -64,7 +64,7 @@ fn frame(
 }
 
 #[test]
-fn focused_unicode_editor_announces_real_keyboard_selection_without_editing() {
+fn focused_unicode_editor_exposes_real_keyboard_selection_without_editing() {
     let ctx = context();
     let mut state = EditorState::from_text("α😀x", Language::Python);
     let mut view = EditorView::new(egui::Id::new("accessible-editor"));
@@ -97,16 +97,26 @@ fn focused_unicode_editor_announces_real_keyboard_selection_without_editing() {
         .iter()
         .find(|(id, _)| *id == view.id.accesskit_id())
         .expect("actual editor owner");
-    assert_eq!(editor.1.role(), egui::accesskit::Role::Group);
+    assert_eq!(editor.1.role(), egui::accesskit::Role::MultilineTextInput);
+    assert!(!editor.1.is_read_only());
     assert!(editor.1.children().contains(&node.0));
     assert_eq!(node.1.role(), egui::accesskit::Role::Status);
     assert_eq!(node.1.live(), Some(egui::accesskit::Live::Polite));
-    assert!(node.1.label().unwrap().contains("Line 1, column 2"));
-    assert!(node
-        .1
-        .label()
-        .unwrap()
-        .contains("Selection from line 1, column 1"));
+    // The selection is the text control's own; the live region keeps the
+    // position it announced when the editor took the focus (a move within
+    // the line is read by the screen reader, not announced again).
+    assert_eq!(node.1.label(), Some("Line 1, column 1"));
+    let (doc, runs) = text_runs(&update, &view);
+    let selection = doc.text_selection().expect("text selection");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        (selection.anchor.node, selection.anchor.character_index),
+        (doc.children()[0], 0)
+    );
+    assert_eq!(
+        (selection.focus.node, selection.focus.character_index),
+        (doc.children()[0], 1)
+    );
     assert_eq!(state.doc.text(), "α😀x");
     assert!(!state.doc.can_undo());
 }
@@ -118,29 +128,30 @@ fn huge_unicode_line_announcement_is_bounded() {
     assert!(text.contains("😀"));
 }
 
+/// The editor's text-control node (its children reduced to the text runs)
+/// and the runs in document order.
 fn text_runs(
     update: &egui::accesskit::TreeUpdate,
     view: &EditorView,
 ) -> (egui::accesskit::Node, Vec<egui::accesskit::Node>) {
-    let doc_id = view.id.with("a11y-text").accesskit_id();
-    let doc = update
+    let mut doc = update
         .nodes
         .iter()
-        .find(|(id, _)| *id == doc_id)
+        .find(|(id, _)| *id == view.id.accesskit_id())
         .map(|(_, n)| n.clone())
-        .expect("editor text document");
-    let runs = doc
+        .expect("editor text control");
+    let (ids, runs): (Vec<_>, Vec<_>) = doc
         .children()
         .iter()
-        .map(|c| {
+        .filter_map(|c| {
             update
                 .nodes
                 .iter()
-                .find(|(id, _)| id == c)
-                .map(|(_, n)| n.clone())
-                .expect("text run node")
+                .find(|(id, n)| id == c && n.role() == egui::accesskit::Role::TextRun)
+                .map(|(id, n)| (*id, n.clone()))
         })
-        .collect();
+        .unzip();
+    doc.set_children(ids);
     (doc, runs)
 }
 
@@ -181,12 +192,10 @@ fn editor_exposes_php_text_runs_with_caret_selection_under_the_editor() {
         .iter()
         .find(|(id, _)| *id == view.id.accesskit_id())
         .expect("editor");
-    let doc_id = view.id.with("a11y-text").accesskit_id();
-    assert!(editor.1.children().contains(&doc_id));
+    assert_eq!(editor.1.role(), egui::accesskit::Role::MultilineTextInput);
     let (doc, runs) = text_runs(&update, &view);
-    assert_eq!(doc.role(), egui::accesskit::Role::Document);
-    assert!(doc.is_read_only());
-    assert!(doc.label().unwrap().contains("lines 1 to 6 of 6"));
+    assert!(!doc.is_read_only());
+    assert!(doc.supports_action(egui::accesskit::Action::SetTextSelection));
     let text: String = runs.iter().map(|r| r.value().unwrap()).collect();
     assert_eq!(text, src);
     for r in &runs {
@@ -218,7 +227,7 @@ fn editor_exposes_php_text_runs_with_caret_selection_under_the_editor() {
         sel.focus.character_index,
         "function greet(string $name): string".chars().count()
     );
-    // The editor keeps focus; the document is not focusable.
+    // The focused node is the text control itself.
     assert!(!doc.is_hidden());
     assert_eq!(update.focus, view.id.accesskit_id());
 }
@@ -413,4 +422,178 @@ fn visible_text_runs_carry_screen_bounds_that_follow_scrolling() {
         .unwrap();
     assert!((now.x0 - first.x0).abs() < 0.5);
     assert!(now.y0 <= first.y0 + 25.0);
+}
+
+fn announcement(update: &egui::accesskit::TreeUpdate, view: &EditorView) -> String {
+    update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == view.id.with("announcement").accesskit_id())
+        .and_then(|(_, n)| n.label().map(str::to_string))
+        .expect("live region")
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn typing_changes_the_text_control_and_leaves_the_live_region_alone() {
+    let ctx = context();
+    let mut state = EditorState::from_text("<?php\n\n", Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-typing"));
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let before = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.1,
+        Default::default(),
+        vec![key(egui::Key::ArrowDown)],
+    );
+    let said = announcement(&before, &view);
+    assert_eq!(said, "Line 1, column 1");
+    let (_, runs) = text_runs(&before, &view);
+    assert_eq!(runs[1].value(), Some("\n"));
+    let after = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.2,
+        Default::default(),
+        vec![egui::Event::Text("e".into())],
+    );
+    assert_eq!(state.doc.text(), "<?php\ne\n");
+    // The inserted character is in the control's text, with the caret after
+    // it: what a screen reader echoes. Nothing new is announced.
+    let (doc, runs) = text_runs(&after, &view);
+    assert_eq!(runs[1].value(), Some("e\n"));
+    let selection = doc.text_selection().unwrap();
+    assert_eq!(
+        (selection.focus.node, selection.focus.character_index),
+        (doc.children()[1], 1)
+    );
+    assert_eq!(announcement(&after, &view), said);
+}
+
+#[test]
+fn caret_jumps_and_caret_modes_are_announced() {
+    let ctx = context();
+    let source: String = (0..60).map(|i| format!("$v{i} = {i};\n")).collect();
+    let mut state = EditorState::from_text(&source, Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-jump"));
+    let first = frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    assert_eq!(announcement(&first, &view), "Line 1, column 1");
+    let caret = |line: u32| Caret {
+        sel: rustphp_text::Selection::caret(state_offset(&source, line)),
+        goal_column: None,
+    };
+    state.set_carets(vec![caret(1)]);
+    let adjacent = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
+    assert_eq!(announcement(&adjacent, &view), "Line 1, column 1");
+    state.set_carets(vec![caret(40)]);
+    let jumped = frame(&ctx, &mut state, &mut view, 0.2, Default::default(), vec![]);
+    assert_eq!(announcement(&jumped, &view), "Line 41, column 1");
+    state.set_carets(vec![caret(40), caret(41)]);
+    let several = frame(&ctx, &mut state, &mut view, 0.3, Default::default(), vec![]);
+    assert_eq!(announcement(&several, &view), "Line 41, column 1. 2 carets");
+}
+
+/// The offset of the start of `line` in `source` (ASCII lines).
+fn state_offset(source: &str, line: u32) -> rustphp_text::TextSize {
+    let offset: usize = source
+        .split_inclusive('\n')
+        .take(line as usize)
+        .map(str::len)
+        .sum();
+    rustphp_text::TextSize::from(offset as u32)
+}
+
+#[test]
+fn assistive_technology_sets_the_caret_and_selection() {
+    let ctx = context();
+    let mut state = EditorState::from_text("<?php\nconst VALUE = 42;\n", Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-set-selection"));
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let update = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
+    let (doc, _) = text_runs(&update, &view);
+    let line2 = doc.children()[1];
+    let request = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::SetTextSelection,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: view.id.accesskit_id(),
+        data: Some(egui::accesskit::ActionData::SetTextSelection(
+            egui::accesskit::TextSelection {
+                anchor: egui::accesskit::TextPosition {
+                    node: line2,
+                    character_index: 6,
+                },
+                focus: egui::accesskit::TextPosition {
+                    node: line2,
+                    character_index: 11,
+                },
+            },
+        )),
+    });
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.2,
+        Default::default(),
+        vec![request],
+    );
+    let selection = state.primary().sel;
+    let text = state.doc.text();
+    let chars: Vec<char> = text.chars().collect();
+    let selected: String = chars
+        [u32::from(selection.anchor) as usize..u32::from(selection.head) as usize]
+        .iter()
+        .collect();
+    assert_eq!(selected, "VALUE");
+    assert_eq!(state.doc.text(), "<?php\nconst VALUE = 42;\n");
+}
+
+#[test]
+fn the_text_window_holds_still_while_it_covers_the_view() {
+    let ctx = context();
+    let source: String = (0..2_000).map(|i| format!("$v{i} = {i};\n")).collect();
+    let mut state = EditorState::from_text(&source, Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-window"));
+    let wheel = |delta: f32| {
+        vec![
+            egui::Event::PointerMoved(Pos2::new(300.0, 150.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, delta),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let top = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
+    let (_, runs_top) = text_runs(&top, &view);
+    frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.2,
+        Default::default(),
+        wheel(-200.0),
+    );
+    let scrolled = frame(&ctx, &mut state, &mut view, 0.3, Default::default(), vec![]);
+    assert!(view.visible_lines.expect("visible").0 > 3);
+    let (_, runs_scrolled) = text_runs(&scrolled, &view);
+    // A short scroll stays inside the exposed margin: the same lines are exposed.
+    let text = |runs: &[egui::accesskit::Node]| -> String {
+        runs.iter().map(|r| r.value().unwrap()).collect()
+    };
+    assert_eq!(text(&runs_top), text(&runs_scrolled));
 }
