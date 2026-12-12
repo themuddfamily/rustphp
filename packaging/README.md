@@ -336,6 +336,19 @@ and `qlmanage` ship with macOS. `create-dmg` (`brew install create-dmg`) and `rs
 (`brew install librsvg`) are optional. To distribute beyond your own machines, you also need
 an Apple Developer ID.
 
+macOS has no ODBC driver manager, and the mandatory database backend links `libodbc`. Build
+the one that the app bundles first (pinned unixODBC source, its own libltdl, both
+architectures with `--universal`), and point the linker and the bundler at it:
+
+```sh
+packaging/macos/build-unixodbc.sh --universal   # target/macos-unixodbc/{lib,include,licenses}
+export LIBRARY_PATH="$PWD/target/macos-unixodbc/lib" RUSTPHP_MACOS_DYLIB_DIR="$PWD/target/macos-unixodbc"
+```
+
+Without `RUSTPHP_MACOS_DYLIB_DIR`, `build-app.sh` bundles the libraries from the paths the
+linker recorded (Homebrew's `unixodbc` and `libtool`, one architecture only, so not with
+`--universal`) and reminds you to add their licences.
+
 ```sh
 packaging/macos/build-app.sh                    # cargo build, RustPHP.app, RustPHP-<version>-arm64.dmg
 packaging/macos/build-app.sh --universal        # arm64 + x86_64 merged with lipo
@@ -348,6 +361,11 @@ CODESIGN_IDENTITY="Developer ID Application: Example (TEAMID)" NOTARY_PROFILE=ru
 
 - `Contents/MacOS/rustphp` and `Contents/PkgInfo`;
 - `Contents/bin/rustphp` and `Contents/bin/pstorm`, launcher scripts to link onto `PATH`;
+- `Contents/Frameworks/libodbc.2.dylib` (and any other non-system library the binary loads),
+  loaded through `@executable_path/../Frameworks`, so the app starts on a Mac without
+  Homebrew; its licence and source reference are in `Contents/Resources/licenses`. Driver
+  and data-source configuration is read from Homebrew's location for the running
+  architecture (`/opt/homebrew/etc` or `/usr/local/etc`; `ODBCSYSINI`/`ODBCINI` override it);
 - `Contents/Info.plist`: bundle id `dev.rustphp.RustPHP` (or `$BUNDLE_ID`), the version from
   `Cargo.toml`, the Developer Tools category, Retina support, automatic graphics switching
   and a minimum of macOS 11;

@@ -92,12 +92,21 @@ jobs:
           if-no-files-found: error
   macos:
     if: ${{ false }}
-    runs-on: macos-14
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # macOS has no ODBC driver manager: the bundled one is built for both architectures.
+      # The same recipe is exercised by accept-macos-pack.yml.
+      - name: unixODBC (universal)
+        run: |
+          packaging/macos/build-unixodbc.sh --universal --prefix "$PWD/target/macos-unixodbc"
+          echo "LIBRARY_PATH=$PWD/target/macos-unixodbc/lib" >> "$GITHUB_ENV"
+          echo "RUSTPHP_MACOS_DYLIB_DIR=$PWD/target/macos-unixodbc" >> "$GITHUB_ENV"
       - name: Universal bundle and DMG
         run: packaging/macos/build-app.sh --universal
       # Signing/notary credentials are injected only by an authorized release operator.
