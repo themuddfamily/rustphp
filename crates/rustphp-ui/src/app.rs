@@ -131,6 +131,7 @@ mod console_exec;
 mod conversion_ui;
 mod copy_reference_paths;
 mod copyright_ui;
+mod changed_files;
 mod coverage_ui;
 mod csv_table;
 #[cfg(test)]
@@ -1126,6 +1127,8 @@ pub struct IdeApp {
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
+    /// Changed files for Find in Files and coverage, per VCS status snapshot.
+    changed_files: changed_files::ChangedFiles,
     profiler_panel: ProfilerPanel,
     concurrency_panel: ConcurrencyPanel,
     http_panel: HttpPanel,
@@ -1509,6 +1512,7 @@ impl IdeApp {
             hierarchy_panel: HierarchyPanel::default(),
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
+            changed_files: Default::default(),
             profiler_panel: ProfilerPanel::default(),
             concurrency_panel: ConcurrencyPanel::default(),
             http_panel: HttpPanel::default(),
@@ -14291,34 +14295,7 @@ impl eframe::App for IdeApp {
                 .as_ref()
                 .map(|p| p.tree.excluded.iter().cloned().collect())
                 .unwrap_or_default();
-            let mut changed: Vec<PathBuf> = self
-                .project
-                .as_ref()
-                .map(|project| {
-                    project
-                        .tree
-                        .vcs_status
-                        .iter()
-                        .filter(|(_, status)| {
-                            !matches!(
-                                status,
-                                rustphp_vcs::FileStatus::Unmodified
-                                    | rustphp_vcs::FileStatus::Deleted
-                                    | rustphp_vcs::FileStatus::Ignored
-                            )
-                        })
-                        .map(|(path, _)| path.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-            changed.extend(
-                self.tabs
-                    .iter()
-                    .filter(|tab| tab.state.doc.is_modified())
-                    .filter_map(|tab| tab.state.path.clone()),
-            );
-            changed.sort();
-            changed.dedup();
+            self.sync_search_changed_files();
             #[cfg(feature = "python")]
             let libraries = self
                 .project
@@ -14337,7 +14314,7 @@ impl eframe::App for IdeApp {
                 .unwrap_or_default();
             #[cfg(not(feature = "python"))]
             let libraries = Vec::new();
-            self.find_in_files.set_extra_sources(changed, libraries);
+            self.find_in_files.set_library_roots(libraries);
             self.refresh_find_scope_filters();
             let tabs = &self.tabs;
             let buffer_text = |p: &Path| Self::buffer_text(tabs, p);
