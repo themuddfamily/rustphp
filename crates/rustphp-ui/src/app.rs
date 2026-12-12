@@ -13921,10 +13921,13 @@ impl eframe::App for IdeApp {
         // Before shortcuts: modal certificate / master-password prompts own the keyboard.
         self.netsec_tick(&ctx);
         self.layout_frame_start(&ctx);
+        crate::performance_trace::phase("frame_start");
         self.global_shortcuts(ui);
+        crate::performance_trace::phase("global_shortcuts");
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
         self.poll_background(&ctx);
+        crate::performance_trace::phase("poll_background");
         self.poll_data_files(&ctx);
         self.poll_remote_xdebug_snapshot(&ctx);
         self.poll_dotenv_references(&ctx);
