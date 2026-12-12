@@ -2,7 +2,25 @@
 
 Setup: release builds on WSL2, `nice -n 10`. GUI runs use `scripts/smoke.sh` (private Xvfb,
 llvmpipe software rendering) via `driver.py --cores 2 --workers 2`; page cache warm.
-Not measured: hardware GPU, Windows, macOS.
+Not measured in this section: hardware GPU, Windows, macOS (later sections add them).
+
+## Windows 2026-12-12 (GitHub-hosted windows-2025 runner, software renderer)
+
+Release build on `windows-2025` runners (4 logical CPUs = 2 cores, 16 GB, no GPU), IDE confined to two logical CPUs,
+Mesa llvmpipe as OpenGL (the runner has only GDI OpenGL 1.1). Driver: `scripts/qa/windows-perf-a11y/perf_windows.py`
+(same workload, script and evaluator as `driver.py`). Details, run ids and findings: `qa/reverify/windows-perf-a11y.md`.
+
+| Check (target) | native10k (two plans, 6 runs) | memory100k (two plans, 4 runs) |
+|---|---|---|
+| Typing p95 (< 16 ms) | 7.6–10.9 ms in 4 runs ✔, 21.9 ms in one ✘, one run invalid (9 samples) | 23.5–42.7 ms ✘ (median 7 ms; index publication frames) |
+| Completion popup p95 (< 100 ms) | 67.6–91.1 ms ✔ | 41.6 / 47.2 ms ✔ (EPYC), 103.1 / 107.5 ms ✘ (Xeon) |
+| Cancellation p95 (< 100 ms, extended runs) | 6.2 / 8.3 ms, 34 / 29 samples ✔ | 3.5 / 7.9 ms, 10 / 21 samples ✔ |
+| Peak working set (< 1 GB) | 260–266 MB ✔ | 651–655 MB ✔ |
+| Cold start (< 2 s) | 236–609 ms ✔ | 305–1,248 ms ✔ |
+
+Functional checks (watcher, Power Save, Invalidate Caches, indexing, virtualization, identity) pass in every run.
+A per-frame clone and sort of every changed file (375–425 ms frames with 10,000 untracked files on Windows) was found
+and fixed. Not measured: real Windows hardware, hardware GPU, macOS.
 
 ## Quiet-machine recheck 2026-11-29 (GPU vs software, load 2.8–4.7)
 
