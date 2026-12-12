@@ -167,20 +167,6 @@ fn read_meta(node: &PhpSyntaxNode) -> Meta {
     meta.removed = until
         .or_else(|| to.and_then(|(major, minor)| minor.checked_add(1).map(|next| (major, next))))
         .or(meta.removed);
-    for group in ast::children::<ast::AttributeGroup>(node) {
-        for attr in group.attributes() {
-            if attribute_name(&attr) == "Deprecated" {
-                meta.deprecated =
-                    Some(attribute_arg(&attr, "since").and_then(|v| parse_version(&v)));
-                if let Some(reason) = attribute_arg(&attr, "message")
-                    .or_else(|| attribute_arg(&attr, "reason"))
-                    .or_else(|| attribute_arg(&attr, "#0"))
-                {
-                    meta.reason = Some(reason.trim_matches(['\'', '"']).to_owned());
-                }
-            }
-        }
-    }
     meta
 }
 
@@ -715,7 +701,9 @@ function old() {}
         let meta = read_meta(&decl);
         assert_eq!(meta.since, Some((8, 1)));
         assert_eq!(meta.removed, Some((8, 4)));
-        assert_eq!(meta.deprecated, Some(Some((8, 2))));
-        assert_eq!(meta.reason.as_deref(), Some("Use replacement"));
+        // Attribute deprecation is resolved by semantic::deprecation, which
+        // distinguishes native PHP's descriptive since value from a threshold.
+        assert_eq!(meta.deprecated, None);
+        assert_eq!(meta.reason, None);
     }
 }
