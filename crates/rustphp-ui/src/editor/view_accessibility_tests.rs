@@ -5,6 +5,8 @@ fn context() -> egui::Context {
     let ctx = egui::Context::default();
     crate::theme::install_fonts(&ctx);
     ctx.enable_accesskit();
+    // The text-control shape on every platform (macOS defaults to the group).
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("a11y-editor-native"), true));
     ctx
 }
 fn frame(
@@ -601,4 +603,45 @@ fn the_text_window_holds_still_while_it_covers_the_view() {
         runs.iter().map(|r| r.value().unwrap()).collect()
     };
     assert_eq!(text(&runs_top), text(&runs_scrolled));
+}
+
+#[test]
+fn group_shaped_editor_announces_every_caret_move_and_keeps_a_document_child() {
+    let ctx = context();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("a11y-editor-native"), false));
+    let mut state = EditorState::from_text("<?php\nconst VALUE = 42;\n", Language::Php);
+    let mut view = EditorView::new(egui::Id::new("accessible-group"));
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let update = frame(
+        &ctx,
+        &mut state,
+        &mut view,
+        0.1,
+        Default::default(),
+        vec![key(egui::Key::ArrowDown)],
+    );
+    assert_single_parents(&update);
+    let node = |id: egui::Id| {
+        update
+            .nodes
+            .iter()
+            .find(|(n, _)| *n == id.accesskit_id())
+            .map(|(_, n)| n.clone())
+    };
+    let editor = node(view.id).expect("editor");
+    assert_eq!(editor.role(), egui::accesskit::Role::Group);
+    assert!(editor.text_selection().is_none());
+    assert_eq!(
+        announcement(&update, &view),
+        "Line 2, column 1. Editable. 1 caret. Line context: const VALUE = 42;"
+    );
+    let doc = node(view.id.with("a11y-text")).expect("document child");
+    assert_eq!(doc.role(), egui::accesskit::Role::Document);
+    assert!(doc.is_read_only());
+    assert!(doc.label().unwrap().contains("lines 1 to 3 of 3"));
+    assert!(editor
+        .children()
+        .contains(&view.id.with("a11y-text").accesskit_id()));
+    assert_eq!(doc.children().len(), 3);
+    assert!(doc.text_selection().is_some());
 }

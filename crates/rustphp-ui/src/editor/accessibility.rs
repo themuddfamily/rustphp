@@ -13,6 +13,12 @@
 //! when the editor takes the focus, when the caret jumps more than one line,
 //! and when a state the text control cannot express changes (several carets,
 //! column selection mode, a virtual column).
+//!
+//! macOS keeps the earlier shape for now ([`native_text_control`]): the editor
+//! is a group that announces every caret move with its line context, and the
+//! text runs hang off a read-only Document child. On a hosted runner VoiceOver
+//! read a focused editor text area's contents but not its caret moves, so the
+//! text control would have taken the spoken caret away there.
 use super::EditorState;
 use egui::accesskit::{Node, Role, TextPosition, TextSelection};
 use std::sync::Arc;
@@ -38,6 +44,60 @@ pub(crate) struct LineGeometry {
     /// row (no tabs, inlay hints, bidi reordering or wrapping): characters can
     /// then be placed exactly. `None` places runs on the whole line.
     pub columns: Option<Vec<f32>>,
+}
+
+/// Whether the editor is exposed as an editable text control (see the module
+/// docs). Tests choose through the context so that both shapes are covered on
+/// every platform.
+pub(crate) fn native_text_control(ctx: &egui::Context) -> bool {
+    #[cfg(test)]
+    if let Some(native) = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("a11y-editor-native"))) {
+        return native;
+    }
+    let _ = ctx;
+    !cfg!(target_os = "macos")
+}
+
+/// The full caret announcement of the group-shaped editor: position, modes
+/// and the text around the caret.
+pub(crate) fn status(state: &EditorState) -> String {
+    let caret = state.primary();
+    let pos = state.doc.offset_to_position(caret.head());
+    let line = state.doc.line_slice(pos.line as usize);
+    let start = (pos.column as usize)
+        .saturating_sub(80)
+        .min(line.len_chars());
+    let end = (start + 160).min(line.len_chars());
+    let context: String = line.slice(start..end).chars().collect();
+    let mut text = format!(
+        "Line {}, column {}. {}. {} caret{}. Line context: {}",
+        pos.line + 1,
+        pos.column + 1,
+        if state.doc.is_read_only() {
+            "Read only"
+        } else {
+            "Editable"
+        },
+        state.carets.len(),
+        if state.carets.len() == 1 { "" } else { "s" },
+        context
+    );
+    if caret.sel.anchor != caret.sel.head {
+        let anchor = state.doc.offset_to_position(caret.sel.anchor);
+        text.push_str(&format!(
+            ". Selection from line {}, column {}",
+            anchor.line + 1,
+            anchor.column + 1
+        ));
+    }
+    if state.column_mode {
+        text.push_str(". Column selection mode");
+    }
+    let virtual_head = state.virtual_caret(0).head;
+    if virtual_head.column > pos.column {
+        text.push_str(&format!(". Virtual column {}", virtual_head.column + 1));
+    }
+    text
 }
 
 /// The position announcement of a focused editor: what the text control
@@ -130,22 +190,35 @@ pub(crate) fn editor(
             format!("Source editor: {name}"),
         )
     });
+    let native = native_text_control(&resp.ctx);
     resp.ctx.accesskit_node_builder(resp.id, |node| {
-        // No description: one that names the caret position changes when the
-        // editor loses the focus, and Orca then speaks it over the widget
-        // that took the focus. The text and the caret are the control's own.
-        node.set_role(Role::MultilineTextInput);
+        if native {
+            // No description: one that names the caret position changes when
+            // the editor loses the focus, and Orca then speaks it over the
+            // widget that took the focus. The text and the caret are the
+            // control's own.
+            node.set_role(Role::MultilineTextInput);
+        } else {
+            node.set_role(Role::Group);
+            // While focused, the live region speaks every caret move; a
+            // description changing in step would be spoken as well.
+            if !focused {
+                node.set_description(status(state));
+            }
+        }
         if state.doc.is_read_only() {
             node.set_read_only();
         }
     });
-    text(resp, state, visible, geometry);
-    if focused {
+    text(resp, state, &name, native, visible, geometry);
+    if !focused {
+        resp.ctx
+            .data_mut(|d| d.remove_temp::<Announced>(resp.id.with("a11y-announced")));
+    } else if native {
         let text = focused_announcement(&resp.ctx, resp.id, state);
         crate::a11y::announce(&resp.ctx, resp.id, &text);
     } else {
-        resp.ctx
-            .data_mut(|d| d.remove_temp::<Announced>(resp.id.with("a11y-announced")));
+        crate::a11y::announce(&resp.ctx, resp.id, &status(state));
     }
 }
 
@@ -392,6 +465,9 @@ fn held_window(
 /// text navigation) to the editor. Positions name text runs of the window
 /// last exposed; a request for a superseded document version is dropped.
 pub(crate) fn apply_action_requests(resp: &egui::Response, state: &mut EditorState) {
+    if !native_text_control(&resp.ctx) {
+        return;
+    }
     let requests: Vec<TextSelection> = resp.ctx.input(|i| {
         i.accesskit_action_requests(resp.id, egui::accesskit::Action::SetTextSelection)
             .filter_map(|request| match &request.data {
@@ -448,6 +524,8 @@ fn document_position(
 fn text(
     resp: &egui::Response,
     state: &EditorState,
+    name: &str,
+    native: bool,
     visible: Option<(usize, usize)>,
     geometry: &[LineGeometry],
 ) {
@@ -514,9 +592,35 @@ fn text(
             });
         }
     }
-    ctx.accesskit_node_builder(resp.id, |node| {
+    if native {
+        ctx.accesskit_node_builder(resp.id, |node| {
+            node.set_text_selection(selection);
+            node.add_action(egui::accesskit::Action::SetTextSelection);
+        });
+        crate::a11y::adopt(ctx, resp.id, &runs);
+        return;
+    }
+    // The group-shaped editor: a read-only Document child owns the runs. It
+    // is never focused, so caret moves are not spoken twice.
+    let doc_id = resp.id.with("a11y-text");
+    let rect = resp.rect;
+    ctx.accesskit_node_builder(doc_id, |node| {
+        node.set_role(Role::Document);
+        node.set_label(format!(
+            "Text of {name}, lines {} to {} of {}",
+            first + 1,
+            last + 1,
+            state.doc.line_count().max(1)
+        ));
+        node.set_read_only();
         node.set_text_selection(selection);
-        node.add_action(egui::accesskit::Action::SetTextSelection);
+        node.set_bounds(egui::accesskit::Rect {
+            x0: rect.min.x as f64,
+            y0: rect.min.y as f64,
+            x1: rect.max.x as f64,
+            y1: rect.max.y as f64,
+        });
     });
-    crate::a11y::adopt(ctx, resp.id, &runs);
+    crate::a11y::adopt(ctx, doc_id, &runs);
+    crate::a11y::adopt(ctx, resp.id, &[doc_id]);
 }

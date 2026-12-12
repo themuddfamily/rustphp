@@ -399,16 +399,13 @@ def main():
 
         step("startup: window announced", settle=3, expect=[r"rustphp"], speech_required=False)
         step("focus editor", ["escape"], expect=[], expect_focus=[r"source editor: main\.php"])
-        # The editor is an editable text area (AXTextArea): VoiceOver reads
-        # the line, character or word the caret moved to itself.
-        step("caret: next line read", ["cmd+home", "down"], expect=[r"function greet"])
-        step("caret: previous line read", ["up"], expect=[r"php"])
-        step("caret: character moves", ["end", "left"], expect=[r"^\W*p\W*$|\bp\b"])
-        step("caret: jump announces the position", ["cmd+end"], expect=[r"line \d+, column \d+"])
-        step("type into editor", ["return"], text="echo 1", settle=3, expect=[r"^\W*[echo1]\W*$|echo"])
+        step("caret: next line read", ["cmd+home", "down"], expect=[r"line 2.*function greet"])
+        step("caret: previous line read", ["up"], expect=[r"line 1.*php"])
+        step("caret: character moves", ["end", "left"], expect=[r"column 5"])
+        step("type into editor", ["cmd+end", "return"], text="echo 1", settle=3, expect=[r"line context: e"])
         # The pause lets VoiceOver finish the line above: the phrase log only
         # records changes, and the typed line was the last phrase already.
-        step("line read after typing", ["up", "sleep:1.5", "down"], expect=[r"echo 1"])
+        step("line read after typing", ["up", "sleep:1.5", "down"], expect=[r"line 8", r"line context: echo 1"])
         step("Option+1 focuses Project tree", ["opt+1"], expect=[r"main\.php|project"], expect_focus=[r"main\.php|project"])
         step("tree: Down announces next row", ["down"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
         step("tree: Up announces previous row", ["up"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
