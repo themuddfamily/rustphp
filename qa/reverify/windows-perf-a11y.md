@@ -117,7 +117,8 @@ exposed for command roles only; with it on every node NVDA repeated the context-
 
 Branch fix/a11y-editor-edit-control: the editor is a UIA Edit control with the Text pattern on the focused element
 (text runs and selection on the editor node, `SetTextSelection` supported), not a group with a Document child.
-Run 49011918244 (NVDA 2026.3.2, binary built by run 49005479191 at 20551a387): 192/192 steps.
+Run 49011918244 (NVDA 2026.3.2, binary built by run 49005479191 at 20551a387): 192/192 steps; repeated on the final
+code (run 49013889050 at 2c493940c): 192/192.
 
 | Area | NVDA speech |
 |---|---|

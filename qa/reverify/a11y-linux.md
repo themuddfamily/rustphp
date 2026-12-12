@@ -172,3 +172,4 @@ separate read-only Document child and the per-move caret announcements are gone.
 
 One earlier attempt failed the Appearance combo name/value steps and passed them on the next two runs (the known
 loaded-machine flake above).
+The final code (2c493940c) passes 65/65 again.
