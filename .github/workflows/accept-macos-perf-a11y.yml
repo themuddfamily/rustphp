@@ -111,7 +111,7 @@ jobs:
       - name: Enable VoiceOver AppleScript control
         continue-on-error: true
         run: |
-          npx --yes @guidepup/setup --ci || echo "guidepup setup failed; trying the manual switches"
+          npx --yes @guidepup/setup || echo "guidepup setup failed; trying the manual switches"
           defaults write com.apple.VoiceOver4/default SCREnableAppleScript -bool YES || true
           defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool YES || true
           sudo bash -c 'printf a > /private/var/db/Accessibility/.VoiceOverAppleScriptEnabled' || true

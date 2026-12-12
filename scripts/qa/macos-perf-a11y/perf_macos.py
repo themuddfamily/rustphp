@@ -68,6 +68,42 @@ def host():
                 runner=os.environ.get("ImageOS"), runner_image=os.environ.get("ImageVersion"))
 
 
+def phys_footprint(pid):
+    """Physical footprint (what Activity Monitor shows as Memory), from
+    proc_pid_rusage; psutil's USS needs task_for_pid rights we do not have."""
+    import ctypes
+    global _LIBPROC
+    try:
+        if _LIBPROC is None:
+            _LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        buffer = (ctypes.c_uint64 * 64)()
+        # RUSAGE_INFO_V4; after the 16-byte UUID the eighth 64-bit field is ri_phys_footprint.
+        if _LIBPROC.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(4), ctypes.byref(buffer)) != 0:
+            return 0
+        return int(buffer[2 + 7])
+    except (OSError, AttributeError):
+        return 0
+
+
+_LIBPROC = None
+
+
+def sweep_script(commands, edits):
+    """Replaces the cancellation phase by a finer interval sweep.
+
+    A superseded analysis needs an edit while the previous text's analysis
+    runs: 300 ms after an edit, for about 30 ms on this hardware. Script waits
+    carry their own frame time, so the wait is swept in 4 ms steps over
+    100..300 ms instead of the Linux script's 280..430 ms.
+    """
+    start, end = commands.index("mark cancellation"), commands.index("mark power-save-on")
+    phase = []
+    for step in range(edits):
+        wait = 0.10 + 0.004 * (step % 50)
+        phase += ["type x", f"wait {wait:g}", "key Backspace", f"wait {0.10 + 0.004 * ((step + 25) % 50):g}"]
+    return commands[:start + 1] + phase + commands[end:]
+
+
 def macos_script(commands):
     """Shortcuts are bound to the platform's primary modifier: Command here."""
     out = []
@@ -79,13 +115,16 @@ def macos_script(commands):
     return out
 
 
-def run_once(args, stage, output, seconds, cancellation_edits):
+def run_once(args, stage, output, seconds, cancellation_edits, sweep=False):
     import psutil
     delay, deadline = driver.native_contract(seconds, "gpu")
     binary = args.binary.resolve()
     binary_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
     project, active, script, inventory, marks = driver.prepare(output, stage, args.step_scale, cancellation_edits)
-    script.write_text("\n".join(macos_script(script.read_text().splitlines())) + "\n")
+    commands = macos_script(script.read_text().splitlines())
+    if sweep:
+        commands = sweep_script(commands, cancellation_edits)
+    script.write_text("\n".join(commands) + "\n")
     env = os.environ.copy()
     env.update(RAYON_NUM_THREADS="2", RUSTPHP_BACKGROUND_THREADS=str(args.workers))
     for key, directory in (("RUSTPHP_CONFIG_DIR", "config"), ("RUSTPHP_SYSTEM_DIR", "system"), ("RUSTPHP_LOG_DIR", "logs")):
@@ -106,7 +145,7 @@ def run_once(args, stage, output, seconds, cancellation_edits):
                     caps={"RAYON_NUM_THREADS": "2", "RUSTPHP_BACKGROUND_THREADS": str(args.workers)},
                     memory_limit_bytes=args.memory_limit_bytes, peak_tree_rss_bytes=0, peak_app_rss_bytes=0,
                     peak_app_tree_rss_bytes=0, peak_app_footprint_bytes=0, app_pid=None, app_pid_verified=False, timed_out=False,
-                    inventory=inventory, script_steps=marks, step_scale=args.step_scale, cancellation_edits=cancellation_edits,
+                    inventory=inventory, script_steps=marks, step_scale=args.step_scale, cancellation_edits=cancellation_edits, cancellation_sweep=sweep,
                     binary_sha256=binary_sha, binary_path=str(binary), profile="release", roadmap_target_profile="release",
                     gui_route=ROUTE, native_timeout_seconds=seconds, screenshot_delay_seconds=delay,
                     screenshot_deadline_seconds=deadline, trace_max_rows=1_000_000, trace_count_only=["frame"], command=command)
@@ -132,10 +171,6 @@ def run_once(args, stage, output, seconds, cancellation_edits):
                     resident = handle.memory_info().rss
                     if tick % 10 == 1:
                         children = handle.children(recursive=True)
-                        try:
-                            metadata["peak_app_footprint_bytes"] = max(metadata["peak_app_footprint_bytes"], handle.memory_full_info().uss)
-                        except (psutil.Error, AttributeError):
-                            pass
                     tree = resident
                     for child in children:
                         try: tree += child.memory_info().rss
@@ -143,6 +178,7 @@ def run_once(args, stage, output, seconds, cancellation_edits):
                 except psutil.Error:
                     break
                 metadata["peak_app_rss_bytes"] = max(metadata["peak_app_rss_bytes"], resident)
+                metadata["peak_app_footprint_bytes"] = max(metadata["peak_app_footprint_bytes"], phys_footprint(process.pid))
                 metadata["peak_app_tree_rss_bytes"] = max(metadata["peak_app_tree_rss_bytes"], tree)
                 metadata["peak_tree_rss_bytes"] = metadata["peak_app_tree_rss_bytes"]
                 if not metadata["app_pid_verified"]:
@@ -264,7 +300,7 @@ def main():
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--step-scale", type=float, default=1.0)
     parser.add_argument("--memory-limit-bytes", type=int, default=1_000_000_000)
-    parser.add_argument("--extended-cancellation", action="store_true", help="one extra run per stage with 300 edits (cancellation samples)")
+    parser.add_argument("--extended-cancellation", action="store_true", help="one extra run per stage with a 300-edit fine interval sweep (cancellation samples)")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("macOS only; Linux uses qa/performance/driver.py")
@@ -278,13 +314,13 @@ def main():
         base = 90 if stage == "native10k" else 110
         plan = [(f"standard-{n + 1}", base, 30) for n in range(args.runs)]
         if args.extended_cancellation:
-            plan.append(("cancellation-300", 400, 300))
+            plan.append(("cancellation-sweep", 400, 300))
         for label, seconds, edits in plan:
             output = args.output / f"{stage}-{label}"
             output.mkdir()
             print(f"== {stage} {label} ({seconds}s budget)", flush=True)
             try:
-                result, metadata, rows = run_once(args, stage, output, seconds, edits)
+                result, metadata, rows = run_once(args, stage, output, seconds, edits, sweep=label == "cancellation-sweep")
                 row = digest(stage, label, result, metadata, rows)
             except Exception as error:  # evidence of the failure, then the next run
                 row = dict(stage=stage, run=label, status="error", error=repr(error), cold_start_ms=None, typing_p95_ms=None,
