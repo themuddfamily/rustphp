@@ -58,4 +58,9 @@ if [[ ! -d "$rdkafka" ]]; then
     mkdir -p "$rdkafka"
     fetch https://github.com/arnaud-lb/php-rdkafka.git 1686d4b78657fb678488afa6d27c92e1a73a186b "$rdkafka"
 fi
-python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$amqp" "$ast" "$msgpack" "$rdkafka" "$here/crates/rustphp-index/php-stubs"
+php74="${PHP74_SOURCE:-$work/php74}"
+if [[ ! -d "$php74" ]]; then
+    mkdir -p "$php74"
+    fetch https://github.com/php/php-src.git dca8d5565b947270a29f232bc54efd9df3b92b94 "$php74"
+fi
+python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$amqp" "$ast" "$msgpack" "$rdkafka" "$php74" "$here/crates/rustphp-index/php-stubs"

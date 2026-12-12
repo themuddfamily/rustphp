@@ -3,11 +3,16 @@ PHPStan php-8-stubs: https://github.com/phpstan/php-8-stubs
 Commit: d6bffbcc3afad4eb789240915e3690eefcc3e279
 Upstream extractor: extractor/extract.php; upstream .github/workflows/update.yml
 extracts official php/php-src PHP 8.0 through 8.6 branches. Declaration PHP files
-are unchanged, with Zend/main/CLI/CGI mapped under Core and ext/<name> under <name>.
+retain signatures, with independent historical/metadata corrections documented in
+PHP_HISTORICAL_PROVENANCE.json and RUSTPHP_CORE_DOCS_PROVENANCE.json, with Zend/main/CLI/CGI mapped under Core and ext/<name> under <name>.
 SAPI selector roots preserve previous catalog names: apache2handler -> apache,
 fpm -> fpm, phpdbg -> phpdbg, litespeed -> litespeed. These are SAPI selectors,
 not extension_loaded() module identifiers.
 Version attributes preserve availability, including unreleased PHP 8.6 symbols.
+Historical PHP source: php-7.4.33 at dca8d5565b947270a29f232bc54efd9df3b92b94.
+Canonical extension roots: spl -> SPL; reflection -> Reflection.
+Legacy global random functions retain always-on standard/random grouping;
+Random namespace classes remain in the random extension root.
 Official PHP source: https://github.com/php/php-src
 Tag: php-8.5.0; commit: 685e99655ae97c667950f7f7d176985958718f56
 Global constants: 3317, extracted from top-level .stub.php declarations;
@@ -33,4 +38,4 @@ CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
 copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.
 No declarations from the replaced reference-IDE stubs are inputs to this bundle.
 Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version 1.
-Bundle ID: php-src-v1-1994a782b0914c4def9c8ec6fd7b53f124dc76b6358ad9bd4b4b77950ea3ef75
+Bundle ID: php-src-v1-3522b180a8c67da34b9ab1d7657d2e55087b0695e1abc2c4fb64c97d49c14c56
