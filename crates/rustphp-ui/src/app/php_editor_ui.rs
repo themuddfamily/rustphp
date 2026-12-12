@@ -191,10 +191,12 @@ impl IdeApp {
             return;
         }
         self.php_plugin_inspections(i);
+        crate::performance_trace::phase("php_plugin_inspections");
         if let Some((start, text)) = self.tabs[i].state.last_paste.take() {
             self.php_after_paste(i, start, &text);
         }
         self.php_reader_provider(i, now);
+        crate::performance_trace::phase("php_reader");
         let native = self.settings.php_language_server.native_code_insight();
         let identity = self.tabs[i].state.doc.identity();
         let version = self.tabs[i].state.doc.version();
@@ -265,6 +267,7 @@ impl IdeApp {
                 self.tabs[i].state.inlay_hints = Vec::new();
             }
         }
+        crate::performance_trace::phase("php_hints");
         // Exit points / thrown exceptions at the caret.
         let caret = self.tabs[i].state.primary().head();
         let key = (identity, version, caret);
@@ -307,6 +310,7 @@ impl IdeApp {
                 None => {}
             }
         }
+        crate::performance_trace::phase("php_exit_points");
     }
 
     /// Ctrl+Shift+F7 in a PHP editor: sticky highlights of the usages of the

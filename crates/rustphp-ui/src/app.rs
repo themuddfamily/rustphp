@@ -3064,6 +3064,7 @@ impl IdeApp {
                 spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
             });
             self.php_inspections_tick(i, now, dictionary);
+            crate::performance_trace::phase("php_inspections_tick");
             if !blade {
                 self.php_editor_tick(i, now);
             }
@@ -14236,10 +14237,12 @@ impl eframe::App for IdeApp {
         // matching cached FileInfo and wait while that lifecycle catches up.
         let mut code_vision = std::mem::take(&mut self.code_vision);
         self.code_vision_tick(&mut code_vision, &ctx);
+        crate::performance_trace::phase("code_vision");
         self.code_vision = code_vision;
         self.gutter_actions_tick(&ctx);
+        crate::performance_trace::phase("gutter_actions");
         self.magento_gutter_tick(&ctx);
-        crate::performance_trace::phase("code_vision_gutter");
+        crate::performance_trace::phase("magento_gutter");
         self.collaboration_tick(&ctx);
         self.collaboration_ui(&ctx);
         self.ai_inline_ui(&ctx);
