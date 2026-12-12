@@ -1192,6 +1192,12 @@ pub struct IdeApp {
     fs_watcher: Option<notify::RecommendedWatcher>,
     fs_events: Option<crossbeam_channel::Receiver<notify::Result<notify::Event>>>,
     fs_dirty_since: Option<f64>,
+    /// Paths of the pending file-system burst for the PHP index (`true`:
+    /// created, removed or renamed), handed over with the debounced refresh.
+    php_fs_changes: Vec<(PathBuf, bool)>,
+    /// The pending burst cannot be described by paths (events were lost, the
+    /// window was switched back to): the PHP index walks its roots.
+    php_fs_walk: bool,
     /// Paths changed on disk that still need a decision (modified in the editor too).
     external_changes: Vec<PathBuf>,
     /// Raw byte revisions of open files as last loaded, saved or acknowledged.
@@ -1566,6 +1572,8 @@ impl IdeApp {
             fs_watcher: None,
             fs_events: None,
             fs_dirty_since: None,
+            php_fs_changes: Vec::new(),
+            php_fs_walk: false,
             external_changes: Vec::new(),
             disk_revisions: Default::default(),
             file_permissions: Default::default(),

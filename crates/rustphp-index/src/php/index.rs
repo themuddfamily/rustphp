@@ -214,11 +214,7 @@ pub(super) fn walk(root: &Path, excluded: &[PathBuf], out: &mut Vec<PathBuf>) {
             if kind.is_dir() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if matches!(
-                    name.as_ref(),
-                    ".git" | ".hg" | ".svn" | "node_modules" | ".idea" | ".rustphp"
-                ) || excluded.iter().any(|dir| &path == dir)
-                {
+                if skipped_directory(name.as_ref()) || excluded.iter().any(|dir| &path == dir) {
                     continue;
                 }
                 stack.push(path);
@@ -227,6 +223,124 @@ pub(super) fn walk(root: &Path, excluded: &[PathBuf], out: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+/// Scans one listed file (or takes its declarations from a shared bundle).
+fn scan_listed(
+    path: &Path,
+    origin: &PhpOrigin,
+    (size, mtime): (u64, u64),
+    max: u64,
+    shared: Option<&super::shared::PhpSharedSet>,
+    scanner: &dyn DeclarationScanner,
+    (scanned, from_shared): (
+        &std::sync::atomic::AtomicUsize,
+        &std::sync::atomic::AtomicUsize,
+    ),
+) -> Option<PhpFile> {
+    let scanned_file = if size <= max {
+        let bytes = std::fs::read(path).ok()?;
+        // Project files need exact PHPDoc references and mention/TODO
+        // metadata; shared bundles carry declarations only.
+        match shared
+            .filter(|_| !matches!(origin, PhpOrigin::Project))
+            .and_then(|set| set.declarations(&bytes))
+        {
+            Some(declarations) => {
+                from_shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                declarations.clone()
+            }
+            None => {
+                scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                scanner.scan(&String::from_utf8_lossy(&bytes))
+            }
+        }
+    } else {
+        PhpFileSymbols::default()
+    };
+    // Mentions and TODOs matter for project code only (memory).
+    let project = matches!(origin, PhpOrigin::Project);
+    Some(PhpFile {
+        path: path.to_path_buf(),
+        origin: origin.clone(),
+        size,
+        mtime,
+        symbols: scanned_file.symbols,
+        namespaces: scanned_file.namespaces,
+        refs: if project {
+            scanned_file.refs
+        } else {
+            Vec::new()
+        },
+        doc_types: if project {
+            scanned_file.doc_types
+        } else {
+            Vec::new()
+        },
+        todos: if project {
+            scanned_file.todos
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+/// Directory names [`walk`] never descends into.
+fn skipped_directory(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | ".hg" | ".svn" | "node_modules" | ".idea" | ".rustphp"
+    )
+}
+
+impl PhpIndexInput {
+    /// Whether a build of this input could list `path` or files below it (a
+    /// cheap test without file-system access, for watcher events).
+    pub fn may_list(&self, path: &Path) -> bool {
+        origin_in(self, &path.join("x")).is_some()
+    }
+}
+
+/// The origin [`PhpIndex::build`] would give `path`: the highest-priority
+/// root whose walk reaches it (no skipped or excluded directory in between).
+fn origin_in(input: &PhpIndexInput, path: &Path) -> Option<PhpOrigin> {
+    let mut roots: Vec<&PhpRoot> = input.roots.iter().collect();
+    roots.sort_by(|a, b| a.origin.cmp(&b.origin));
+    roots.into_iter().find_map(|root| {
+        if root.path == path {
+            return Some(root.origin.clone());
+        }
+        let below = path.strip_prefix(&root.path).ok()?;
+        let mut dir = root.path.clone();
+        for part in below.parent()?.components() {
+            dir.push(part);
+            if skipped_directory(&part.as_os_str().to_string_lossy())
+                || input.excluded.iter().any(|excluded| excluded == &dir)
+            {
+                return None;
+            }
+        }
+        Some(root.origin.clone())
+    })
+}
+
+/// A path a file watcher reported; see [`PhpIndex::update_paths`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PhpChangedPath {
+    pub path: PathBuf,
+    /// Created, removed or renamed (not only written).
+    pub structural: bool,
+}
+
+/// The outcome of [`PhpIndex::update_paths`].
+#[derive(Debug)]
+pub enum PhpIndexUpdate {
+    /// Nothing the index holds changed.
+    Unchanged,
+    Updated(PhpIndex, PhpIndexStats),
+    /// The changes cannot be applied path by path (a directory appeared, a
+    /// Phar changed): [`PhpIndex::build`] has to walk the roots.
+    Full,
 }
 
 /// Declaration order: by origin, then real declarations before IDE-helper
@@ -306,51 +420,15 @@ impl PhpIndex {
                         return Some(file);
                     }
                 }
-                let scanned_file = if size <= max {
-                    let bytes = std::fs::read(path).ok()?;
-                    // Project files need exact PHPDoc references and mention/TODO
-                    // metadata; shared bundles carry declarations only.
-                    match shared
-                        .filter(|_| !matches!(origin, PhpOrigin::Project))
-                        .and_then(|set| set.declarations(&bytes))
-                    {
-                        Some(declarations) => {
-                            from_shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            declarations.clone()
-                        }
-                        None => {
-                            scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            scanner.scan(&String::from_utf8_lossy(&bytes))
-                        }
-                    }
-                } else {
-                    PhpFileSymbols::default()
-                };
-                // Mentions and TODOs matter for project code only (memory).
-                let project = matches!(origin, PhpOrigin::Project);
-                Some(PhpFile {
-                    path: path.clone(),
-                    origin: origin.clone(),
-                    size,
-                    mtime,
-                    symbols: scanned_file.symbols,
-                    namespaces: scanned_file.namespaces,
-                    refs: if project {
-                        scanned_file.refs
-                    } else {
-                        Vec::new()
-                    },
-                    doc_types: if project {
-                        scanned_file.doc_types
-                    } else {
-                        Vec::new()
-                    },
-                    todos: if project {
-                        scanned_file.todos
-                    } else {
-                        Vec::new()
-                    },
-                })
+                scan_listed(
+                    path,
+                    origin,
+                    (size, mtime),
+                    max,
+                    shared,
+                    scanner,
+                    (&scanned, &from_shared),
+                )
             })
             .collect();
         for (phar, origin) in phars {
@@ -416,6 +494,127 @@ impl PhpIndex {
             symbols: index.files.iter().map(|file| file.symbols.len()).sum(),
         };
         (index, stats)
+    }
+
+    /// Applies watcher-reported changes without walking the roots: only the
+    /// reported files are read again; everything else is taken from `self`
+    /// (the previous index, built from the same `input`).
+    pub fn update_paths(
+        &self,
+        input: &PhpIndexInput,
+        scanner: &dyn DeclarationScanner,
+        changes: &[PhpChangedPath],
+    ) -> PhpIndexUpdate {
+        let max = input.max_file_size.unwrap_or(5 * 1024 * 1024);
+        let shared = input.shared.as_deref().filter(|set| !set.is_empty());
+        let scanned = std::sync::atomic::AtomicUsize::new(0);
+        let from_shared = std::sync::atomic::AtomicUsize::new(0);
+        let known: FxHashMap<&Path, &PhpFile> = self
+            .files
+            .iter()
+            .map(|file| (file.path.as_path(), file))
+            .collect();
+        // Paths leaving the index, directories whose files leave it, and
+        // files entering or replacing an entry.
+        let mut gone: rustc_hash::FxHashSet<&Path> = Default::default();
+        let mut gone_below: Vec<&Path> = Vec::new();
+        let mut fresh: FxHashMap<&Path, PhpFile> = FxHashMap::default();
+        let mut seen = rustc_hash::FxHashSet::default();
+        for change in changes {
+            let path = change.path.as_path();
+            if !seen.insert(path) {
+                continue;
+            }
+            if super::phar::is_phar_path(path) {
+                return PhpIndexUpdate::Full;
+            }
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_dir() => {
+                    // A new or renamed directory may bring files; a
+                    // directory that only reports a change inside it does not.
+                    if change.structural && origin_in(input, &path.join("x.php")).is_some() {
+                        return PhpIndexUpdate::Full;
+                    }
+                }
+                Ok(meta) if meta.is_file() && is_php_path(path) => {
+                    let Some(origin) = origin_in(input, path) else {
+                        continue;
+                    };
+                    let Some((size, mtime)) = stamp(path) else {
+                        continue;
+                    };
+                    if known.get(path).is_some_and(|old| {
+                        old.size == size && old.mtime == mtime && old.origin == origin
+                    }) {
+                        continue;
+                    }
+                    match scan_listed(
+                        path,
+                        &origin,
+                        (size, mtime),
+                        max,
+                        shared,
+                        scanner,
+                        (&scanned, &from_shared),
+                    ) {
+                        Some(file) => {
+                            fresh.insert(path, file);
+                        }
+                        None if known.contains_key(path) => {
+                            gone.insert(path);
+                        }
+                        None => {}
+                    }
+                }
+                // Other files and links are never listed.
+                Ok(_) => {
+                    if known.contains_key(path) {
+                        gone.insert(path);
+                    }
+                }
+                Err(_) => {
+                    if known.contains_key(path) {
+                        gone.insert(path);
+                    } else if !is_php_path(path) {
+                        // Possibly a removed or renamed directory.
+                        gone_below.push(path);
+                    }
+                }
+            }
+        }
+        let leaves = |file: &PhpFile| {
+            gone.contains(file.path.as_path())
+                || gone_below.iter().any(|dir| file.path.starts_with(dir))
+        };
+        if fresh.is_empty() && !self.files.iter().any(leaves) {
+            return PhpIndexUpdate::Unchanged;
+        }
+        let mut files: Vec<PhpFile> = self
+            .files
+            .iter()
+            .filter(|file| !leaves(file) && !fresh.contains_key(file.path.as_path()))
+            .cloned()
+            .collect();
+        files.extend(fresh.into_values());
+        files.sort_by(file_order);
+        let mut index = PhpIndex {
+            files,
+            by_fqn: FxHashMap::default(),
+            by_namespace: FxHashMap::default(),
+        };
+        index.rebuild_lookup();
+        let stats = PhpIndexStats {
+            files: index.files.len(),
+            scanned: scanned.into_inner(),
+            from_shared: from_shared.into_inner(),
+            symbols: index.files.iter().map(|file| file.symbols.len()).sum(),
+        };
+        PhpIndexUpdate::Updated(index, stats)
+    }
+
+    /// Whether both indexes hold the same files with the same declarations.
+    pub fn same_files(&self, other: &PhpIndex) -> bool {
+        self.files == other.files
     }
 
     /// Adds files scanned elsewhere (bundled stubs, unsaved editors). The

@@ -6,8 +6,8 @@
 
 use rustphp_core::{TaskHandle, TaskManager};
 use rustphp_index::php::{
-    stubs, NamespaceRule, ParserScanner, PhpIndex, PhpIndexFilter, PhpIndexInput, PhpIndexStats,
-    PhpOrigin, PhpRoot,
+    stubs, NamespaceRule, ParserScanner, PhpChangedPath, PhpIndex, PhpIndexFilter, PhpIndexInput,
+    PhpIndexStats, PhpIndexUpdate, PhpOrigin, PhpRoot,
 };
 use rustphp_project::php::composer_autoload::{AutoloadOrigin, ProjectAutoload};
 use rustphp_project::php::PhpProjectSettings;
@@ -395,29 +395,121 @@ pub fn build(
     cache_dir: &Path,
     previous: Option<&PhpIndex>,
 ) -> PhpIndexBuild {
+    let (build, persist) = build_unsaved(root, excluded, cache_dir, previous);
+    if persist {
+        save(&build, cache_dir, root);
+    }
+    build
+}
+
+/// [`build`] without the write; the flag tells whether the cache file is
+/// older than the result (something was scanned, or there was no cache).
+fn build_unsaved(
+    root: &Path,
+    excluded: &[PathBuf],
+    cache_dir: &Path,
+    previous: Option<&PhpIndex>,
+) -> (PhpIndexBuild, bool) {
     let started = Instant::now();
     let plan = plan(root, excluded, &cache_dir.join("stubs"));
-    let file = cache_file(cache_dir, root);
     let loaded = if previous.is_none() {
-        PhpIndex::load(&file)
+        PhpIndex::load(&cache_file(cache_dir, root))
     } else {
         None
     };
     let (index, stats) = PhpIndex::build(&plan.input, &ParserScanner, previous.or(loaded.as_ref()));
     // Persist what changed (or a first index); an unchanged refresh skips the write.
-    if stats.scanned > 0 || (previous.is_none() && loaded.is_none()) {
-        if let Err(error) = index.save(&file) {
-            log::warn!("Cannot save the PHP index {}: {error}", file.display());
-        }
-    }
-    PhpIndexBuild {
-        index,
-        stats,
-        plan,
-        elapsed: started.elapsed(),
-        graph: Default::default(),
+    let persist = stats.scanned > 0 || (previous.is_none() && loaded.is_none());
+    (
+        PhpIndexBuild {
+            index,
+            stats,
+            plan,
+            elapsed: started.elapsed(),
+            graph: Default::default(),
+        },
+        persist,
+    )
+}
+
+fn save(build: &PhpIndexBuild, cache_dir: &Path, root: &Path) {
+    let file = cache_file(cache_dir, root);
+    if let Err(error) = build.index.save(&file) {
+        log::warn!("Cannot save the PHP index {}: {error}", file.display());
     }
 }
+
+/// Whether two plans list, filter and resolve the same way.
+fn same_plan(a: &PhpIndexPlan, b: &PhpIndexPlan) -> bool {
+    let shared = |plan: &PhpIndexPlan| plan.input.shared.as_ref().map(|set| set.names.clone());
+    a.input.roots == b.input.roots
+        && a.input.excluded == b.input.excluded
+        && a.input.max_file_size == b.input.max_file_size
+        && shared(a) == shared(b)
+        && a.filter == b.filter
+        && a.rules == b.rules
+}
+
+/// What a background refresh found.
+enum Refresh {
+    /// The published index is still exact: nothing is published, so no
+    /// consumer recomputes what it derived from the index.
+    Unchanged,
+    /// A new index, and whether the cache file is older than it.
+    Built(Box<PhpIndexBuild>, bool),
+}
+
+/// A refresh after file-system changes: only the reported paths when that is
+/// enough (`changes`), otherwise a walk of the roots.
+fn refresh(
+    root: &Path,
+    excluded: &[PathBuf],
+    cache_dir: &Path,
+    previous: Option<&PhpIndexBuild>,
+    changes: Option<&[PhpChangedPath]>,
+) -> Refresh {
+    let started = Instant::now();
+    if let (Some(previous), Some(changes)) = (previous, changes) {
+        match previous
+            .index
+            .update_paths(&previous.plan.input, &ParserScanner, changes)
+        {
+            PhpIndexUpdate::Unchanged => return Refresh::Unchanged,
+            PhpIndexUpdate::Updated(index, stats) => {
+                return Refresh::Built(
+                    Box::new(PhpIndexBuild {
+                        index,
+                        stats,
+                        plan: previous.plan.clone(),
+                        elapsed: started.elapsed(),
+                        graph: Default::default(),
+                    }),
+                    true,
+                )
+            }
+            PhpIndexUpdate::Full => {}
+        }
+    }
+    let (build, persist) =
+        build_unsaved(root, excluded, cache_dir, previous.map(|build| &build.index));
+    match previous {
+        Some(previous)
+            if build.stats.scanned == 0
+                && build.stats.from_shared == 0
+                && same_plan(&build.plan, &previous.plan)
+                && build.index.same_files(&previous.index) =>
+        {
+            crate::deferred_drop::drop_in_background(build);
+            Refresh::Unchanged
+        }
+        // Files came or went without a scan: the cache is stale as well.
+        Some(_) => Refresh::Built(Box::new(build), true),
+        None => Refresh::Built(Box::new(build), persist),
+    }
+}
+
+/// More reported paths than this in one burst: walk the roots instead.
+const MAX_PENDING_PATHS: usize = 512;
 
 /// `<cache>/php/<hash of the project root>.json.gz`.
 pub fn cache_file(cache_dir: &Path, root: &Path) -> PathBuf {
@@ -438,8 +530,18 @@ pub struct PhpIndexService {
     root: Option<PathBuf>,
     excluded: Vec<PathBuf>,
     current: Option<Arc<PhpIndexBuild>>,
-    job: Option<(PathBuf, TaskHandle<PhpIndexBuild>)>,
+    job: Option<(PathBuf, TaskHandle<Refresh>)>,
     dirty_since: Option<Instant>,
+    /// The pending refresh has to walk the roots (settings, Composer or
+    /// exclusions changed, a caller asked); otherwise only `pending_paths`.
+    pending_full: bool,
+    /// Watcher-reported paths the pending refresh reads again.
+    pending_paths: Vec<PhpChangedPath>,
+    /// The published index being written to the cache, off the build job: a
+    /// large index takes seconds to serialize, and consumers need not wait.
+    save: Option<TaskHandle<()>>,
+    /// The published index is newer than the cache file.
+    unsaved: bool,
     generation: u64,
     /// Modification times of `.rustphp/php.xml` and `composer.json`: Settings ›
     /// PHP (include path, PHP Runtime, language level) and Composer changes.
@@ -465,6 +567,12 @@ fn input_stamps(root: &Path) -> Vec<Option<std::time::SystemTime>> {
     .collect()
 }
 
+/// `path` is below `root` when letter case is ignored (and not otherwise).
+fn below_ignoring_case(path: &Path, root: &Path) -> bool {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    !path.starts_with(root) && lower(path).starts_with(lower(root))
+}
+
 impl PhpIndexService {
     /// Follows the open project; a new root starts a build.
     pub fn sync(&mut self, root: Option<&Path>, excluded: impl Iterator<Item = PathBuf>) {
@@ -485,8 +593,12 @@ impl PhpIndexService {
             self.inputs = Vec::new();
             self.generation += 1;
             self.dirty_since = self.root.as_ref().map(|_| Instant::now() - DEBOUNCE);
+            self.pending_full = true;
+            self.pending_paths.clear();
+            self.unsaved = false;
         } else if excluded != self.excluded {
             self.dirty_since = Some(Instant::now());
+            self.pending_full = true;
         }
         self.excluded = excluded;
         if let Some(root) = &self.root {
@@ -494,17 +606,62 @@ impl PhpIndexService {
             if inputs != self.inputs {
                 if !self.inputs.is_empty() {
                     self.dirty_since = Some(Instant::now());
+                    self.pending_full = true;
                 }
                 self.inputs = inputs;
             }
         }
     }
 
-    /// File-system changes in the project: refresh after a short pause.
+    /// Something the index depends on changed in a way not described by
+    /// paths (settings, bundles, a watcher that lost events): walk the roots
+    /// again after a short pause.
     pub fn files_changed(&mut self) {
         if self.root.is_some() {
             self.dirty_since = Some(Instant::now());
+            self.pending_full = true;
         }
+    }
+
+    /// The file watcher reported these paths (`true`: created, removed or
+    /// renamed). Paths no index root can list (the IDE's settings directory,
+    /// `.rustphp`, `.git`) start nothing; the others are read again after a
+    /// short pause, without walking the roots.
+    pub fn paths_changed(&mut self, changes: impl IntoIterator<Item = (PathBuf, bool)>) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        let mut relevant = false;
+        for (path, structural) in changes {
+            let path = rustphp_core::vfs::without_verbatim_prefix(path);
+            // Before the first index the roots are unknown: decided when the
+            // refresh starts.
+            if let Some(current) = &self.current {
+                if !current.plan.input.may_list(&path) {
+                    // Windows compares names without case; a differently
+                    // spelled path below the project is not applied by path.
+                    if cfg!(windows) && below_ignoring_case(&path, root) {
+                        self.pending_full = true;
+                        relevant = true;
+                    }
+                    continue;
+                }
+            }
+            relevant = true;
+            if self.pending_paths.len() < MAX_PENDING_PATHS {
+                self.pending_paths.push(PhpChangedPath { path, structural });
+            } else {
+                self.pending_full = true;
+            }
+        }
+        if relevant {
+            self.dirty_since = Some(Instant::now());
+        }
+    }
+
+    /// Whether the published index is still being written to the cache.
+    pub fn saving(&self) -> bool {
+        self.save.is_some() || self.unsaved
     }
 
     pub fn busy(&self) -> bool {
@@ -530,7 +687,7 @@ impl PhpIndexService {
                 let root = root.clone();
                 self.job = None;
                 if Some(&root) == self.root.as_ref() {
-                    if let Ok(build) = result {
+                    if let Ok(Refresh::Built(build, persist)) = result {
                         log::info!(
                             "PHP index: {} files ({} scanned, {} from shared indexes), {} symbols in {:?}",
                             build.stats.files,
@@ -541,13 +698,37 @@ impl PhpIndexService {
                         );
                         // The old build is often freed with this: off the
                         // UI thread (a large project's index is huge).
-                        if let Some(old) = self.current.replace(Arc::new(build)) {
+                        if let Some(old) = self.current.replace(Arc::from(build)) {
                             crate::deferred_drop::drop_in_background(old);
                         }
+                        self.unsaved |= persist;
                         self.generation += 1;
                         updated = true;
                     }
                 }
+            }
+        }
+        if self
+            .save
+            .as_mut()
+            .is_some_and(|save| save.try_result().is_some())
+        {
+            self.save = None;
+        }
+        if self.unsaved && self.save.is_none() && self.job.is_none() {
+            if let (Some(root), Some(build)) = (self.root.clone(), self.current.clone()) {
+                self.unsaved = false;
+                let cache = cache_dir.to_path_buf();
+                self.save = Some(
+                    TaskManager::global()
+                        .task("Saving the PHP index")
+                        .hidden()
+                        .cancellable(false)
+                        .spawn(move |_| {
+                            save(&build, &cache, &root);
+                            Ok(())
+                        }),
+                );
             }
         }
         let due = self
@@ -556,22 +737,32 @@ impl PhpIndexService {
         if due && self.job.is_none() {
             if let Some(root) = self.root.clone() {
                 self.dirty_since = None;
+                let previous = self.current.clone();
+                let full = std::mem::take(&mut self.pending_full) || previous.is_none();
+                let mut changes = std::mem::take(&mut self.pending_paths);
+                if let Some(previous) = &previous {
+                    changes.retain(|change| previous.plan.input.may_list(&change.path));
+                }
+                // Paths reported before the first index that no root lists.
+                if !full && changes.is_empty() {
+                    return updated;
+                }
                 let excluded = self.excluded.clone();
                 let cache = cache_dir.to_path_buf();
-                let previous = self.current.clone();
                 let job_root = root.clone();
                 let handle =
                     TaskManager::global()
                         .task("Indexing PHP sources")
                         .spawn(move |progress| {
-                            let build = build(
+                            let result = refresh(
                                 &job_root,
                                 &excluded,
                                 &cache,
-                                previous.as_ref().map(|build| &build.index),
+                                previous.as_deref(),
+                                (!full).then_some(changes.as_slice()),
                             );
                             progress.check()?;
-                            Ok(build)
+                            Ok(result)
                         });
                 self.job = Some((root, handle));
             }
