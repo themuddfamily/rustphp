@@ -172,13 +172,13 @@ class VoiceOver:
         return True
 
     def record(self, phrase, sink):
+        if not phrase:
+            return
         with self.lock:
-            # The two readers see the same phrase: keep it once.
-            if phrase and not any(p["phrase"] == phrase for p in self.phrases[-2:]):
-                row = {"t": time.time(), "phrase": phrase}
-                self.phrases.append(row)
-                sink.write(json.dumps(row) + "\n")
-                sink.flush()
+            row = {"t": time.time(), "phrase": phrase}
+            self.phrases.append(row)
+            sink.write(json.dumps(row) + "\n")
+            sink.flush()
 
     def stream(self):
         """One long-lived AppleScript polls every 30 ms (a new osascript per
@@ -196,10 +196,13 @@ class VoiceOver:
         with self.path.open("a") as sink:
             while self.running:
                 code, out, _ = osa('tell application "VoiceOver" to return content of last phrase', 10)
+                # Fallback reader: only while the long-lived script is not running.
+                streamer = getattr(self, "streamer", None)
                 if code == 0 and out and out != self.last:
                     self.last = out
-                    self.record(out, sink)
-                time.sleep(0.2)
+                    if streamer is None or streamer.poll() is not None:
+                        self.record(out, sink)
+                time.sleep(0.5)
 
     def since(self, index):
         with self.lock:
