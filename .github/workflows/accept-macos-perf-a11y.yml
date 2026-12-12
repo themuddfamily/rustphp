@@ -1,15 +1,133 @@
 name: accept-macos-perf-a11y
-# Manual trigger only. Platform acceptance for the final verification stage;
-# dispatched by the owner with: gh workflow run accept-macos-perf-a11y.yml --ref <branch>
+# Manual trigger only. macOS evidence for the final verification stage:
+# performance targets (scripts/qa/macos-perf-a11y/perf_macos.py) and VoiceOver /
+# accessibility-tree acceptance (voiceover_acceptance.py).
+#   gh workflow run accept-macos-perf-a11y.yml --ref <branch> -R themuddfamily/rustphp
+# The release binary is cached by source hash, so script-only changes skip the build.
 on:
   workflow_dispatch:
+    inputs:
+      suites:
+        description: "perf, voiceover or both (comma-separated)"
+        default: "perf,voiceover"
+      runner:
+        description: "macOS runner label"
+        default: "macos-15"
+      perf_runs:
+        description: "standard runs per performance stage"
+        default: "3"
+      perf_extra:
+        description: "extra perf_macos.py arguments (e.g. --extended-cancellation)"
+        default: ""
 permissions:
   contents: read
 concurrency:
   group: accept-macos-perf-a11y-${{ github.ref }}
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
 jobs:
-  accept:
-    runs-on: ubuntu-24.04
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
     steps:
-      - run: echo "placeholder until the acceptance recipe lands"
+      - uses: actions/checkout@v4
+      # Tree hash of everything the binary is built from.
+      - id: key
+        run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - id: binary
+        uses: actions/cache/restore@v4
+        with:
+          path: target/release/rustphp
+          key: ${{ steps.key.outputs.key }}
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          shared-key: accept-macos-release
+          cache-on-failure: true
+      - name: Build the release binary
+        if: steps.binary.outputs.cache-hit != 'true'
+        run: |
+          brew install unixodbc
+          export LIBRARY_PATH="$(brew --prefix)/lib"
+          cargo build --locked --release -p rustphp --bin rustphp
+      # Saved here, not in a post step: the Rust cache's own post step removes
+      # the workspace's artifacts from target/ first.
+      - uses: actions/cache/save@v4
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          path: target/release/rustphp
+          key: ${{ steps.key.outputs.key }}
+  perf:
+    needs: build
+    if: contains(inputs.suites, 'perf')
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # Tree hash of everything the binary is built from.
+      - id: key
+        run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/release/rustphp
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: brew install unixodbc && python3 -m pip install psutil
+      - name: Performance stages
+        run: |
+          python3 scripts/qa/macos-perf-a11y/perf_macos.py --binary target/release/rustphp \
+            --output "$RUNNER_TEMP/perf" --runs "${{ inputs.perf_runs }}" ${{ inputs.perf_extra }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-perf
+          path: ${{ runner.temp }}/perf
+          retention-days: 14
+  voiceover:
+    needs: build
+    if: contains(inputs.suites, 'voiceover')
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      # Tree hash of everything the binary is built from.
+      - id: key
+        run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/release/rustphp
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: brew install unixodbc && python3 -m pip install pyobjc-framework-ApplicationServices
+      # Lets AppleScript read what VoiceOver speaks (disposable runner only).
+      - name: Enable VoiceOver AppleScript control
+        continue-on-error: true
+        run: |
+          npx --yes @guidepup/setup || echo "guidepup setup failed; trying the manual switches"
+          defaults write com.apple.VoiceOver4/default SCREnableAppleScript -bool YES || true
+          defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool YES || true
+          sudo bash -c 'printf a > /private/var/db/Accessibility/.VoiceOverAppleScriptEnabled' || true
+          ls -la /private/var/db/Accessibility/ || true
+      - name: VoiceOver and accessibility-tree acceptance
+        run: |
+          python3 scripts/qa/macos-perf-a11y/voiceover_acceptance.py --binary target/release/rustphp \
+            --output "$RUNNER_TEMP/a11y"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-a11y
+          path: |
+            ${{ runner.temp }}/a11y
+            !${{ runner.temp }}/a11y/system
+          retention-days: 14

@@ -1,4 +1,4 @@
-//! Process memory housekeeping for the IDE (glibc only; no-ops elsewhere).
+//! Process memory housekeeping for the IDE (glibc and macOS; no-ops elsewhere).
 //!
 //! glibc's allocator keeps freed memory in per-thread arenas, and its dynamic
 //! mmap threshold grows to 32 MB once large blocks are freed, after which the
@@ -8,6 +8,10 @@
 //! [`tune_allocator`] keeps large blocks in their own mappings (returned to
 //! the system when freed) and [`release_free_memory`] hands the free pages of
 //! the arenas back after bursts of temporary allocations.
+//!
+//! macOS' allocator likewise keeps freed regions mapped and resident; there
+//! [`release_free_memory`] asks every malloc zone to give them back
+//! (`malloc_zone_pressure_relief`, what the system does under memory pressure).
 
 /// Blocks at least this large get their own mapping. A fixed value also turns
 /// off glibc's dynamic threshold, which would otherwise grow up to 32 MB.
@@ -32,6 +36,18 @@ pub fn release_free_memory() {
     unsafe {
         libc::malloc_trim(0);
     }
+    #[cfg(target_os = "macos")]
+    // SAFETY: a null zone means every zone, a zero goal means as much as
+    // possible; only memory the allocator holds unused is released.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    /// `<malloc/malloc.h>`: returns the number of bytes released.
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
 }
 
 #[cfg(test)]

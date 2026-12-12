@@ -4,6 +4,24 @@ Setup: release builds on WSL2, `nice -n 10`. GUI runs use `scripts/smoke.sh` (pr
 llvmpipe software rendering) via `driver.py --cores 2 --workers 2`; page cache warm.
 Not measured: hardware GPU, Windows, macOS.
 
+## macOS 2026-12-12 (GitHub-hosted macos-15 VM, software GL — indicative)
+
+`scripts/qa/macos-perf-a11y/perf_macos.py` runs the same workload, input script and evaluator on
+macOS (run 48986681688, commit d95baf58; Apple M1 (Virtual), 3 vCPU, Apple Software Renderer; three
+standard runs per stage). Details and the VoiceOver result: `qa/reverify/macos-perf-a11y.md`.
+
+| Target | native10k | memory100k |
+|---|---|---|
+| Cold start < 2 s | 316–1,232 ms ✔ | 793–1,072 ms ✔ |
+| Typing p95 < 16 ms | 5.8–11.9 ms ✔ | 8.9–12.2 ms ✔ |
+| Popup p95 < 100 ms | 73.3 / 80.4 ✔, 104.9 ms ✘ | 79.9 / 95.4 ✔, 102.9 ms ✘ |
+| Peak resident memory < 1 GB | 334–379 MB ✔ | 949–982 MB ✔ (1,044–1,054 MB ✘ before ece120531) |
+| Cancellation p95 < 100 ms | no sample | no sample |
+
+Popup misses by 3–5 ms in 2 of 6 runs on the software-rendered VM. Cancellation is never exercised:
+an analysis takes 21–35 ms and ends before the next request. Fixed here: freed index memory is
+returned to the system on macOS (`malloc_zone_pressure_relief`). Not measured: a physical Mac / hardware GPU.
+
 ## Quiet-machine recheck 2026-11-29 (GPU vs software, load 2.8–4.7)
 
 Same binary and command as below, two alternating GPU/software runs per stage (standard script).
