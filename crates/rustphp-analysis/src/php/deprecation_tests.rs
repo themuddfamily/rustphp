@@ -147,10 +147,19 @@ fn signature_variant_until_is_not_function_removal() {
         "<?php passthru('ls');",
     );
     for level in [(7, 4), (8, 1), (8, 2), (8, 4)] {
-        let problems = inspect_with(&db, Path::new("/project/use.php"), &Options {
-            level: Some(level),
-            ..Options::default()
-        });
-        assert!(!problems.iter().any(|p| p.diagnostic.code == crate::php::registry::REMOVED_ELEMENT), "{level:?}: {problems:?}");
+        let problems = inspect_with(
+            &db,
+            Path::new("/project/use.php"),
+            &Options {
+                level: Some(level),
+                ..Options::default()
+            },
+        );
+        assert!(
+            !problems
+                .iter()
+                .any(|p| p.diagnostic.code == crate::php::registry::REMOVED_ELEMENT),
+            "{level:?}: {problems:?}"
+        );
     }
 }

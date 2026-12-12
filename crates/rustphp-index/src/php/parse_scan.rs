@@ -8,10 +8,10 @@
 use rustphp_syntax::php::ast::{self, ClassLike, Expr, Member, PhpAstNode};
 use rustphp_syntax::php::query::doc_comment;
 use rustphp_syntax::php::{
-    PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as K, parse,
+    parse, PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as K,
 };
 
-use super::extract::{DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind, doc_tag};
+use super::extract::{doc_tag, DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind};
 
 /// Parser-based declaration scanner.
 #[derive(Copy, Clone, Debug, Default)]
@@ -760,11 +760,10 @@ class Holder {}
                 ("Other\\Failure", "Failure"),
             ]
         );
-        assert!(
-            !out.doc_types
-                .iter()
-                .any(|reference| reference.fqn.ends_with("Imaginary"))
-        );
+        assert!(!out
+            .doc_types
+            .iter()
+            .any(|reference| reference.fqn.ends_with("Imaginary")));
     }
 
     #[test]

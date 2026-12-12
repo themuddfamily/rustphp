@@ -489,9 +489,10 @@ mod tests {
         assert!(dejavu.contains("Copyright (c) 2003 by Bitstream, Inc."));
         assert!(dejavu.contains("DejaVu changes are in public domain"));
         assert!(licences[1].1.contains("SIL Open Font License"));
+        let stubs = &licences[2].1;
         assert!(
-            licences[2].1.contains("Apache License"),
-            "the stubs licence"
+            stubs.contains("MIT License") && stubs.contains("The PHP License, version 3.01"),
+            "the stubs licences"
         );
     }
     #[test]

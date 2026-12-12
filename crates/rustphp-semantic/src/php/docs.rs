@@ -9,14 +9,14 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use rustphp_core::TextSize;
-use rustphp_syntax::php::PhpSyntaxNode;
 use rustphp_syntax::php::ast::{ClassLike, MethodDecl, PhpAstNode, PropertyDecl};
 use rustphp_syntax::php::query::{doc_comment, is_declaration, significant_token_at};
+use rustphp_syntax::php::PhpSyntaxNode;
 
 use super::db::{MemberKind, MemberRef, PhpDb};
 use super::model::{ClassInfo, ClassKind, Location, Visibility};
 use super::names::NameContext;
-use super::query::{Resolved, resolve_at};
+use super::query::{resolve_at, Resolved};
 use super::signature::{param_text, short_type};
 use super::types::PhpType;
 
@@ -1112,11 +1112,9 @@ function doc_version() {}
             "{}",
             child.contents
         );
-        assert!(
-            child
-                .contents
-                .contains("[the API](https://example.test/api)")
-        );
+        assert!(child
+            .contents
+            .contains("[the API](https://example.test/api)"));
         assert!(!child.contents.contains("inheritDoc"));
         let base = documentation(
             &db,
@@ -1130,10 +1128,9 @@ function doc_version() {}
             base.origin
         );
         assert_eq!(base.contents.matches("*Tools for models.*").count(), 1);
-        assert!(
-            base.contents
-                .contains("[Guide](https://example.test/guide)")
-        );
+        assert!(base
+            .contents
+            .contains("[Guide](https://example.test/guide)"));
     }
 
     #[test]

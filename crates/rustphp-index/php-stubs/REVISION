@@ -38,4 +38,4 @@ CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
 copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.
 No declarations from the replaced reference-IDE stubs are inputs to this bundle.
 Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version 1.
-Bundle ID: php-src-v1-42a1d43dfc1bca75a725054fa9af98f199bede09b63aefb44bdd9b4785cd65bb
+Bundle ID: php-src-v1-d1a8b0a40258c4c8139be082ad2491dd6bab0273082481012c408be442bde118

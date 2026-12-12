@@ -8,7 +8,7 @@
 //! expressions). The CST-based PHP parser can replace it without changing the
 //! index.
 
-use rustphp_syntax::php::{PhpToken, PhpTokenKind as K, tokenize};
+use rustphp_syntax::php::{tokenize, PhpToken, PhpTokenKind as K};
 use serde::{Deserialize, Serialize};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
