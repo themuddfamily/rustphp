@@ -307,8 +307,8 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
         } else { Note "FAIL  catalogue step missing (environment creation failed)"; $fails++ }
     }
 }
-$catalogueAfter = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
 }
+$catalogueAfter = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
 Check ($catalogueBefore -eq $catalogueAfter) "your own RustPHP interpreter catalogue ($userCatalogue) was not touched"
 Note ""
 

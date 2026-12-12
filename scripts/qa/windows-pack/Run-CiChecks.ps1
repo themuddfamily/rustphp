@@ -17,7 +17,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$Pack,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Php = ''
+    [string]$Php = '',
+    # x64 folder of a Mesa build (opengl32.dll, libgallium_wgl.dll): copied beside the unpacked
+    # portable rustphp.exe on machines without an OpenGL 2 driver (GPU-less runners).
+    [string]$MesaDir = ''
 )
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -200,6 +203,37 @@ function Save-Desktop([string]$name) {
         return $path
     } catch { Write-Host "desktop capture failed: $_"; return $null }
 }
+# The frame of an .ico nearest to a size, as a bitmap (System.Drawing's Icon.ToBitmap
+# mangles PNG-compressed frames).
+function Ico-Frame([string]$path, [int]$size) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $count = [BitConverter]::ToUInt16($bytes, 4)
+    $best = $null
+    for ($i = 0; $i -lt $count; $i++) {
+        $o = 6 + 16 * $i
+        $w = if ($bytes[$o] -eq 0) { 256 } else { [int]$bytes[$o] }
+        $entry = @{ Width = $w; Length = [BitConverter]::ToInt32($bytes, $o + 8); Offset = [BitConverter]::ToInt32($bytes, $o + 12); Bits = [BitConverter]::ToUInt16($bytes, $o + 6) }
+        if (-not $best -or [Math]::Abs($w - $size) -lt [Math]::Abs($best.Width - $size) -or ($w -eq $best.Width -and $entry.Bits -gt $best.Bits)) { $best = $entry }
+    }
+    $data = New-Object byte[] $best.Length
+    [Array]::Copy($bytes, $best.Offset, $data, 0, $best.Length)
+    if ($data[0] -eq 0x89 -and $data[1] -eq 0x50) {
+        return New-Object System.Drawing.Bitmap((New-Object IO.MemoryStream(, $data)))
+    }
+    # A single-frame .ico around the DIB frame.
+    $single = New-Object IO.MemoryStream
+    $single.Write($bytes, 0, 4); $single.Write([BitConverter]::GetBytes([uint16]1), 0, 2)
+    $o = 6 + 16 * [Array]::IndexOf(@(0..($count - 1) | ForEach-Object { [BitConverter]::ToInt32($bytes, 6 + 16 * $_ + 12) }), $best.Offset)
+    $single.Write($bytes, $o, 12); $single.Write([BitConverter]::GetBytes([int]22), 0, 4); $single.Write($data, 0, $data.Length)
+    $single.Position = 0
+    $icon = New-Object System.Drawing.Icon($single, $best.Width, $best.Width)
+    return $icon.ToBitmap()
+}
+function Same-PathList([string]$a, [string]$b) {
+    $x = @("$a" -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    $y = @("$b" -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    return (($x -join ';') -ieq ($y -join ';'))
+}
 function User-Path { return [Environment]::GetEnvironmentVariable('Path', 'User') }
 function Reg-Default([string]$sub) {
     $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($sub)
@@ -252,6 +286,10 @@ if ($zip) {
     $names = @(Get-ChildItem $portable -File | ForEach-Object Name | Sort-Object)
     $expected = @('README.txt', 'THIRD-PARTY-NOTICES.txt', 'pstorm.cmd', 'rustphp-portable.cmd', 'rustphp.exe')
     Add-Result 'portable-contents' '808, 809' (-not (Compare-Object $names $expected)) "portable zip holds: $($names -join ', ')"
+    if ($MesaDir) {
+        foreach ($dll in 'opengl32.dll', 'libgallium_wgl.dll', 'libglapi.dll') { Copy-Item (Join-Path $MesaDir $dll) $portable -ErrorAction SilentlyContinue }
+        Write-Host "software OpenGL beside the unpacked rustphp.exe: $(@(Get-ChildItem $portable -Filter '*.dll' | ForEach-Object Name) -join ', ')"
+    }
 
     $iconOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'qa\windows\check-native-icon.ps1') -Exe $app 2>&1 | Out-String
     Add-Result 'native-icon-resources' '93' ($LASTEXITCODE -eq 0) ("check-native-icon.ps1 on the packed rustphp.exe: " + (One-Line $iconOut))
@@ -263,15 +301,14 @@ if ($zip) {
         try {
             $shell = [RustPhpShell]::ShellImage($app, $size)
             $shell.Save((Join-Path $Out "explorer-icon-rustphp-exe-$size.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-            $icon = New-Object System.Drawing.Icon($ico, $size, $size)
-            $ref = $icon.ToBitmap()
+            $ref = Ico-Frame $ico $size
             $ref.Save((Join-Path $Out "reference-ico-$size.png"), [System.Drawing.Imaging.ImageFormat]::Png)
             $diff = [RustPhpShell]::Difference($shell, $ref)
             $cover = [RustPhpShell]::Coverage($shell)
             $rows += ("{0}px {1}x{2} diff {3:N1} ink {4:P0}" -f $size, $shell.Width, $shell.Height, $diff, $cover)
             if ($diff -gt $worst) { $worst = $diff }
             if ($cover -lt 0.15) { $worst = 255 }
-            $shell.Dispose(); $ref.Dispose(); $icon.Dispose()
+            $shell.Dispose(); $ref.Dispose()
         } catch { $rows += "${size}px: $_"; $worst = 255 }
     }
     try {
@@ -283,8 +320,40 @@ if ($zip) {
     $v = Run-Exe $app @('--verbose', '--version') 120
     $text = ($v.Out + $v.Err)
     Add-Result 'portable-version' '93, 808' ($v.Code -eq 0 -and $text -match 'RustPHP' -and $text -notmatch 'RustPy|PyCharm') ("rustphp --verbose --version (exit $($v.Code)): " + (One-Line $text))
-    $shim = Run-Exe $env:ComSpec @('/d', '/c', (Join-Path $portable 'pstorm.cmd'), '--version') 120
-    Add-Result 'portable-pstorm-shim' '93, 809' ($shim.Code -eq 0 -and ($shim.Out + $shim.Err) -match 'RustPHP') ("pstorm.cmd --version (exit $($shim.Code)): " + (One-Line ($shim.Out + $shim.Err)))
+    $shim = Run-Exe $env:ComSpec @('/d', '/c', (Join-Path $portable 'pstorm.cmd'), '--verbose', '--version', '>', (Join-Path $work 'shim.txt'), '2>&1') 120
+    $shimText = if (Test-Path (Join-Path $work 'shim.txt')) { Get-Content -Raw (Join-Path $work 'shim.txt') } else { '' }
+    Add-Result 'portable-pstorm-shim' '93, 809' ($shim.Code -eq 0 -and "$shimText" -match 'RustPHP \d') ("pstorm.cmd --verbose --version > file (exit $($shim.Code)): " + (One-Line "$shimText"))
+    # A release rustphp.exe is a GUI-subsystem program: what a script gets back from it through
+    # cmd.exe, a batch shim, a file redirection and PowerShell.
+    $probe = @()
+    $cases = [ordered]@{
+        'cmd /c rustphp --version (pipe)' = "`"$app`" --version"
+        'cmd /c pstorm --version (pipe)' = "`"$(Join-Path $portable 'pstorm.cmd')`" --version"
+        'cmd /c rustphp --version > file' = "`"$app`" --version > `"$work\v3.txt`" 2>&1"
+        'cmd /c pstorm --version > file' = "`"$(Join-Path $portable 'pstorm.cmd')`" --version > `"$work\v4.txt`" 2>&1"
+        'cmd /c start /wait /b rustphp --version (pipe)' = "start `"`" /wait /b `"$app`" --version"
+    }
+    $n = 0; $silent = @()
+    foreach ($name in $cases.Keys) {
+        $n++
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = $env:ComSpec; $start.Arguments = '/d /s /c "' + $cases[$name] + '"'; $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true; $start.WorkingDirectory = $work
+        $p = [Diagnostics.Process]::Start($start)
+        $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch {} }
+        Start-Sleep -Milliseconds 1500
+        $got = if ($o.Wait(5000)) { $o.Result } else { '<pipe still open>' }
+        $file = Join-Path $work "v$n.txt"
+        if ($name -match '> file') { $got = if (Test-Path $file) { Get-Content -Raw $file } else { '<no file>' } }
+        $okCase = "$got" -match 'RustPHP \d'
+        if (-not $okCase) { $silent += $name }
+        $probe += "$name -> exit $($p.ExitCode), $(if ($okCase) { 'prints the version' } else { "no version text ('$(One-Line "$got")')" })"
+    }
+    $ps = (& $app --version 2>&1 | Out-String)
+    $probe += "PowerShell '& rustphp.exe --version | Out-String' -> $(if ($ps -match 'RustPHP \d') { 'prints the version' } else { "no version text ('$(One-Line $ps)')" })"
+    if ($ps -notmatch 'RustPHP \d') { $silent += 'PowerShell pipeline' }
+    Add-Result 'cli-output-capture' '93, 809' ($silent.Count -eq 0) ("command-line output of the release (GUI-subsystem) rustphp.exe as scripts capture it: " + ($probe -join '; '))
     $vi = (Get-Item $app).VersionInfo
     Add-Result 'exe-version-resource' '93' ($true) "version resource: ProductName '$($vi.ProductName)', FileDescription '$($vi.FileDescription)', CompanyName '$($vi.CompanyName)', FileVersion '$($vi.FileVersion)' (informational)"
     $sig = Get-AuthenticodeSignature -FilePath $app
@@ -333,20 +402,23 @@ foreach ($f in 'windows_browser_acceptance.exe', 'windows_chromium_diagnostic.ex
     Copy-Item (Join-Path $Pack $f) $pack2 -ErrorAction SilentlyContinue
 }
 Copy-Item (Join-Path $repo 'qa\windows\run-chromium-diagnostic.ps1') $pack2 -Force
+if ($MesaDir) { foreach ($dll in 'opengl32.dll', 'libgallium_wgl.dll', 'libglapi.dll') { Copy-Item (Join-Path $MesaDir $dll) $pack2 -ErrorAction SilentlyContinue } }
 Run-SubScript 'msi-browsers-webview2' '808, 809, 682' $pack2 'run-windows-acceptance-2.ps1' @('-Gui') 'windows-acceptance-2-summary.txt'
 $leftover = RustPhp-Registry
 Add-Result 'msi-leaves-nothing' '808, 809' ($leftover.Count -eq 0) "RustPHP registry entries of the current user after the MSI checks: $(if ($leftover.Count) { $leftover -join ', ' } else { 'none' })"
 
 # --- 4. the MSI the release recipe built: full per-user install -------------------------
 if ($msi -and $leftover.Count -eq 0) {
-    $dir = Join-Path $work 'msi install'
+    $dir = Join-Path $work 'msi-install'
     $pathBefore = User-Path
     $log = Join-Path $Out 'release-msi-install.log'
-    $i = Run-Exe "$env:SystemRoot\System32\msiexec.exe" @('/i', $msi.FullName, '/qn', '/norestart', "INSTALLFOLDER=$dir", 'ASSOCIATE_FILES=1', 'CONTEXT_MENU=1', 'ADD_TO_PATH=1', '/l*v', $log) 900
+    $i = Run-Exe "$env:SystemRoot\System32\msiexec.exe" @('/i', $msi.FullName, '/qn', '/norestart', "INSTALLFOLDER=$dir", 'ASSOCIATE_FILES=1', 'CONTEXT_MENU=1', 'ADD_TO_PATH=1', '/l*v', $log) 600
+    [RustPhpShell]::AssociationsChanged()
     $exe = Join-Path $dir 'rustphp.exe'
     $reg = RustPhp-Registry
     $onPath = (User-Path) -split ';' | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
     $kind = if (Test-Path $exe) { One-Line ((Run-Exe $exe @('--verbose', '--version') 120).Out) } else { '' }
+    $msiPstorm = Test-Path (Join-Path $dir 'pstorm.cmd')
     $ow = @{}
     foreach ($ext in '.php', '.phtml', '.twig', '.json') { try { $ow[$ext] = @([RustPhpShell]::OpenWith($ext) | Where-Object { $_ -match 'RustPHP|rustphp' }) } catch { $ow[$ext] = @() } }
     $offered = @($ow.Keys | Where-Object { $ow[$_].Count } | Sort-Object)
@@ -355,8 +427,9 @@ if ($msi -and $leftover.Count -eq 0) {
     $u = Run-Exe "$env:SystemRoot\System32\msiexec.exe" @('/x', $msi.FullName, '/qn', '/norestart') 900
     Start-Sleep 2
     $after = RustPhp-Registry
-    $clean = $u.Code -eq 0 -and -not (Test-Path $exe) -and $after.Count -eq 0 -and (User-Path) -eq $pathBefore
-    Add-Result 'release-msi-uninstall' '808, 809' $clean "msiexec /x (exit $($u.Code)): files removed $(-not (Test-Path $exe)), registry left: $(if ($after.Count) { $after -join ', ' } else { 'none' }), user PATH restored: $((User-Path) -eq $pathBefore)"
+    $clean = $u.Code -eq 0 -and -not (Test-Path $exe) -and $after.Count -eq 0 -and (Same-PathList (User-Path) $pathBefore)
+    Add-Result 'release-msi-uninstall' '808, 809' $clean "msiexec /x (exit $($u.Code)): files removed $(-not (Test-Path $exe)), registry left: $(if ($after.Count) { $after -join ', ' } else { 'none' }), user PATH entries as before: $(Same-PathList (User-Path) $pathBefore)"
+    [Environment]::SetEnvironmentVariable('Path', $pathBefore, 'User')
 } elseif ($msi) { Add-Result 'release-msi-install' '808, 809' $false 'skipped: RustPHP registry entries were left by the previous step' }
 
 # --- 5. Inno Setup installer: every task on -----------------------------------------------
@@ -404,7 +477,7 @@ if ($setup) {
         $iconSpec = Reg-Default 'Software\Classes\RustPHP.php\DefaultIcon'
         $iconFile = ($iconSpec -replace ',\s*-?\d+$', '').Trim('"')
         $bmp = [RustPhpShell]::ShellImage($iconFile, 48)
-        $ref = (New-Object System.Drawing.Icon((Join-Path $repo 'packaging\windows\rustphp.ico'), 48, 48)).ToBitmap()
+        $ref = Ico-Frame (Join-Path $repo 'packaging\windows\rustphp.ico') 48
         $diff = [RustPhpShell]::Difference($bmp, $ref)
         $bmp.Save((Join-Path $Out 'explorer-icon-progid-48.png'), [System.Drawing.Imaging.ImageFormat]::Png)
         Add-Result 'inno-association-icon' '93, 809' ((Test-Path $iconFile) -and $diff -lt 12) ("DefaultIcon '$iconSpec' exists and renders as the RustPHP icon (difference {0:N1})" -f $diff)
@@ -445,8 +518,8 @@ if ($setup) {
     $userPath = User-Path
     $onPath = @($userPath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }).Count -eq 1
     $fresh = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $userPath
-    $r1 = Run-Exe $env:ComSpec @('/d', '/c', 'where rustphp && where pstorm && rustphp --verbose --version && pstorm --version') 180 @{ Path = $fresh }
-    $text = $r1.Out + $r1.Err
+    $r1 = Run-Exe $env:ComSpec @('/d', '/c', "where rustphp && where pstorm && rustphp --verbose --version > $work\inno-v.txt 2>&1 && pstorm --version >> $work\inno-v.txt 2>&1") 180 @{ Path = $fresh }
+    $text = $r1.Out + $r1.Err + $(if (Test-Path "$work\inno-v.txt") { Get-Content -Raw "$work\inno-v.txt" } else { '' })
     $first = @($text -split "`r?`n" | Where-Object { $_ -match 'rustphp\.exe$|pstorm\.cmd$' })
     $ok = $onPath -and $r1.Code -eq 0 -and $first.Count -ge 2 -and $first[0] -ieq $exe -and $first[1] -ieq (Join-Path $dir 'pstorm.cmd') -and $text -match 'install: installer'
     Add-Result 'inno-path-launchers' '93, 809' $ok ("user PATH has the install folder once: $onPath; in a fresh environment (exit $($r1.Code)): " + (One-Line $text))
@@ -455,8 +528,9 @@ if ($setup) {
     if ($unins) { $u = Run-Exe $unins.FullName @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 900; Start-Sleep 5 } else { $u = [pscustomobject]@{ Code = -1 } }
     $after = RustPhp-Registry
     $extra = @($after | Where-Object { $before -notcontains $_ })
-    $clean = $u.Code -eq 0 -and -not (Test-Path $uninstallKey) -and -not (Test-Path $exe) -and $extra.Count -eq 0 -and (User-Path) -eq $pathBefore
-    Add-Result 'inno-uninstall' '808, 809' $clean "uninstaller exit $($u.Code): uninstall entry removed $(-not (Test-Path $uninstallKey)), rustphp.exe removed $(-not (Test-Path $exe)), folder left: $(if (Test-Path $dir) { @(Get-ChildItem $dir -Force | ForEach-Object Name) -join ', ' } else { 'gone' }), registry left: $(if ($extra.Count) { $extra -join ', ' } else { 'none' }), user PATH restored: $((User-Path) -eq $pathBefore)"
+    $clean = $u.Code -eq 0 -and -not (Test-Path $uninstallKey) -and -not (Test-Path $exe) -and $extra.Count -eq 0 -and (Same-PathList (User-Path) $pathBefore)
+    Add-Result 'inno-uninstall' '808, 809' $clean "uninstaller exit $($u.Code): uninstall entry removed $(-not (Test-Path $uninstallKey)), rustphp.exe removed $(-not (Test-Path $exe)), folder left: $(if (Test-Path $dir) { @(Get-ChildItem $dir -Force | ForEach-Object Name) -join ', ' } else { 'gone' }), registry left: $(if ($extra.Count) { $extra -join ', ' } else { 'none' }), user PATH entries as before: $(Same-PathList (User-Path) $pathBefore) (before '$pathBefore', after '$(User-Path)')"
+    [Environment]::SetEnvironmentVariable('Path', $pathBefore, 'User')
 } else { Add-Result 'inno-install' '808, 809' $false 'no Inno Setup installer in the pack' }
 
 # --- 6. MSIX (test-signed copy of the Store package) -------------------------------------
@@ -482,7 +556,10 @@ if ($msix) {
 # --- 7. native PHP on Windows ---------------------------------------------------------------
 if (-not $Php) { $cmd = Get-Command php.exe -ErrorAction SilentlyContinue | Select-Object -First 1; if ($cmd) { $Php = $cmd.Source } }
 if ($Php -and (Test-Path $Php) -and (Test-Path (Join-Path $pack2 'windows_php_acceptance.exe'))) {
-    Copy-Item (Join-Path $repo 'qa\windows\check-native-icon.ps1') $pack2 -Force
+    Copy-Item (Join-Path $repo 'qa\windows\check-native-icon.ps1'), (Join-Path $repo 'qa\windows\run-php-acceptance.ps1') $pack2 -Force
+    Get-ChildItem $pack2 -File | Where-Object { $_.Name -notmatch '(summary\.txt|report\.json|stderr\.txt|SHA256SUMS)$' } |
+        ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } | Set-Content -Encoding ascii (Join-Path $work 'sums.txt')
+    Move-Item (Join-Path $work 'sums.txt') (Join-Path $pack2 'SHA256SUMS') -Force
     Run-SubScript 'windows-php' '488' $pack2 'run-php-acceptance.ps1' @('-Php', $Php) 'php-acceptance-summary.txt'
 } else { Add-Result 'windows-php' '488' $false 'no Windows php.exe or helper' -Skip }
 
