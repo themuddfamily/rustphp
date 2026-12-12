@@ -490,8 +490,12 @@ fn refresh(
             PhpIndexUpdate::Full => {}
         }
     }
-    let (build, persist) =
-        build_unsaved(root, excluded, cache_dir, previous.map(|build| &build.index));
+    let (build, persist) = build_unsaved(
+        root,
+        excluded,
+        cache_dir,
+        previous.map(|build| &build.index),
+    );
     match previous {
         Some(previous)
             if build.stats.scanned == 0
@@ -946,6 +950,13 @@ mod tests {
             .class("App\\First", &build.plan.filter)
             .is_none());
         assert!(!service.is_dumb());
+        // The cache is written after publication, off the build job.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while service.saving() {
+            service.maintain(&cache);
+            assert!(Instant::now() < deadline, "PHP index was not saved");
+            std::thread::yield_now();
+        }
 
         let mut warm = PhpIndexService::default();
         warm.sync(Some(&second), std::iter::empty());
@@ -967,6 +978,112 @@ mod tests {
         warm.sync(None, std::iter::empty());
         assert!(warm.current().is_none());
         assert!(!warm.is_dumb());
+    }
+
+    /// Runs the service until it is neither refreshing nor waiting to.
+    fn settle(service: &mut PhpIndexService, cache: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while service.is_dumb() {
+            service.maintain(cache);
+            assert!(Instant::now() < deadline, "PHP index did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn refreshes_follow_reported_paths_and_publish_only_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        write(
+            &root.join("composer.json"),
+            "{\"autoload\":{\"psr-4\":{\"App\\\\\":\"src/\"}}}",
+        );
+        write(
+            &root.join("src/Type.php"),
+            "<?php namespace App; class Type {}",
+        );
+        let cache = dir.path().join("cache");
+        let mut service = PhpIndexService::default();
+        service.sync(Some(&root), std::iter::empty());
+        settle(&mut service, &cache);
+        let generation = service.generation();
+        let first = service.current().unwrap();
+
+        // The IDE's own state, its settings directory and version-control
+        // data are not index input: nothing starts.
+        write(&root.join(".rustphp/tasks.json"), "{}");
+        write(&dir.path().join("config/settings.json"), "{}");
+        service.paths_changed([
+            (root.join(".rustphp/tasks.json"), true),
+            (root.join(".rustphp"), false),
+            (dir.path().join("config/settings.json"), true),
+            (root.join(".git/index.lock"), true),
+        ]);
+        assert!(!service.is_dumb());
+
+        // A reported file whose content is what the index holds, and a walk
+        // that finds nothing new, publish nothing: consumers keep what they
+        // derived from this generation.
+        service.paths_changed([(root.join("src/Type.php"), false)]);
+        assert!(service.is_dumb());
+        settle(&mut service, &cache);
+        service.files_changed();
+        settle(&mut service, &cache);
+        assert_eq!(service.generation(), generation);
+        assert!(Arc::ptr_eq(&first, &service.current().unwrap()));
+
+        // A changed file is read again without a walk of the roots.
+        write(
+            &root.join("src/Type.php"),
+            "<?php namespace App; class Type {} class Other {}",
+        );
+        write(
+            &root.join("src/Unreported.php"),
+            "<?php namespace App; class Unreported {}",
+        );
+        service.paths_changed([(root.join("src/Type.php"), false)]);
+        settle(&mut service, &cache);
+        let build = service.current().unwrap();
+        assert_eq!(service.generation(), generation + 1);
+        assert_eq!(build.stats.scanned, 1);
+        assert!(build
+            .index
+            .class("App\\Other", &build.plan.filter)
+            .is_some());
+        assert!(
+            build
+                .index
+                .class("App\\Unreported", &build.plan.filter)
+                .is_none(),
+            "only the reported path was read"
+        );
+
+        // A new directory is walked.
+        write(
+            &root.join("src/Sub/Deep.php"),
+            "<?php namespace App\\Sub; class Deep {}",
+        );
+        service.paths_changed([(root.join("src/Sub"), true)]);
+        settle(&mut service, &cache);
+        let build = service.current().unwrap();
+        assert!(build
+            .index
+            .class("App\\Sub\\Deep", &build.plan.filter)
+            .is_some());
+        assert!(build
+            .index
+            .class("App\\Unreported", &build.plan.filter)
+            .is_some());
+
+        // The refreshed index reaches the cache.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while service.saving() {
+            service.maintain(&cache);
+            assert!(Instant::now() < deadline, "PHP index was not saved");
+            std::thread::yield_now();
+        }
+        let saved = PhpIndex::load(&cache_file(&cache, &root)).unwrap();
+        assert!(saved.same_files(&service.current().unwrap().index));
     }
 
     #[test]

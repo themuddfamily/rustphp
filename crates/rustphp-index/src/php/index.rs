@@ -1106,6 +1106,128 @@ mod tests {
     }
 
     #[test]
+    fn path_updates_match_a_full_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join("src/A.php"), "<?php namespace App; class A {}");
+        write(
+            &root.join("src/sub/B.php"),
+            "<?php namespace App; class B {}",
+        );
+        write(
+            &root.join("src/old/C.php"),
+            "<?php namespace App; class C {}",
+        );
+        write(
+            &root.join("vendor/acme/lib/src/V.php"),
+            "<?php namespace Acme; class V {}",
+        );
+        write(&root.join("notes.txt"), "text");
+        let input = PhpIndexInput {
+            roots: vec![
+                PhpRoot {
+                    path: root.join("vendor/acme/lib/src"),
+                    origin: PhpOrigin::Vendor("acme/lib".into()),
+                },
+                PhpRoot {
+                    path: root.to_path_buf(),
+                    origin: PhpOrigin::Project,
+                },
+            ],
+            excluded: vec![root.join("vendor")],
+            max_file_size: None,
+            shared: None,
+        };
+        assert!(input.may_list(&root.join("src/A.php")));
+        assert!(input.may_list(&root.join("vendor/acme/lib/src/V.php")));
+        assert!(!input.may_list(&root.join("vendor/other/x.php")));
+        assert!(!input.may_list(&root.join(".rustphp/workspace.json")));
+        assert!(!input.may_list(&root.join("node_modules/x/a.php")));
+        assert!(!input.may_list(&root.parent().unwrap().join("config/settings.json")));
+        let (index, _) = PhpIndex::build(&input, &TokenScanner, None);
+        let change = |path: &str, structural: bool| PhpChangedPath {
+            path: root.join(path),
+            structural,
+        };
+        let unchanged = [
+            change("src/A.php", false),
+            change("notes.txt", false),
+            change("src", false),
+            change(".rustphp/tasks.json", true),
+            change("vendor/other/x.php", true),
+            change("gone.tmp", true),
+        ];
+        assert!(matches!(
+            index.update_paths(&input, &TokenScanner, &unchanged),
+            PhpIndexUpdate::Unchanged
+        ));
+
+        // One file rewritten, one created, one removed, one directory
+        // removed, changes in vendor code and in ignored places.
+        write(
+            &root.join("src/A.php"),
+            "<?php namespace App; class A {} class A2 {}",
+        );
+        write(
+            &root.join("src/New.php"),
+            "<?php namespace App; class Fresh {}",
+        );
+        std::fs::remove_file(root.join("src/sub/B.php")).unwrap();
+        std::fs::remove_dir_all(root.join("src/old")).unwrap();
+        write(
+            &root.join("vendor/acme/lib/src/V.php"),
+            "<?php namespace Acme; class V {} class W {}",
+        );
+        write(&root.join("vendor/other/x.php"), "<?php class Unlisted {}");
+        write(&root.join("node_modules/x/a.php"), "<?php class Ignored {}");
+        let changes = [
+            change("src/A.php", false),
+            change("src/New.php", true),
+            change("src/sub/B.php", true),
+            change("src/old", true),
+            change("vendor/acme/lib/src/V.php", false),
+            change("vendor/other/x.php", true),
+            change("node_modules/x/a.php", true),
+        ];
+        let PhpIndexUpdate::Updated(updated, stats) =
+            index.update_paths(&input, &TokenScanner, &changes)
+        else {
+            panic!("the changes apply by path");
+        };
+        let (full, full_stats) = PhpIndex::build(&input, &TokenScanner, Some(&index));
+        assert!(updated.same_files(&full));
+        assert_eq!(stats, full_stats);
+        assert_eq!(stats.scanned, 3);
+        let filter = PhpIndexFilter::default();
+        assert!(updated.class("App\\A2", &filter).is_some());
+        assert!(updated.class("App\\Fresh", &filter).is_some());
+        assert!(updated.class("Acme\\W", &filter).is_some());
+        assert!(updated.class("App\\B", &filter).is_none());
+        assert!(updated.class("App\\C", &filter).is_none());
+        assert!(updated.class("Unlisted", &filter).is_none());
+
+        // A new directory may bring any number of files: walk.
+        write(
+            &root.join("src/added/D.php"),
+            "<?php namespace App; class D {}",
+        );
+        assert!(matches!(
+            updated.update_paths(&input, &TokenScanner, &[change("src/added", true)]),
+            PhpIndexUpdate::Full
+        ));
+        // ... but not a directory that only reports a change inside it, or
+        // a new directory no root lists.
+        assert!(matches!(
+            updated.update_paths(
+                &input,
+                &TokenScanner,
+                &[change("src/added", false), change("node_modules/x", true)]
+            ),
+            PhpIndexUpdate::Unchanged
+        ));
+    }
+
+    #[test]
     fn duplicate_classes_prefer_project_then_vendor_and_refresh_rescans_changes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
