@@ -455,11 +455,13 @@ impl IdeApp {
         } else {
             Arc::new(rustphp_semantic::php::WithoutMeta(source))
         };
+        crate::performance_trace::phase("before_index_db");
         let db = Arc::new(PhpDb::new(source));
         db.set_model_helper_policy(model_helpers);
         for extension in self.php_framework_extensions() {
             db.add_extension(extension);
         }
+        crate::performance_trace::phase("index_db_extensions");
         if let Some((_, previous)) = self.php_inspections.db.replace((generation, db.clone())) {
             // The open buffers' parses and models depend on their text only:
             // a new index generation keeps them instead of parsing every
@@ -482,6 +484,7 @@ impl IdeApp {
             // Its caches are large: freed off the UI thread.
             crate::deferred_drop::drop_in_background(previous);
         }
+        crate::performance_trace::phase("index_db_adopt");
         Some(db)
     }
 

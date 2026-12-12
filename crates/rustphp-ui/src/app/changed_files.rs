@@ -63,7 +63,10 @@ impl ChangedFiles {
             })
             .unwrap_or_default();
         changed.extend(modified.iter().cloned());
-        changed.sort();
+        // By the paths' text, not component by component (the same order
+        // for these normalized absolute paths except around separators, and
+        // several times cheaper on Windows).
+        changed.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
         changed.dedup();
         let mut with_status: HashSet<PathBuf> = status
             .map(|status| status.keys().cloned().collect())
