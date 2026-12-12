@@ -13,14 +13,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustphp_core::TextRange;
-use rustphp_semantic::php::model::{declared_type, ClassKind, Location};
-use rustphp_semantic::php::names::NameContext;
 use rustphp_semantic::php::PhpType;
+use rustphp_semantic::php::model::{ClassKind, Location, declared_type};
+use rustphp_semantic::php::names::NameContext;
+use rustphp_syntax::php::PhpSyntaxNode;
 use rustphp_syntax::php::ast::{self, FunctionLike, PhpAstNode};
 use rustphp_syntax::php::query::doc_comment;
-use rustphp_syntax::php::PhpSyntaxNode;
 
-use super::{kind, name_text, Cx, N};
+use super::{Cx, N, kind, name_text};
 
 /// One declared parameter.
 #[derive(Clone, Debug)]
@@ -101,16 +101,25 @@ fn attribute_name(attribute: &ast::Attribute) -> String {
         .unwrap_or_default()
 }
 
-/// Availability (`from`, `to`) of a stub element by its attributes.
-/// `(from, to)` versions.
-type Availability = (Option<(u8, u8)>, Option<(u8, u8)>);
+/// Lower bound, inclusive legacy upper bound, and exclusive native upper bound.
+type Availability = (Option<(u8, u8)>, Option<(u8, u8)>, Option<(u8, u8)>);
 
 fn available_range(node: &PhpSyntaxNode) -> Availability {
     let mut from = None;
     let mut to = None;
+    let mut until = None;
     for group in ast::children::<ast::AttributeGroup>(node) {
         for attribute in group.attributes() {
-            if rustphp_core::php_names::is_availability_attribute(&attribute_name(&attribute)) {
+            let name = attribute_name(&attribute);
+            if name == "Since" {
+                from = attribute_arg(&attribute, "#0")
+                    .and_then(|v| parse_version(&v))
+                    .or(from);
+            } else if name == "Until" {
+                until = attribute_arg(&attribute, "#0")
+                    .and_then(|v| parse_version(&v))
+                    .or(until);
+            } else if rustphp_core::php_names::is_availability_attribute(&name) {
                 from = attribute_arg(&attribute, "from")
                     .or_else(|| attribute_arg(&attribute, "#0"))
                     .and_then(|v| parse_version(&v));
@@ -118,7 +127,7 @@ fn available_range(node: &PhpSyntaxNode) -> Availability {
             }
         }
     }
-    (from, to)
+    (from, to, until)
 }
 
 fn read_meta(node: &PhpSyntaxNode) -> Meta {
@@ -150,6 +159,25 @@ fn read_meta(node: &PhpSyntaxNode) -> Meta {
                 }
             } else if line.starts_with("@internal") {
                 meta.internal = true;
+            }
+        }
+    }
+    let (from, to, until) = available_range(node);
+    meta.since = from.or(meta.since);
+    meta.removed = until
+        .or_else(|| to.and_then(|(major, minor)| minor.checked_add(1).map(|next| (major, next))))
+        .or(meta.removed);
+    for group in ast::children::<ast::AttributeGroup>(node) {
+        for attr in group.attributes() {
+            if attribute_name(&attr) == "Deprecated" {
+                meta.deprecated =
+                    Some(attribute_arg(&attr, "since").and_then(|v| parse_version(&v)));
+                if let Some(reason) = attribute_arg(&attr, "message")
+                    .or_else(|| attribute_arg(&attr, "reason"))
+                    .or_else(|| attribute_arg(&attr, "#0"))
+                {
+                    meta.reason = Some(reason.trim_matches(['\'', '"']).to_owned());
+                }
             }
         }
     }
@@ -236,8 +264,11 @@ impl Cx<'_> {
         if let Some(func) = &func {
             for param in func.params() {
                 if in_stubs {
-                    let (from, to) = available_range(param.syntax());
-                    if from.is_some_and(|f| level < f) || to.is_some_and(|t| level > t) {
+                    let (from, to, until) = available_range(param.syntax());
+                    if from.is_some_and(|f| level < f)
+                        || to.is_some_and(|t| level > t)
+                        || until.is_some_and(|t| level >= t)
+                    {
                         continue;
                     }
                 }
@@ -659,5 +690,32 @@ pub(super) fn documented_contract(ty: &PhpType) -> bool {
         }
         PhpType::CallableSignature(_) | PhpType::EnumCase { .. } => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    #[test]
+    fn native_stub_boundaries_and_deprecation_survive_metadata_reading() {
+        let parsed = rustphp_syntax::php::parse(
+            r"<?php
+#[\Since('8.1')]
+#[\Until('8.4')]
+#[\Deprecated(message: 'Use replacement', since: '8.2')]
+function old() {}
+",
+        );
+        let decl = parsed
+            .syntax_node()
+            .descendants()
+            .find(|n| kind(n) == Some(N::FunctionDecl))
+            .unwrap();
+        let meta = read_meta(&decl);
+        assert_eq!(meta.since, Some((8, 1)));
+        assert_eq!(meta.removed, Some((8, 4)));
+        assert_eq!(meta.deprecated, Some(Some((8, 2))));
+        assert_eq!(meta.reason.as_deref(), Some("Use replacement"));
     }
 }
