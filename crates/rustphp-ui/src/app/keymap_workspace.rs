@@ -626,3 +626,41 @@ impl IdeApp {
         false
     }
 }
+
+/// On macOS a key pressed with Option also arrives as text (⌥1 is "¡"). Once
+/// the chord ran an action, that text must not be typed into whatever the
+/// action focused (⌥1 used to start a "¡" speed search in the Project view).
+/// Option combinations that are not shortcuts keep typing their character.
+pub(super) fn drop_option_shortcut_text(
+    events: &mut Vec<egui::Event>,
+    mods: egui::Modifiers,
+    macos: bool,
+) {
+    if macos && mods.alt {
+        events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    }
+}
+
+#[cfg(test)]
+mod option_text_tests {
+    use super::drop_option_shortcut_text;
+
+    fn events() -> Vec<egui::Event> {
+        vec![egui::Event::Text("¡".into()), egui::Event::PointerGone]
+    }
+
+    #[test]
+    fn consumed_option_shortcut_drops_its_text_on_macos_only() {
+        let mut macos = events();
+        drop_option_shortcut_text(&mut macos, egui::Modifiers::ALT, true);
+        assert_eq!(macos, vec![egui::Event::PointerGone]);
+
+        let mut other = events();
+        drop_option_shortcut_text(&mut other, egui::Modifiers::ALT, false);
+        assert_eq!(other.len(), 2, "AltGr text is kept on other platforms");
+
+        let mut plain = events();
+        drop_option_shortcut_text(&mut plain, egui::Modifiers::NONE, true);
+        assert_eq!(plain.len(), 2, "text without Option is not a shortcut's");
+    }
+}

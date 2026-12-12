@@ -9252,6 +9252,13 @@ impl IdeApp {
                 continue;
             }
             if ui.input_mut(|i| i.consume_key(mods, key)) {
+                ui.input_mut(|i| {
+                    keymap_workspace::drop_option_shortcut_text(
+                        &mut i.events,
+                        mods,
+                        cfg!(target_os = "macos"),
+                    );
+                });
                 let ctx = ui.ctx().clone();
                 self.handle_action(action, &ctx);
             }
