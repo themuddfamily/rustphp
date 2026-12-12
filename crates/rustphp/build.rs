@@ -28,8 +28,50 @@ fn main() {
         path.into_owned()
     };
     let escaped = regular.replace('\\', "\\\\");
-    fs::write(&rc, format!("1 ICON \"{escaped}\"\n"))
-        .expect("cannot write RustPHP icon resource script");
+    // Version information: what Explorer's Properties > Details, Task Manager and the
+    // "Open with" list show for rustphp.exe (without it they fall back to the file name).
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let mut numbers = version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|part| part.parse::<u16>().unwrap_or(0))
+        .chain(std::iter::repeat(0));
+    let numeric = format!(
+        "{},{},{},0",
+        numbers.next().unwrap(),
+        numbers.next().unwrap(),
+        numbers.next().unwrap()
+    );
+    let script = format!(
+        "1 ICON \"{escaped}\"\n\
+         1 VERSIONINFO\n\
+         FILEVERSION {numeric}\n\
+         PRODUCTVERSION {numeric}\n\
+         FILEOS 0x40004L\n\
+         FILETYPE 0x1L\n\
+         BEGIN\n\
+         BLOCK \"StringFileInfo\"\n\
+         BEGIN\n\
+         BLOCK \"040904B0\"\n\
+         BEGIN\n\
+         VALUE \"CompanyName\", \"RustPHP contributors\\0\"\n\
+         VALUE \"FileDescription\", \"RustPHP\\0\"\n\
+         VALUE \"FileVersion\", \"{version}\\0\"\n\
+         VALUE \"InternalName\", \"rustphp\\0\"\n\
+         VALUE \"OriginalFilename\", \"rustphp.exe\\0\"\n\
+         VALUE \"ProductName\", \"RustPHP\\0\"\n\
+         VALUE \"ProductVersion\", \"{version}\\0\"\n\
+         END\n\
+         END\n\
+         BLOCK \"VarFileInfo\"\n\
+         BEGIN\n\
+         VALUE \"Translation\", 0x409, 1200\n\
+         END\n\
+         END\n"
+    );
+    fs::write(&rc, script).expect("cannot write RustPHP resource script");
 
     let target = env::var("TARGET").unwrap();
     let resource = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

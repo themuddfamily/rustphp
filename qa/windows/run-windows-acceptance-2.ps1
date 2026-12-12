@@ -307,8 +307,8 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
         } else { Note "FAIL  catalogue step missing (environment creation failed)"; $fails++ }
     }
 }
-$catalogueAfter = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
 }
+$catalogueAfter = if (Test-Path -LiteralPath $userCatalogue) { (Get-Item -LiteralPath $userCatalogue).LastWriteTimeUtc.Ticks } else { 0 }
 Check ($catalogueBefore -eq $catalogueAfter) "your own RustPHP interpreter catalogue ($userCatalogue) was not touched"
 Note ""
 
@@ -422,6 +422,14 @@ if ($br) {
         if (-not $wv2) { Note "note: WebView2 runtime not found in the registry; the preview needs it" }
         Check ($w.loaded -and $w.javascript -and $w.stylesheet) "WebView2 built-in preview in the RustPHP window loaded the page, ran JavaScript, applied CSS ($($w.load_ms) ms, UA: $($w.user_agent)) $($w.error)"
         Check ("$($w.user_agent)" -match 'Edg/') "the built-in preview is the Edge WebView2 engine"
+        Check ($w.navigated_same_origin) "WebView2 built-in preview followed a same-origin link to the second page"
+        # WebView2 has usually sent the navigation request by the time the host's refusal
+        # (NavigationStarting, Cancel) takes effect; what must hold is that the IDE refused it
+        # and the document was not replaced. (A page can reach the same address with a
+        # subresource request anyway.)
+        $refused = @($w.refusals_logged | Where-Object { $_ -match '/blocked' }).Count -gt 0
+        Check ($w.stayed_after_cross_origin_attempt -and $refused) "WebView2 built-in preview refused the page's cross-origin navigation: the IDE logged the refusal ($refused) and the second page stayed loaded ($($w.stayed_after_cross_origin_attempt))"
+        if ($w.cross_origin_requested) { Note "note: the refused address still received WebView2's navigation request (Sec-Fetch-Mode: navigate) before the cancellation: $("$($w.cross_origin_request_head)".Substring(0, [Math]::Min(160, "$($w.cross_origin_request_head)".Length)))" }
         Check ($w.user_data_in_system_dir -and -not $w.user_data_beside_exe) "WebView2 keeps its data in RustPHP's system folder, not beside rustphp.exe"
         Check (-not $w.killed_after_timeout) "the RustPHP window closed itself after the check (exit $($w.exit))"
         if (-not $w.loaded) { foreach ($l in @($w.log)) { Note "  log: $l" } }

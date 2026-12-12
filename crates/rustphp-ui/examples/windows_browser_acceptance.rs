@@ -267,6 +267,33 @@ fn open_and_stop(
     };
     out["load_ms"] = json!(started.elapsed().as_millis());
     out["loaded"] = json!(hit.is_some());
+    // The page then follows a same-origin link (allowed) and its second page
+    // tries a top-level navigation to another origin (the beacon listener),
+    // which the preview must refuse: the listener never sees `/blocked`, and
+    // the second page is still alive afterwards to say so.
+    let after: Vec<String> = seen.lock().unwrap()[before..]
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    out["navigated_same_origin"] = json!(after
+        .iter()
+        .any(|p| p.starts_with("/beacon?") && p.contains("kind=webview2-next&")));
+    out["stayed_after_cross_origin_attempt"] = json!(after
+        .iter()
+        .any(|p| p.starts_with("/beacon?") && p.contains("kind=webview2-stayed&")));
+    out["cross_origin_requested"] = json!(after.iter().any(|p| p.starts_with("/blocked")));
+    out["cross_origin_request_head"] = json!(seen.lock().unwrap()[before..]
+        .iter()
+        .find(|(path, _)| path.starts_with("/blocked"))
+        .map(|(_, head)| head.clone()));
+    out["refusals_logged"] = json!(out["log"]
+        .as_array()
+        .map(|lines| lines
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| line.contains("refused navigation"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);
@@ -316,8 +343,8 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
         .env("RUSTPHP_CONFIG_DIR", &config)
         .env("RUSTPHP_SYSTEM_DIR", &system)
         .env("RUSTPHP_TRUST_ALL", "1")
-        .env("RUSTPHP_SMOKE_DELAY", "20")
-        .env("RUSTPHP_SMOKE_DEADLINE", "60")
+        .env("RUSTPHP_SMOKE_DELAY", "30")
+        .env("RUSTPHP_SMOKE_DEADLINE", "75")
         .current_dir(&project);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -325,7 +352,7 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
             return json!({"ok": false, "error": format!("cannot start {}: {e}", exe.display())})
         }
     };
-    let deadline = started + Duration::from_secs(90);
+    let deadline = started + Duration::from_secs(100);
     let mut exited = None;
     let hit = loop {
         let hit = seen.lock().unwrap()[before..]
@@ -368,9 +395,36 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
         "user_data_in_system_dir": data.is_dir(),
         "user_data_beside_exe": beside_exe.exists(),
         "log": std::fs::read_to_string(system.join("log").join("rustphp.log"))
-            .map(|t| t.lines().rev().take(15).map(str::to_string).collect::<Vec<_>>())
+            .map(|t| t.lines().rev().take(40).map(str::to_string).collect::<Vec<_>>())
             .unwrap_or_default(),
     });
+    // The page then follows a same-origin link (allowed) and its second page
+    // tries a top-level navigation to another origin (the beacon listener),
+    // which the preview must refuse: the listener never sees `/blocked`, and
+    // the second page is still alive afterwards to say so.
+    let after: Vec<String> = seen.lock().unwrap()[before..]
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    out["navigated_same_origin"] = json!(after
+        .iter()
+        .any(|p| p.starts_with("/beacon?") && p.contains("kind=webview2-next&")));
+    out["stayed_after_cross_origin_attempt"] = json!(after
+        .iter()
+        .any(|p| p.starts_with("/beacon?") && p.contains("kind=webview2-stayed&")));
+    out["cross_origin_requested"] = json!(after.iter().any(|p| p.starts_with("/blocked")));
+    out["cross_origin_request_head"] = json!(seen.lock().unwrap()[before..]
+        .iter()
+        .find(|(path, _)| path.starts_with("/blocked"))
+        .map(|(_, head)| head.clone()));
+    out["refusals_logged"] = json!(out["log"]
+        .as_array()
+        .map(|lines| lines
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| line.contains("refused navigation"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);
@@ -387,7 +441,7 @@ fn write_site(project: &Path, beacon: u16) {
         project.join("index.html"),
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>RustPHP Windows browser acceptance</title>\n\
          <link rel=\"stylesheet\" href=\"style.css\"></head>\n\
-         <body><p id=\"value\">RustPHP preview</p><script src=\"app.js\"></script></body></html>\n",
+         <body><p id=\"value\">RustPHP preview</p><a id=\"next\" href=\"next.html\">next</a><script src=\"app.js\"></script></body></html>\n",
     )
     .unwrap();
     std::fs::write(
@@ -405,7 +459,23 @@ fn write_site(project: &Path, beacon: u16) {
              const color = getComputedStyle(document.getElementById('value')).color;\n\
              new Image().src = 'http://127.0.0.1:{beacon}/beacon?kind=' + encodeURIComponent(kind) +\n\
              '&js=' + (6 * 7) + '&css=' + encodeURIComponent(color) + '&t=' + Date.now();\n\
+             if (kind === 'webview2') setTimeout(() => document.getElementById('next').click(), 1500);\n\
              }});\n"
+        ),
+    )
+    .unwrap();
+    // Built-in preview only: a second page on the same origin that attempts a
+    // top-level navigation to another origin and reports that it is still there.
+    std::fs::write(
+        project.join("next.html"),
+        format!(
+            "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>RustPHP preview: second page</title></head>\n\
+             <body><p>second page</p><script>\n\
+             const beacon = 'http://127.0.0.1:{beacon}';\n\
+             new Image().src = beacon + '/beacon?kind=webview2-next&t=' + Date.now();\n\
+             setTimeout(() => {{ location.href = beacon + '/blocked?from=webview2'; }}, 1000);\n\
+             setTimeout(() => {{ new Image().src = beacon + '/beacon?kind=webview2-stayed&t=' + Date.now(); }}, 4000);\n\
+             </script></body></html>\n"
         ),
     )
     .unwrap();
@@ -434,6 +504,16 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
         .map(|(_, value)| value.trim().to_string())
         .unwrap_or_default();
     if !target.is_empty() {
+        // The refused-navigation probe keeps the whole request head (who asked, and how).
+        let agent = if target.starts_with("/blocked") {
+            text.lines()
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        } else {
+            agent
+        };
         seen.lock().unwrap().push((target, agent));
     }
     let body = "ok";

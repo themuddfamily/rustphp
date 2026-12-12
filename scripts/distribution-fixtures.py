@@ -52,12 +52,15 @@ class DistributionContracts(unittest.TestCase):
             subprocess.run(['rustc', '--edition=2021', str(build), '-o', str(script)], check=True)
             env = {**os.environ, 'CARGO_MANIFEST_DIR': str(ROOT / 'crates/rustphp'),
                    'CARGO_CFG_TARGET_OS': 'windows', 'CARGO_CFG_TARGET_ENV': 'gnu',
-                   'TARGET': 'x86_64-pc-windows-gnu', 'OUT_DIR': tmp}
+                   'TARGET': 'x86_64-pc-windows-gnu', 'OUT_DIR': tmp, 'CARGO_PKG_VERSION': '1.2.3-beta.4'}
             subprocess.run([str(script)], env=env, check=True, capture_output=True)
             resources = subprocess.run(['llvm-readobj', '--coff-resources', str(out / 'rustphp-res.o')],
                                        check=True, capture_output=True, text=True).stdout
             self.assertIn('Type: ICON (ID 3)', resources)
             self.assertIn('Type: GROUP_ICON (ID 14)', resources)
+            self.assertIn('VERSIONINFO (ID 16)', resources)
+            self.assertIn('1 VERSIONINFO\nFILEVERSION 1,2,3,0\n', (out / 'rustphp.rc').read_text())
+            self.assertIn('VALUE "ProductName", "RustPHP\\0"', (out / 'rustphp.rc').read_text())
             if shutil.which('llvm-rc'):
                 env.update(CARGO_CFG_TARGET_ENV='msvc', TARGET='aarch64-pc-windows-msvc')
                 subprocess.run([str(script)], env=env, check=True, capture_output=True)
@@ -65,6 +68,7 @@ class DistributionContracts(unittest.TestCase):
                                            check=True, capture_output=True, text=True).stdout
                 self.assertIn('Resource type (int): ICON (ID 3)', resources)
                 self.assertIn('Resource type (int): GROUP_ICON (ID 14)', resources)
+                self.assertIn('(ID 16)', resources)
     def test_release_notes_template(self):
         import subprocess
         out = subprocess.run(['bash', str(ROOT / 'scripts/release-notes.sh'), 'X.Y.Z', str(ROOT / 'packaging/release-notes-template.md')],
