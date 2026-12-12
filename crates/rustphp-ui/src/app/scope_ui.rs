@@ -142,7 +142,65 @@ pub(super) fn scope_selector(
         .combo_named(crate::i18n::tr_static("Scope"));
     before != *selection
 }
+/// The "Changed Files" scope, derived once per VCS status and set of unsaved
+/// tabs: the scope context is captured several times per frame, and building
+/// an ordered set of every changed path each time (10,000 untracked files:
+/// tens of milliseconds, more on Windows) made typing slow.
+#[derive(Default)]
+pub(super) struct ScopeChangedFiles {
+    /// Identity of the status entries and the unsaved tabs the set is from.
+    key: Option<((usize, usize, u64), Vec<PathBuf>)>,
+    files: Arc<BTreeSet<PathBuf>>,
+    #[cfg(test)]
+    pub(super) rebuilds: usize,
+}
+
 impl IdeApp {
+    fn scope_changed_files(&self) -> Arc<BTreeSet<PathBuf>> {
+        let entries = &self.git_panel.entries;
+        let unsaved: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.has_unsaved_changes())
+            .filter_map(|tab| tab.state.path.clone())
+            .collect();
+        let key = (
+            (
+                entries.as_ptr() as usize,
+                entries.len(),
+                self.git_panel.entries_revision,
+            ),
+            unsaved,
+        );
+        let mut cache = self
+            .scope_changed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.key.as_ref() != Some(&key) {
+            let mut files: BTreeSet<PathBuf> = entries
+                .iter()
+                .filter(|entry| {
+                    !matches!(
+                        entry.status,
+                        rustphp_vcs::FileStatus::Ignored | rustphp_vcs::FileStatus::Unmodified
+                    )
+                })
+                .map(|entry| entry.path.clone())
+                .collect();
+            files.extend(key.1.iter().cloned());
+            // The previous set is still alive here, so the new allocation
+            // has another address (frames compare it to notice a change).
+            let files = Arc::new(files);
+            cache.files = files;
+            cache.key = Some(key);
+            #[cfg(test)]
+            {
+                cache.rebuilds += 1;
+            }
+        }
+        cache.files.clone()
+    }
+
     pub(super) fn capture_scope_context(&self) -> ScopeContext {
         let project_scope = self.project_scope();
         let root = self
@@ -159,24 +217,7 @@ impl IdeApp {
             .iter()
             .filter_map(|tab| tab.state.path.clone())
             .collect();
-        let mut changed_files: BTreeSet<_> = self
-            .git_panel
-            .entries
-            .iter()
-            .filter(|entry| {
-                !matches!(
-                    entry.status,
-                    rustphp_vcs::FileStatus::Ignored | rustphp_vcs::FileStatus::Unmodified
-                )
-            })
-            .map(|entry| entry.path.clone())
-            .collect();
-        changed_files.extend(
-            self.tabs
-                .iter()
-                .filter(|tab| tab.has_unsaved_changes())
-                .filter_map(|tab| tab.state.path.clone()),
-        );
+        let changed_files = self.scope_changed_files();
         let recently_changed = self
             .nav
             .history
@@ -634,6 +675,39 @@ mod tests {
             Some(egui::Color32::from_rgb(12, 34, 56))
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "value=1\n");
+    }
+    #[test]
+    fn changed_files_scope_is_derived_once_per_status_snapshot() {
+        let mut app = IdeApp::new_welcome(Settings::default());
+        let entry = |path: &str, status| rustphp_vcs::StatusEntry {
+            path: path.into(),
+            status,
+            staged: false,
+            old_path: None,
+        };
+        app.git_panel.entries = (0..1000)
+            .map(|i| entry(&format!("/p/new/{i}.php"), rustphp_vcs::FileStatus::Untracked))
+            .chain([entry("/p/ignored.php", rustphp_vcs::FileStatus::Ignored)])
+            .collect();
+        let rebuilds = |app: &IdeApp| app.scope_changed.lock().unwrap().rebuilds;
+        let first = app.capture_scope_context();
+        assert_eq!(first.changed_files.len(), 1000);
+        assert!(first.predefined(PredefinedScope::Changed, Path::new("/p/new/7.php")));
+        assert!(!first.predefined(PredefinedScope::Changed, Path::new("/p/ignored.php")));
+        for _ in 0..5 {
+            let again = app.capture_scope_context();
+            assert!(Arc::ptr_eq(&first.changed_files, &again.changed_files));
+        }
+        assert_eq!(rebuilds(&app), 1, "frames share one set");
+        // Another status snapshot replaces the set.
+        app.git_panel.entries = vec![entry("/p/only.php", rustphp_vcs::FileStatus::Modified)];
+        let next = app.capture_scope_context();
+        assert_eq!(rebuilds(&app), 2);
+        assert!(!Arc::ptr_eq(&first.changed_files, &next.changed_files));
+        assert_eq!(
+            next.changed_files.iter().collect::<Vec<_>>(),
+            vec![Path::new("/p/only.php")]
+        );
     }
     #[test]
     fn actual_settings_ui_lists_shared_predefined_custom_patterns_and_color_controls() {

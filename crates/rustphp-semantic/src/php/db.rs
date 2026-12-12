@@ -1243,10 +1243,17 @@ impl PhpDb {
     /// (parse, model, namespace facts: all of the text alone), so a database
     /// built for a new index does not parse the open buffers again.
     pub fn adopt_overlays(&self, previous: &PhpDb) {
+        self.adopt_overlays_where(previous, |_| true);
+    }
+
+    /// [`Self::adopt_overlays`] for the overlays whose path `keep` accepts
+    /// (the others are left behind: buffers closed or saved meanwhile).
+    pub fn adopt_overlays_where(&self, previous: &PhpDb, keep: impl Fn(&Path) -> bool) {
         let overlays: Vec<(PathBuf, Arc<str>)> = previous
             .overlay
             .read()
             .iter()
+            .filter(|(path, _)| keep(path))
             .map(|(path, text)| (path.clone(), text.clone()))
             .collect();
         for (path, text) in overlays {

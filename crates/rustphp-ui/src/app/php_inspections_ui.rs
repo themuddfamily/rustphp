@@ -460,7 +460,20 @@ impl IdeApp {
         for extension in self.php_framework_extensions() {
             db.add_extension(extension);
         }
-        self.php_inspections.db = Some((generation, db.clone()));
+        if let Some((_, previous)) = self.php_inspections.db.replace((generation, db.clone())) {
+            // The open buffers' parses and models depend on their text only:
+            // a new index generation keeps them instead of parsing every
+            // unsaved editor again inside this frame.
+            let unsaved: std::collections::HashSet<&Path> = self
+                .tabs
+                .iter()
+                .filter(|tab| tab.state.language == Language::Php && tab.has_unsaved_changes())
+                .filter_map(|tab| tab.state.path.as_deref())
+                .collect();
+            db.adopt_overlays_where(&previous, |path| unsaved.contains(path));
+            // Its caches are large: freed off the UI thread.
+            crate::deferred_drop::drop_in_background(previous);
+        }
         Some(db)
     }
 

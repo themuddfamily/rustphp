@@ -255,6 +255,8 @@ pub struct GitPanel {
     pub unified_preview: bool,
     local_diff: Option<SideBySide>,
     pub entries: Vec<StatusEntry>,
+    /// Counts replacements of `entries` (for caches derived from them).
+    pub entries_revision: u64,
     /// Paths of `entries` at the last refresh (to tell new changes apart).
     seen: HashSet<PathBuf>,
     pub checked: HashSet<PathBuf>,
@@ -318,6 +320,7 @@ impl Default for GitPanel {
             unified_preview: false,
             local_diff: None,
             entries: Vec::new(),
+            entries_revision: 0,
             seen: HashSet::new(),
             checked: HashSet::new(),
             message: String::new(),
@@ -572,6 +575,7 @@ impl GitPanel {
 
     fn apply_entries(&mut self, entries: Vec<StatusEntry>) {
         self.entries = entries;
+        self.entries_revision += 1;
         // Newly appeared changes default to checked (like PyCharm's default
         // changelist); ones the user unchecked stay unchecked.
         let previous = std::mem::take(&mut self.seen);

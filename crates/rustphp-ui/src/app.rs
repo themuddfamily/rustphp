@@ -1129,6 +1129,8 @@ pub struct IdeApp {
     coverage_panel: CoveragePanel,
     /// Changed files for Find in Files and coverage, per VCS status snapshot.
     changed_files: changed_files::ChangedFiles,
+    /// The "Changed Files" scope of the scope context, per VCS snapshot.
+    scope_changed: std::sync::Mutex<scope_ui::ScopeChangedFiles>,
     profiler_panel: ProfilerPanel,
     concurrency_panel: ConcurrencyPanel,
     http_panel: HttpPanel,
@@ -1519,6 +1521,7 @@ impl IdeApp {
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
             changed_files: Default::default(),
+            scope_changed: Default::default(),
             profiler_panel: ProfilerPanel::default(),
             concurrency_panel: ConcurrencyPanel::default(),
             http_panel: HttpPanel::default(),
