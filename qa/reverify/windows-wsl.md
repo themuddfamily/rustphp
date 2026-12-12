@@ -114,3 +114,17 @@ Not covered: mirrored networking and WSL 1 with a real session (resolver unit-te
 PHPUnit is `vendor/bin/phpunit` installed by Composer inside the distribution (Composer's bin entry on
 `/mnt/<drive>` is a Linux symlink, which a Windows process may not see as a file — the test uses
 `phpunit.phar`); the debugger tool window itself (the test drives the application object headlessly).
+
+### Composer-installed `vendor/bin/phpunit` — 2026-12-12
+
+Run 48983137477 (same workflow and runner image; both gated tests pass): second case
+`wsl_interpreter_debugs_a_composer_installed_phpunit_from_the_windows_host`
+(`RUSTPHP_WSL_COMPOSER_PHPUNIT=1`). `composer install` (Ubuntu 24.04's Composer 2, `phpunit/phpunit ^11`)
+runs inside the distribution in a Windows-side project. On `/mnt/<drive>` Composer writes the bin entries
+as proxy files, not symlinks (`vendor/bin/phpunit` 3689 bytes plus `phpunit.bat`), so Windows sees a
+regular file (`is_file` true, not a symlink) and `runner_script` returns `vendor\bin\phpunit`; the PHPUnit
+debug session then stops at `src/Calc.php` line 9 in `App\Calc->add` with the path mapped back, and the run
+passes after Resume. The suspected gap (a Linux symlink the Windows-side lookup cannot see) does not occur
+with Composer on a Windows-side project; no product change. Still not covered: a project inside the
+distribution (`\\wsl.localhost\…`, where Composer does create symlinks) debugged with PHPUnit, mirrored
+networking, WSL 1.

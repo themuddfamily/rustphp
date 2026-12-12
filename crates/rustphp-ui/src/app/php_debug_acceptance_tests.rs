@@ -1016,6 +1016,93 @@ fn wsl_interpreter_debugs_a_script_and_a_phpunit_test_from_the_windows_host() {
     app.toggle_php_listening();
 }
 
+/// A PHPUnit test debugged through a WSL interpreter in a Windows-side project
+/// whose PHPUnit was installed by Composer inside the distribution
+/// (`vendor/bin/phpunit` written through `/mnt/<drive>` by Linux Composer): the
+/// Windows IDE finds the Composer runner, runs it in the distribution and stops
+/// in the code under test.
+#[test]
+fn wsl_interpreter_debugs_a_composer_installed_phpunit_from_the_windows_host() {
+    use rustphp_project::php::wsl_acceptance::WslAcceptance;
+    let Some(wsl) = WslAcceptance::from_env() else {
+        return;
+    };
+    if std::env::var_os("RUSTPHP_WSL_COMPOSER_PHPUNIT").is_none() {
+        eprintln!("SKIP: RUSTPHP_WSL_COMPOSER_PHPUNIT is not set");
+        return;
+    }
+    let dir = Scratch::under(&wsl.scratch, "p3-wsl-composer-debug");
+    let root = &dir.0;
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("src").join("Calc.php"), CALC).unwrap();
+    std::fs::write(root.join("tests").join("CalcTest.php"), CALC_TEST).unwrap();
+    std::fs::write(
+        root.join("composer.json"),
+        r#"{"name":"acme/calc","require-dev":{"phpunit/phpunit":"^11"},"config":{"sort-packages":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("phpunit.xml"),
+        "<?xml version=\"1.0\"?>\n<phpunit bootstrap=\"vendor/autoload.php\" cacheResult=\"false\" colors=\"false\">\n  <testsuites><testsuite name=\"unit\"><directory>tests</directory></testsuite></testsuites>\n</phpunit>\n",
+    )
+    .unwrap();
+    let linux_root = rustphp_project::php::remote::wsl_path(&root.to_string_lossy()).unwrap();
+    let installed = wsl
+        .wsl(&[
+            "--cd",
+            &linux_root,
+            "--exec",
+            "composer",
+            "install",
+            "--no-interaction",
+            "--no-progress",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("wsl.exe composer install");
+    assert!(
+        installed.status.success(),
+        "composer install in the distribution: {}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    // What the Windows side sees of the Composer bin entry written by Linux.
+    let runner = root.join("vendor").join("bin").join("phpunit");
+    let listed = wsl
+        .wsl(&["--cd", &linux_root, "--exec", "ls", "-l", "vendor/bin"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    eprintln!(
+        "WSL Composer runner: Windows is_file {}, symlink_metadata {:?}; in the distribution:\n{}",
+        runner.is_file(),
+        std::fs::symlink_metadata(&runner).map(|m| m.file_type()),
+        String::from_utf8_lossy(&listed.stdout)
+    );
+    assert_eq!(
+        rustphp_test::php::runner_script(
+            root,
+            rustphp_test::Framework::PhpUnit,
+            &Default::default()
+        ),
+        Some(runner),
+        "the Composer runner installed from the distribution is found from Windows"
+    );
+    let mut interpreter = wsl.interpreter("WSL Xdebug");
+    interpreter
+        .options
+        .push(rustphp_project::php::IniDirective::new(
+            "xdebug.log",
+            "/tmp/rustphp-wsl-xdebug-composer.log",
+        ));
+    let name = save_interpreter(root, interpreter);
+    let mut app = debug_app(root);
+    app.settings_ui.php.project.debug.accept_external = true;
+    debug_phpunit_through(&mut app, root, &name);
+    app.toggle_php_listening();
+}
+
 /// A copy of a framework skeleton (`env` or `~/.local/share/rustphp-tools/<default>`).
 fn skeleton_copy(env: &str, default: &str, marker: &str, tag: &str) -> Option<Scratch> {
     std::env::var_os("RUSTPHP_LIVE_TEMPLATE_DEBUG")?;

@@ -48,7 +48,7 @@ jobs:
         run: cargo test --locked -p rustphp-ui --lib --no-run
       - name: WSL to Windows debug acceptance
         shell: pwsh
-        timeout-minutes: 30
+        timeout-minutes: 45
         env:
           WSL_ACCEPTANCE_LOGS: ${{ runner.temp }}\wsl-acceptance-logs
         run: scripts/qa/windows-wsl/run-acceptance.ps1 -Distribution Ubuntu-24.04

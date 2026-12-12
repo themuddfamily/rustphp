@@ -85,4 +85,6 @@ if (-not $probe.WaitForExit(120000)) {
 }
 Get-Content (Join-Path $logs 'wsl-php-probe.txt')
 Invoke-Gated 'rustphp-ui' 'wsl_interpreter_debugs_a_script_and_a_phpunit_test_from_the_windows_host' 'ui-wsl-debug.log'
+$env:RUSTPHP_WSL_COMPOSER_PHPUNIT = '1'
+Invoke-Gated 'rustphp-ui' 'wsl_interpreter_debugs_a_composer_installed_phpunit_from_the_windows_host' 'ui-wsl-composer-debug.log' 20
 if ($failed -ne 0) { exit 1 }
