@@ -6,7 +6,7 @@ Sources
 * ``words_alpha.txt`` from https://github.com/dwyl/english-words (Unlicense):
   kept are the words of length 2..=20 that consist of lowercase ASCII letters
   only, minus a short list of well-known misspellings that the list contains.
-* Identifier parts harvested from the upstream PHP stubs (Apache-2.0), the
+* Identifier parts harvested from the independent phpstan/php-8-stubs (MIT / PHP-3.01), the
   declarations of PHP's core and extension API: the names of functions,
   classes, interfaces, traits, enums, methods and constants are split like
   ``rustphp_spell::split_identifier`` does and the lowercase parts that are not
@@ -26,7 +26,8 @@ at first use.
 
 Usage: ``python3 tools/build_words.py --stubs <stubs checkout> [--words words_alpha.txt] [--typeshed DIR] [--out FILE]``
 
-The stubs revision used for the bundled list is recorded in ``NOTICE.md``.
+The pinned sources used for the bundled list are recorded in ``NOTICE.md``.
+Manual programming vocabulary remains separately maintained in ``src/vocab.rs``.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ import re
 import sys
 import urllib.request
 
-WORDS_URL = "https://raw.githubusercontent.com/dwyl/english-words/master/words_alpha.txt"
+WORDS_URL = "https://raw.githubusercontent.com/dwyl/english-words/8179fe68775df3f553ef19520db065228e65d1d3/words_alpha.txt"
 MIN_LEN, MAX_LEN = 2, 20
 
 # Entries that are far more often typos than the obscure or archaic words
@@ -186,7 +187,7 @@ def front_code(words: list[str]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--words", help="local copy of words_alpha.txt (downloaded when omitted)")
-    ap.add_argument("--stubs", required=True, help="upstream PHP stubs checkout to harvest")
+    ap.add_argument("--stubs", required=True, help="independent phpstan/php-8-stubs stubs directory to harvest")
     ap.add_argument("--typeshed", help="also harvest a typeshed stdlib directory (Python names)")
     ap.add_argument("--out", default=os.path.join(CRATE, "src", "words.txt"))
     args = ap.parse_args()

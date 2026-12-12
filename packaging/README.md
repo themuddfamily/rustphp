@@ -441,7 +441,8 @@ the Cargo dependency license/advisory gate.
 
 Packages do not ship the tracked file as is: licence and provenance files that
 travel inside a bundled archive (the PHP stubs archive under
-`crates/rustphp-index/` carries its own `LICENSE` and revision file) are left out
+`crates/rustphp-index/` carries the independent phpstan/php-8-stubs MIT and PHP-3.01
+licences and provenance) are left out
 of the tracked file, which only points at the archive. Every package build runs
 `python3 packaging/update-notices.py --packaged [OUT]` (default
 `packaging/generated/THIRD-PARTY-NOTICES.txt`, ignored by Git) to write the full
