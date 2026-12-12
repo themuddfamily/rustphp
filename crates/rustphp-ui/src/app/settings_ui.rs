@@ -275,6 +275,14 @@ pub(super) fn page_by_tree_path(path: &str) -> Option<SettingsPage> {
         .map(|(_, page)| *page)
 }
 
+/// Every page of the Settings tree that this build shows.
+pub(super) fn available_pages() -> Vec<SettingsPage> {
+    TREE.iter()
+        .flat_map(|(_, pages)| pages.iter().map(|(_, page)| *page))
+        .filter(|page| page.available())
+        .collect()
+}
+
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     // "Parent/Page" nests a page under a non-selectable "Parent" node.
     (
@@ -1464,6 +1472,8 @@ impl IdeApp {
             self.take_settings_snapshot();
             self.settings_ui.message = None;
             self.end_shortcut_capture();
+            // The option search index is prepared off the UI thread while the dialog opens.
+            self.start_settings_option_index(ctx);
         }
         if !self.settings_ui.page.available() {
             self.settings_ui.page = SettingsPage::Appearance;
