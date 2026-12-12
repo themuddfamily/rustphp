@@ -15,7 +15,7 @@ pub use extract::{
 };
 pub use hierarchy::{HierarchyItem, Relation, TypeGraph};
 pub use index::{
-    expected_class_paths, NamespaceRule, PhpChangedPath, PhpFile, PhpHit, PhpIndex, PhpIndexFilter,
+    expected_class_paths, NamespaceRule, PhpChangedPath, PhpFile, PhpFiles, PhpHit, PhpIndex, PhpIndexFilter,
     PhpIndexInput, PhpIndexStats, PhpIndexUpdate, PhpOrigin, PhpRoot,
 };
 pub use parse_scan::{parse_scan, ParserScanner};

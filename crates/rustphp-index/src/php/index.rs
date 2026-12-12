@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Where a file comes from. The order is the lookup priority.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -71,6 +72,57 @@ pub struct PhpFile {
     /// See [`PhpFileSymbols::todos`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<(u32, String)>,
+}
+
+/// The files of an index, read like a slice of [`PhpFile`] (the entries
+/// are shared between index snapshots).
+#[derive(Clone, Copy)]
+pub struct PhpFiles<'a>(&'a [Arc<PhpFile>]);
+
+/// The iterator of [`PhpFiles`].
+pub type PhpFilesIter<'a> =
+    std::iter::Map<std::slice::Iter<'a, Arc<PhpFile>>, fn(&'a Arc<PhpFile>) -> &'a PhpFile>;
+
+impl<'a> PhpFiles<'a> {
+    pub fn iter(self) -> PhpFilesIter<'a> {
+        fn entry(file: &Arc<PhpFile>) -> &PhpFile {
+            file
+        }
+        self.0.iter().map(entry as fn(&'a Arc<PhpFile>) -> &'a PhpFile)
+    }
+
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(self, index: usize) -> Option<&'a PhpFile> {
+        self.0.get(index).map(|file| &**file)
+    }
+}
+
+impl<'a> IntoIterator for PhpFiles<'a> {
+    type Item = &'a PhpFile;
+    type IntoIter = PhpFilesIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl PartialEq for PhpFiles<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl std::fmt::Debug for PhpFiles<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
 }
 
 /// Statistics of a build.
@@ -149,7 +201,9 @@ impl PhpIndexFilter {
 /// PHP) and case-sensitive for constants.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PhpIndex {
-    files: Vec<PhpFile>,
+    /// Shared entries: a refreshed index holds the unchanged files of the
+    /// index it was made from, not copies of them.
+    files: Vec<Arc<PhpFile>>,
     #[serde(skip)]
     by_fqn: FxHashMap<String, Vec<(u32, u32)>>,
     #[serde(skip)]
@@ -397,7 +451,7 @@ impl PhpIndex {
                 }
             }
         }
-        let reuse: FxHashMap<&Path, &PhpFile> = previous
+        let reuse: FxHashMap<&Path, &Arc<PhpFile>> = previous
             .map(|index| {
                 index
                     .files
@@ -409,15 +463,18 @@ impl PhpIndex {
         let scanned = std::sync::atomic::AtomicUsize::new(0);
         let from_shared = std::sync::atomic::AtomicUsize::new(0);
         let shared = input.shared.as_deref().filter(|set| !set.is_empty());
-        let mut files: Vec<PhpFile> = listed
+        let mut files: Vec<Arc<PhpFile>> = listed
             .par_iter()
             .filter_map(|(path, origin)| {
                 let (size, mtime) = stamp(path)?;
                 if let Some(old) = reuse.get(path.as_path()) {
                     if old.size == size && old.mtime == mtime {
-                        let mut file = (*old).clone();
+                        if old.origin == *origin {
+                            return Some(Arc::clone(old));
+                        }
+                        let mut file = PhpFile::clone(old);
                         file.origin = origin.clone();
-                        return Some(file);
+                        return Some(Arc::new(file));
                     }
                 }
                 scan_listed(
@@ -429,6 +486,7 @@ impl PhpIndex {
                     scanner,
                     (&scanned, &from_shared),
                 )
+                .map(Arc::new)
             })
             .collect();
         for (phar, origin) in phars {
@@ -436,7 +494,7 @@ impl PhpIndex {
                 continue;
             };
             let prefix = super::phar::phar_url(&phar, "");
-            let reused: Vec<PhpFile> = reuse
+            let reused: Vec<Arc<PhpFile>> = reuse
                 .iter()
                 .filter(|(path, file)| {
                     path.to_string_lossy().starts_with(&prefix)
@@ -458,13 +516,13 @@ impl PhpIndex {
                 .filter(|entry| is_php_path(Path::new(&entry.name)) && entry.size as u64 <= max)
                 .cloned()
                 .collect();
-            let mut scanned_phar: Vec<PhpFile> = entries
+            let mut scanned_phar: Vec<Arc<PhpFile>> = entries
                 .par_iter()
                 .filter_map(|entry| {
                     let bytes = archive.read(entry).ok()?;
                     scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let scanned_file = scanner.scan(&String::from_utf8_lossy(&bytes));
-                    Some(PhpFile {
+                    Some(Arc::new(PhpFile {
                         path: PathBuf::from(super::phar::phar_url(&phar, &entry.name)),
                         origin: origin.clone(),
                         // The archive's stamp: all entries change with it.
@@ -475,12 +533,12 @@ impl PhpIndex {
                         refs: Vec::new(),
                         doc_types: Vec::new(),
                         todos: Vec::new(),
-                    })
+                    }))
                 })
                 .collect();
             files.append(&mut scanned_phar);
         }
-        files.sort_by(file_order);
+        files.sort_by(|a, b| file_order(a, b));
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
@@ -509,7 +567,7 @@ impl PhpIndex {
         let shared = input.shared.as_deref().filter(|set| !set.is_empty());
         let scanned = std::sync::atomic::AtomicUsize::new(0);
         let from_shared = std::sync::atomic::AtomicUsize::new(0);
-        let known: FxHashMap<&Path, &PhpFile> = self
+        let known: FxHashMap<&Path, &Arc<PhpFile>> = self
             .files
             .iter()
             .map(|file| (file.path.as_path(), file))
@@ -586,17 +644,17 @@ impl PhpIndex {
             gone.contains(file.path.as_path())
                 || gone_below.iter().any(|dir| file.path.starts_with(dir))
         };
-        if fresh.is_empty() && !self.files.iter().any(leaves) {
+        if fresh.is_empty() && !self.files.iter().any(|file| leaves(file)) {
             return PhpIndexUpdate::Unchanged;
         }
-        let mut files: Vec<PhpFile> = self
+        let mut files: Vec<Arc<PhpFile>> = self
             .files
             .iter()
             .filter(|file| !leaves(file) && !fresh.contains_key(file.path.as_path()))
             .cloned()
             .collect();
-        files.extend(fresh.into_values());
-        files.sort_by(file_order);
+        files.extend(fresh.into_values().map(Arc::new));
+        files.sort_by(|a, b| file_order(a, b));
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
@@ -614,14 +672,19 @@ impl PhpIndex {
 
     /// Whether both indexes hold the same files with the same declarations.
     pub fn same_files(&self, other: &PhpIndex) -> bool {
-        self.files == other.files
+        self.files.len() == other.files.len()
+            && self
+                .files
+                .iter()
+                .zip(&other.files)
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
     }
 
     /// Adds files scanned elsewhere (bundled stubs, unsaved editors). The
     /// file replaces an indexed file with the same path.
     pub fn insert(&mut self, path: PathBuf, origin: PhpOrigin, symbols: PhpFileSymbols) {
         self.files.retain(|file| file.path != path);
-        self.files.push(PhpFile {
+        self.files.push(Arc::new(PhpFile {
             path,
             origin,
             size: 0,
@@ -631,8 +694,8 @@ impl PhpIndex {
             refs: symbols.refs,
             doc_types: symbols.doc_types,
             todos: symbols.todos,
-        });
-        self.files.sort_by(file_order);
+        }));
+        self.files.sort_by(|a, b| file_order(a, b));
         self.rebuild_lookup();
     }
 
@@ -640,14 +703,14 @@ impl PhpIndex {
     pub fn merge(&mut self, other: &PhpIndex) {
         let present: rustc_hash::FxHashSet<&Path> =
             self.files.iter().map(|file| file.path.as_path()).collect();
-        let extra: Vec<PhpFile> = other
+        let extra: Vec<Arc<PhpFile>> = other
             .files
             .iter()
             .filter(|file| !present.contains(file.path.as_path()))
             .cloned()
             .collect();
         self.files.extend(extra);
-        self.files.sort_by(file_order);
+        self.files.sort_by(|a, b| file_order(a, b));
         self.rebuild_lookup();
     }
 
@@ -704,7 +767,7 @@ impl PhpIndex {
             .get(&key)
             .into_iter()
             .flatten()
-            .filter_map(|id| self.files.get(*id as usize))
+            .filter_map(|id| self.files.get(*id as usize).map(|file| &**file))
             .filter(|file| match &file.origin {
                 PhpOrigin::Stub(extension) => {
                     extension == "custom"
@@ -720,8 +783,8 @@ impl PhpIndex {
             .collect()
     }
 
-    pub fn files(&self) -> &[PhpFile] {
-        &self.files
+    pub fn files(&self) -> PhpFiles<'_> {
+        PhpFiles(&self.files)
     }
 
     /// Project files that may mention `name` (a short class / function /
@@ -782,7 +845,10 @@ impl PhpIndex {
     }
 
     pub fn file(&self, path: &Path) -> Option<&PhpFile> {
-        self.files.iter().find(|file| file.path == path)
+        self.files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| &**file)
     }
 
     fn hits<'a>(
@@ -796,7 +862,7 @@ impl PhpIndex {
             .into_iter()
             .flatten()
             .map(|(f, s)| {
-                let file = &self.files[*f as usize];
+                let file: &PhpFile = &self.files[*f as usize];
                 PhpHit {
                     symbol: &file.symbols[*s as usize],
                     file,
@@ -872,7 +938,7 @@ impl PhpIndex {
         }
         let qualified = needle.contains('\\');
         let mut best: FxHashMap<String, (u8, PhpHit)> = FxHashMap::default();
-        for file in &self.files {
+        for file in self.files.iter().map(|file| &**file) {
             for symbol in &file.symbols {
                 if !kinds(symbol.kind) {
                     continue;
@@ -948,8 +1014,9 @@ impl PhpIndex {
         if format != FORMAT {
             return None;
         }
-        let mut files: Vec<PhpFile> = serde_json::from_str(body).ok()?;
-        files.sort_by(file_order);
+        let files: Vec<PhpFile> = serde_json::from_str(body).ok()?;
+        let mut files: Vec<Arc<PhpFile>> = files.into_iter().map(Arc::new).collect();
+        files.sort_by(|a, b| file_order(a, b));
         let mut index = PhpIndex {
             files,
             by_fqn: FxHashMap::default(),
