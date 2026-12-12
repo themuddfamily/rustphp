@@ -33,7 +33,7 @@ jobs:
       - id: key
         run: echo "key=rustphp-release-${{ inputs.runner }}-$(git ls-files -s Cargo.lock Cargo.toml crates vendor | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: binary
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: target/release/rustphp
           key: ${{ steps.key.outputs.key }}
@@ -52,6 +52,13 @@ jobs:
           brew install unixodbc
           export LIBRARY_PATH="$(brew --prefix)/lib"
           cargo build --locked --release -p rustphp --bin rustphp
+      # Saved here, not in a post step: the Rust cache's own post step removes
+      # the workspace's artifacts from target/ first.
+      - uses: actions/cache/save@v4
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          path: target/release/rustphp
+          key: ${{ steps.key.outputs.key }}
   perf:
     needs: build
     if: contains(inputs.suites, 'perf')
