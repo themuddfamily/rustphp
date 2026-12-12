@@ -17,6 +17,10 @@ on:
         description: Performance run labels or stages (empty runs the whole plan)
         required: false
         default: ''
+      perf_cpus:
+        description: The two logical CPUs the IDE is confined to (0,2 is one thread on each core of the 2-core runner)
+        required: false
+        default: '0,2'
       perf_in_checkout:
         description: Diagnostic - generate the workload inside the Git checkout (every file untracked); 'true' or 'false'
         required: false
@@ -117,7 +121,7 @@ jobs:
           # (inside it, every generated file is an untracked file of this repository).
           $work = Join-Path $env:RUNNER_TEMP 'rustphp-accept\perf'
           if ('${{ inputs.perf_in_checkout }}' -eq 'true') { $work = Join-Path (Get-Location) 'out\perf-work' }
-          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output $work @extra
+          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output $work --cpus '${{ inputs.perf_cpus }}' @extra
           Copy-Item -Recurse $work out/perf
           if (Test-Path out/perf/summary.md) { Get-Content out/perf/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
       - name: NVDA portable copy

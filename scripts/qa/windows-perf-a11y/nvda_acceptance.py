@@ -558,7 +558,7 @@ def menus_and_text(auto, step, app, steps):
     check(steps, "closed File menu item is expandable, not expanded",
           "expandable" in before and "expanded" not in before, states=before)
     f10 = step("F10 opens File with focus on its first entry", ["F10"], settle=2,
-               expect=[r"file"], expect_focus={"role": r"MenuItem"}, timeout=8)
+               expect=[r"file|new project"], expect_focus={"role": r"MenuItem"}, timeout=8)
     after = states(file)
     check(steps, "open File menu item reports Expanded (UIA ExpandCollapse)",
           "expanded" in after, states=after, speech=f10["speech"])

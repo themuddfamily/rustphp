@@ -161,7 +161,7 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
                "--input-script", str(script), "--screenshot", str(output / "final.png")]
     me = psutil.Process()
     metadata = dict(schema=1, stage=stage, label=label, renderer="software", cpus=cpus, workers=workers,
-                    priority_class=str(me.nice()), caps=caps, memory_limit_bytes=args.memory_limit_bytes,
+                    supervisor_cpus=args.supervisor_cpus, priority_class=str(me.nice()), caps=caps, memory_limit_bytes=args.memory_limit_bytes,
                     peak_tree_rss_bytes=0, peak_app_rss_bytes=0, peak_app_tree_rss_bytes=0,
                     os_peak_working_set_bytes=0, peak_private_bytes=0,
                     app_pid=None, app_pid_verified=False, timed_out=False,
@@ -175,8 +175,13 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
                     hardware_measurement="not available: hosted runner without a GPU; software OpenGL (see adapter)")
     metadata["start_epoch_ns"] = time.time_ns()
     with (output / "stdout.log").open("wb") as stdout, (output / "stderr.log").open("wb") as stderr:
-        process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=stdout, stderr=stderr,
-                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        # The IDE inherits the two-CPU affinity (and the priority class) at creation.
+        me.cpu_affinity(cpus)
+        try:
+            process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=stdout, stderr=stderr,
+                                       creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        finally:
+            me.cpu_affinity(args.supervisor_cpus)
         metadata["wrapper_pid"] = process.pid
         started = time.monotonic()
         sentinel_written = False
@@ -315,7 +320,7 @@ def markdown(rows, system):
         return "–" if value is None else f"{value:.{digits}f}"
     lines = ["## Windows performance runs", "",
              f"{system.get('platform')} · {system.get('cpu')} · {system.get('logical_cpus')} logical CPUs · "
-             f"{system.get('memory_gb')} GB · affinity {system.get('affinity')} · adapter {system.get('adapter')}", "",
+             f"{system.get('physical_cores')} cores · {system.get('memory_gb')} GB · IDE affinity {system.get('affinity')} · adapter {system.get('adapter')}", "",
              "| Run | Status | Cold start ms | Typing p95 ms (n) | Popup p95 ms (n) | Cancel p95 ms (n) | Watcher ms | Peak working set MB | Peak private MB | Failed checks |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -331,6 +336,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cores", type=int, default=2)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--cpus", help="comma-separated logical CPUs for the IDE (default: the first --cores allowed ones)")
     parser.add_argument("--only", help="comma-separated run labels or stages (default: the whole plan)")
     parser.add_argument("--seconds-scale", type=float, default=1.0, help="multiplies each run budget (capped at 900 s)")
     parser.add_argument("--step-scale", type=float, default=1.0)
@@ -352,14 +358,20 @@ def main():
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     me = psutil.Process()
-    cpus = sorted(me.cpu_affinity())[:cores]
-    me.cpu_affinity(cpus)
+    allowed = sorted(me.cpu_affinity())
+    cpus = [int(cpu) for cpu in args.cpus.split(",")] if args.cpus else allowed[:cores]
+    if len(cpus) != cores or any(cpu not in allowed for cpu in cpus):
+        parser.error(f"--cpus must name {cores} of the allowed CPUs {allowed}")
+    # The measuring supervisor (50 ms process-tree samples) runs on the other
+    # CPUs when there are any, so it does not take time from the IDE's two.
+    args.supervisor_cpus = [cpu for cpu in allowed if cpu not in cpus] or cpus
     me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     binary_sha = sha256(binary)
     wanted = [name.strip() for name in (args.only or "").split(",") if name.strip()]
     plan = [entry for entry in PLAN if not wanted or entry[0] in wanted or entry[1] in wanted]
     system = dict(platform=platform.platform(), cpu=platform.processor(), logical_cpus=psutil.cpu_count(),
                   memory_gb=round(psutil.virtual_memory().total / 2**30, 1), affinity=cpus,
+                  physical_cores=psutil.cpu_count(logical=False), supervisor_cpus=args.supervisor_cpus,
                   priority="BELOW_NORMAL_PRIORITY_CLASS", binary_sha256=binary_sha, binary_bytes=binary.stat().st_size,
                   python=sys.version.split()[0])
     rows = []
