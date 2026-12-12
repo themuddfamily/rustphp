@@ -1572,7 +1572,12 @@ impl PhpDb {
 
     /// Select an active signature variant, retaining historical declarations
     /// as a fallback so inspections can still explain removed APIs.
-    fn function_variant(&self, model: &FileModel, fqn: &str, level: (u8, u8)) -> Option<Arc<FunctionInfo>> {
+    fn function_variant(
+        &self,
+        model: &FileModel,
+        fqn: &str,
+        level: (u8, u8),
+    ) -> Option<Arc<FunctionInfo>> {
         let candidates: Vec<_> = model
             .functions
             .iter()
@@ -2559,11 +2564,14 @@ mod tests {
     #[test]
     fn functions_select_active_native_stub_variants_and_keep_removed_fallbacks() {
         let source = Arc::new(MemorySource::new());
-        source.insert("/p/stubs/variants.php", r"<?php
+        source.insert(
+            "/p/stubs/variants.php",
+            r"<?php
 #[\Until('8.2')] function run(): ?bool {}
 #[\Since('8.2')] function run(): false|null {}
 #[\Until('8.0')] function removed() {}
-");
+",
+        );
         let db = PhpDb::new(source.clone());
         source.set_language_level(Some((8, 1)));
         let old = db.function("run").unwrap().location.clone();

@@ -46,7 +46,9 @@ impl Cx<'_> {
                 let candidates = self
                     .names(node)
                     .resolve_function_or_constant(&written, NameRole::Function);
-                let function = candidates.iter().find_map(|name| self.db.function_at_level(name, self.options.level()))?;
+                let function = candidates
+                    .iter()
+                    .find_map(|name| self.db.function_at_level(name, self.options.level()))?;
                 Some(Callee {
                     display: function.name.clone(),
                     location: function.location.clone(),

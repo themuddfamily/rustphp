@@ -13,14 +13,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustphp_core::TextRange;
-use rustphp_semantic::php::PhpType;
-use rustphp_semantic::php::model::{ClassKind, Location, declared_type};
+use rustphp_semantic::php::model::{declared_type, ClassKind, Location};
 use rustphp_semantic::php::names::NameContext;
-use rustphp_syntax::php::PhpSyntaxNode;
+use rustphp_semantic::php::PhpType;
 use rustphp_syntax::php::ast::{self, FunctionLike, PhpAstNode};
 use rustphp_syntax::php::query::doc_comment;
+use rustphp_syntax::php::PhpSyntaxNode;
 
-use super::{Cx, N, kind, name_text};
+use super::{kind, name_text, Cx, N};
 
 /// One declared parameter.
 #[derive(Clone, Debug)]

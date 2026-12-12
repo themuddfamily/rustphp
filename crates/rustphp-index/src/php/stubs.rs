@@ -238,12 +238,10 @@ mod tests {
         assert!(license.contains("PHP License") || license.contains("PHP-3.01"));
         assert!(!extensions().iter().any(|name| name == "LICENSE"));
         assert!(provenance_text().unwrap().contains(STUBS_COMMIT));
-        assert!(
-            files()
-                .unwrap()
-                .iter()
-                .all(|(path, _)| path.ends_with(".php"))
-        );
+        assert!(files()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path.ends_with(".php")));
         assert!(!files().unwrap().is_empty());
     }
     use super::super::extract::TokenScanner;
