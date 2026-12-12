@@ -1570,25 +1570,78 @@ impl PhpDb {
         self.source.language_level()
     }
 
-    fn function_any_level(&self, fqn: &str) -> Option<Arc<FunctionInfo>> {
-        let fqn = fqn.trim_start_matches('\\');
-        for path in self.source.function_files(fqn) {
-            if let Some(model) = self.file_model(&path) {
-                if let Some(f) = model
-                    .functions
-                    .iter()
-                    .find(|f| f.fqn.eq_ignore_ascii_case(fqn))
+    /// Select an active signature variant, retaining historical declarations
+    /// as a fallback so inspections can still explain removed APIs.
+    fn function_variant(&self, model: &FileModel, fqn: &str, level: (u8, u8)) -> Option<Arc<FunctionInfo>> {
+        let candidates: Vec<_> = model
+            .functions
+            .iter()
+            .filter(|f| f.fqn.eq_ignore_ascii_case(fqn))
+            .collect();
+        if candidates.len() <= 1 {
+            return candidates.first().map(|f| (*f).clone());
+        }
+        candidates
+            .iter()
+            .find(|function| self.function_variant_available(&function.location, level))
+            .or_else(|| candidates.first())
+            .map(|f| (*f).clone())
+    }
+
+    fn function_variant_available(&self, location: &Location, level: (u8, u8)) -> bool {
+        use rustphp_syntax::php::ast::{AttributeGroup, Expr, PhpAstNode};
+        let Some(parse) = self.parse(&location.path) else {
+            return true;
+        };
+        let Some(decl) = super::deprecation::declaration_node(&parse.syntax_node(), location.range)
+        else {
+            return true;
+        };
+        for group in decl.children().filter_map(AttributeGroup::cast) {
+            for attr in group.attributes() {
+                let Some(name) = attr.name() else { continue };
+                let name = name.text_name();
+                let boundary = name.trim_start_matches('\\');
+                if !matches!(boundary, "Since" | "Until") {
+                    continue;
+                }
+                let Some(args) = attr.args() else { continue };
+                let Some(Expr::Literal(value)) = args.args().next().and_then(|a| a.value()) else {
+                    continue;
+                };
+                let Some(token) = value.token() else { continue };
+                let mut parts = token.text().trim_matches(['\'', '"']).split('.');
+                let Some(major) = parts.next().and_then(|v| v.parse::<u8>().ok()) else {
+                    continue;
+                };
+                let minor = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+                if (boundary == "Since" && level < (major, minor))
+                    || (boundary == "Until" && level >= (major, minor))
                 {
-                    return Some(f.clone());
+                    return false;
                 }
             }
         }
-        self.overlay_models().into_iter().find_map(|m| {
-            m.functions
-                .iter()
-                .find(|f| f.fqn.eq_ignore_ascii_case(fqn))
-                .cloned()
-        })
+        true
+    }
+
+    fn function_any_level(&self, fqn: &str) -> Option<Arc<FunctionInfo>> {
+        self.function_at_level(fqn, self.source.language_level().unwrap_or((8, 5)))
+    }
+
+    /// Resolve a native stub signature at an explicit inspection level.
+    pub fn function_at_level(&self, fqn: &str, level: (u8, u8)) -> Option<Arc<FunctionInfo>> {
+        let fqn = fqn.trim_start_matches('\\');
+        for path in self.source.function_files(fqn) {
+            if let Some(model) = self.file_model(&path) {
+                if let Some(function) = self.function_variant(&model, fqn, level) {
+                    return Some(function);
+                }
+            }
+        }
+        self.overlay_models()
+            .into_iter()
+            .find_map(|model| self.function_variant(&model, fqn, level))
     }
 
     pub fn constant(&self, fqn: &str) -> Option<ConstInfo> {
@@ -2502,6 +2555,26 @@ fn merge_autocomplete_stub(real: &Arc<ClassInfo>, stub: &ClassInfo) -> Arc<Class
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn functions_select_active_native_stub_variants_and_keep_removed_fallbacks() {
+        let source = Arc::new(MemorySource::new());
+        source.insert("/p/stubs/variants.php", r"<?php
+#[\Until('8.2')] function run(): ?bool {}
+#[\Since('8.2')] function run(): false|null {}
+#[\Until('8.0')] function removed() {}
+");
+        let db = PhpDb::new(source.clone());
+        source.set_language_level(Some((8, 1)));
+        let old = db.function("run").unwrap().location.clone();
+        source.set_language_level(Some((8, 2)));
+        let current = db.function("run").unwrap().location.clone();
+        assert_ne!(old, current);
+        assert_eq!(db.function_at_level("run", (8, 1)).unwrap().location, old);
+        assert!(db.function("removed").is_some());
+        source.set_language_level(None);
+        assert_eq!(db.function("run").unwrap().location, current);
+    }
 
     #[test]
     fn untrusted_sources_hide_rustphp_meta_files() {

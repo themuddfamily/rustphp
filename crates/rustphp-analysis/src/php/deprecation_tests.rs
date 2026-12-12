@@ -136,3 +136,21 @@ fn replacement_intention_owns_forward_call_boundary_and_retains_token_end() {
         );
     }
 }
+
+#[test]
+fn signature_variant_until_is_not_function_removal() {
+    let db = db(
+        r"<?php
+#[\Until('8.2')] function passthru(string $command): ?bool {}
+#[\Since('8.2')] function passthru(string $command): false|null {}
+",
+        "<?php passthru('ls');",
+    );
+    for level in [(7, 4), (8, 1), (8, 2), (8, 4)] {
+        let problems = inspect_with(&db, Path::new("/project/use.php"), &Options {
+            level: Some(level),
+            ..Options::default()
+        });
+        assert!(!problems.iter().any(|p| p.diagnostic.code == crate::php::registry::REMOVED_ELEMENT), "{level:?}: {problems:?}");
+    }
+}
