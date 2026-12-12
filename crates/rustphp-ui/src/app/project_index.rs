@@ -45,6 +45,27 @@ pub(super) struct ProjectIndex {
     window_focused: Option<bool>,
 }
 
+/// Whether `path` is the IDE's own local window state: `workspace.json`, its
+/// locks and the temporary files it is replaced through, inside a `.rustphp`
+/// directory. The IDE rewrites it on every periodic save; such an event is not
+/// a change to the project (no reindex, no rebuilt file list).
+pub(super) fn is_local_state_path(path: &Path) -> bool {
+    let in_project_dir = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|d| d == rustphp_settings::PROJECT_DIR_NAME);
+    in_project_dir
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("workspace.") || n.starts_with(".workspace."))
+}
+
+/// Whether a file-system event concerns only the IDE's own local window state.
+pub(super) fn is_local_state_event(paths: &[PathBuf]) -> bool {
+    !paths.is_empty() && paths.iter().all(|p| is_local_state_path(p))
+}
+
 impl ProjectIndex {
     /// Notes a file-system event; creations, deletions and renames change the file list.
     pub(super) fn note_fs_event(&mut self, kind: &notify::EventKind) {
@@ -672,6 +693,43 @@ mod tests {
                 (dir.join("a.py"), 0, "TODO: fix".to_string()),
                 (dir.join("notes.md"), 0, "FIXME later".to_string())
             ]
+        );
+    }
+
+    /// The IDE's periodic `workspace.json` save (temporary file, rename, lock)
+    /// reindexed an idle project every 10-20 s.
+    #[test]
+    fn own_workspace_state_writes_are_not_project_changes() {
+        for name in [
+            "workspace.json",
+            ".workspace.1234.0.tmp",
+            "workspace.lock",
+            "workspace.session.lock",
+        ] {
+            let path = PathBuf::from("/p/.rustphp").join(name);
+            assert!(is_local_state_path(&path), "{name}");
+        }
+        assert!(is_local_state_event(&[
+            PathBuf::from("/p/.rustphp/.workspace.1234.0.tmp"),
+            PathBuf::from("/p/.rustphp/workspace.json"),
+        ]));
+        for path in [
+            "/p/.rustphp/project.json",
+            "/p/.rustphp/fileWatchers.json",
+            "/p/.rustphp/templates/workspace.json.php",
+            "/p/src/workspace.json",
+            "/p/workspace.json",
+            "/p/.rustphp.meta.php",
+        ] {
+            assert!(!is_local_state_path(Path::new(path)), "{path}");
+        }
+        assert!(!is_local_state_event(&[]));
+        assert!(
+            !is_local_state_event(&[
+                PathBuf::from("/p/.rustphp/workspace.json"),
+                PathBuf::from("/p/src/a.php"),
+            ]),
+            "an event that also names a project file is a project change"
         );
     }
 
