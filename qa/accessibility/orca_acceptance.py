@@ -306,6 +306,15 @@ def main():
         for k in keys:
             if k.startswith("sleep:"):
                 time.sleep(float(k[6:]))
+            elif k.startswith(("keydown:", "keyup:")):
+                # A modifier held across the caret event: Orca classifies the
+                # move (word or character) from the last key event it saw.
+                x(*k.split(":", 1))
+                time.sleep(0.25)
+            elif k.startswith("held:"):
+                # A key pressed without releasing the modifiers held down.
+                x("key", k[5:])
+                time.sleep(0.25)
             else:
                 x("key", "--clearmodifiers", k)
                 time.sleep(0.25)
@@ -378,8 +387,13 @@ def drive(step, app, steps):
     step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"function greet"])
     step("caret: previous line read", ["Up"], expect=[r"php"])
     step("caret: character moves", ["End", "Left"], expect=[r"^p$"])
-    step("caret: word moves", ["Down", "Home", "ctrl+Right", "ctrl+Right"],
-         expect=[r"^\s*(function|greet|string)\W{0,2}$"])
+    step("caret: line start", ["Down", "Home"], expect=[r"^f$"])
+    step("caret: word move reads the word passed",
+         ["keydown:Control_L", "held:Right", "sleep:1.0", "keyup:Control_L"], expect=[r"^function$"])
+    step("caret: next word move",
+         ["keydown:Control_L", "held:Right", "sleep:1.0", "keyup:Control_L"], expect=[r"^greet$"])
+    step("caret: word move back",
+         ["keydown:Control_L", "held:Left", "sleep:1.0", "keyup:Control_L"], expect=[r"^greet"])
     step("caret: jump announces the position", ["ctrl+End"], expect=[r"line \d+, column \d+"])
     step("type into editor", ["ctrl+End", "Return"], text="echo 1",
          expect=[r"^e$", r"^h$"])
