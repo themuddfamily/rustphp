@@ -40,6 +40,32 @@ fn uri_path(uri: Option<&str>) -> Option<PathBuf> {
     url::Url::parse(uri?).ok()?.to_file_path().ok()
 }
 
+/// The PHP server's program and arguments: the user path, the managed
+/// install, or a search of `PATH` (slow where `PATH` has many or mounted
+/// folders, so an automatic start resolves it off the UI thread first).
+pub(in crate::app) fn php_resolve(
+    php: &rustphp_settings::php_language_server::PhpLanguageServer,
+    web_node: &str,
+    root: &Path,
+) -> Result<php_server::Launch, String> {
+    let node = if php.node.trim().is_empty() {
+        web_node
+    } else {
+        php.node.as_str()
+    };
+    match php.engine {
+        Engine::Intelephense => php_server::resolve_intelephense(
+            &php.intelephense_path,
+            node,
+            &rustphp_settings::Settings::system_dir(),
+            root,
+            php.max_memory,
+        ),
+        Engine::Phpactor => php_server::resolve_phpactor(&php.phpactor_path, root),
+        Engine::Native | Engine::Off => Err("The PHP language server is off".into()),
+    }
+}
+
 impl IdeApp {
     // ----- server profile ------------------------------------------------
 
@@ -114,24 +140,7 @@ impl IdeApp {
     ) -> Result<(PathBuf, Vec<String>, Value, String), String> {
         let php = &self.settings.php_language_server;
         let system = rustphp_settings::Settings::system_dir();
-        let node = if php.node.trim().is_empty() {
-            self.settings.web_development.node.as_str()
-        } else {
-            php.node.as_str()
-        };
-        let launch = match php.engine {
-            Engine::Intelephense => php_server::resolve_intelephense(
-                &php.intelephense_path,
-                node,
-                &system,
-                root,
-                php.max_memory,
-            )?,
-            Engine::Phpactor => php_server::resolve_phpactor(&php.phpactor_path, root)?,
-            Engine::Native | Engine::Off => {
-                return Err("The PHP language server is off".into());
-            }
-        };
+        let launch = php_resolve(php, &self.settings.web_development.node, root)?;
         let mut args = launch.args;
         args.extend(
             php.arguments

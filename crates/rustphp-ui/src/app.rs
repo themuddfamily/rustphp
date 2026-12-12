@@ -13931,6 +13931,7 @@ impl eframe::App for IdeApp {
         self.poll_data_files(&ctx);
         self.poll_remote_xdebug_snapshot(&ctx);
         self.poll_dotenv_references(&ctx);
+        crate::performance_trace::phase("polls_files");
         self.db_panel.set_database_execution_allowed(
             self.builtin_plugin_enabled("database") && !self.project_safe_mode(),
         );
@@ -13941,11 +13942,15 @@ impl eframe::App for IdeApp {
         if self.db_panel.database_has_owners() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        crate::performance_trace::phase("polls_db");
         self.poll_web_languages(&ctx);
+        crate::performance_trace::phase("web_languages");
         self.poll_diagnostic_export();
         self.poll_ide_capture(&ctx, false);
+        crate::performance_trace::phase("ide_capture");
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
+        crate::performance_trace::phase("poll_debug");
         #[cfg(feature = "python")]
         if self
             .debug
@@ -13965,6 +13970,7 @@ impl eframe::App for IdeApp {
             }
         }
         self.poll_composer_completion(&ctx);
+        crate::performance_trace::phase("composer");
         self.poll_failure_notifications(&ctx);
         crate::performance_trace::phase("polls");
         self.poll_project_index(&ctx);
