@@ -1005,6 +1005,35 @@ mod tests {
     }
 
     #[test]
+    fn php_src_until_is_exclusive_and_selects_the_correct_variant() {
+        let mut index = PhpIndex::default();
+        index.insert(
+            PathBuf::from("stubs/standard/variants.php"),
+            PhpOrigin::Stub("standard".into()),
+            super::super::extract::scan(
+                r"<?php
+#[\Since('8.0')]
+#[\Until('8.4')]
+function variant(int $old) {}
+#[\Since('8.4')]
+function variant(string $new) {}
+",
+            ),
+        );
+        for (level, line) in [((8, 3), 3), ((8, 4), 5), ((8, 5), 5)] {
+            let hits = index.functions(
+                "variant",
+                &PhpIndexFilter {
+                    extensions: None,
+                    language_level: Some(level),
+                },
+            );
+            assert_eq!(hits.len(), 1, "{level:?}");
+            assert_eq!(hits[0].symbol.line, line);
+        }
+    }
+
+    #[test]
     fn psr4_and_psr0_rules_give_expected_files() {
         let rules = vec![
             NamespaceRule {

@@ -8,10 +8,10 @@
 use rustphp_syntax::php::ast::{self, ClassLike, Expr, Member, PhpAstNode};
 use rustphp_syntax::php::query::doc_comment;
 use rustphp_syntax::php::{
-    parse, PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as K,
+    PhpNodeKind as N, PhpSyntaxNode, PhpSyntaxToken, PhpTokenKind as K, parse,
 };
 
-use super::extract::{doc_tag, DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind};
+use super::extract::{DeclarationScanner, PhpFileSymbols, PhpSymbol, PhpSymbolKind, doc_tag};
 
 /// Parser-based declaration scanner.
 #[derive(Copy, Clone, Debug, Default)]
@@ -222,10 +222,10 @@ impl Collector {
         decl: &PhpSyntaxNode,
         first: bool,
     ) -> usize {
-        let (from, to, attr_deprecated) = if first {
+        let (from, to, until, attr_deprecated) = if first {
             attributes(decl)
         } else {
-            (None, None, false)
+            (None, None, None, false)
         };
         let doc = if first { doc_comment(decl) } else { None };
         let doc = doc.as_ref().map(|d| d.text().to_string());
@@ -250,7 +250,7 @@ impl Collector {
             available_from: from,
             available_to: to,
             since: version("@since"),
-            removed: version("@removed"),
+            removed: until.or_else(|| version("@removed")),
             deprecated: attr_deprecated
                 || doc
                     .as_deref()
@@ -531,20 +531,25 @@ impl Collector {
 
 /// `#[…StubsElementAvailable(from: '…', to: '…')]` and
 /// `#[Deprecated]` on a declaration.
-fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
-    let (mut from, mut to, mut deprecated) = (None, None, false);
+fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, Option<String>, bool) {
+    let (mut from, mut to, mut until, mut deprecated) = (None, None, None, false);
     for group in decl.children().filter(|c| c.kind() == N::AttributeGroup) {
         for attr in group.children().filter(|c| c.kind() == N::Attribute) {
             let Some(attr) = ast::Attribute::cast(attr) else {
                 continue;
             };
             let Some(name) = attr.name() else { continue };
-            let short = name.text_name();
-            let short = short.rsplit('\\').next().unwrap_or("");
+            let full = name.text_name();
+            let boundary = match full.trim_start_matches('\\') {
+                "Since" => Some(false),
+                "Until" => Some(true),
+                _ => None,
+            };
+            let short = full.rsplit('\\').next().unwrap_or("");
             if short == "Deprecated" {
                 deprecated = true;
             }
-            if !rustphp_core::php_names::is_availability_attribute(short) {
+            if !rustphp_core::php_names::is_availability_attribute(short) && boundary.is_none() {
                 continue;
             }
             let Some(args) = attr.args() else { continue };
@@ -557,6 +562,10 @@ fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
                     _ => None,
                 };
                 let Some(value) = value else { continue };
+                if boundary == Some(true) {
+                    until = Some(value);
+                    continue;
+                }
                 match (arg.name().map(|n| n.name()).as_deref(), i) {
                     (Some("from"), _) | (None, 0) => from = Some(value),
                     (Some("to"), _) | (None, 1) => to = Some(value),
@@ -565,7 +574,7 @@ fn attributes(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, bool) {
             }
         }
     }
-    (from, to, deprecated)
+    (from, to, until, deprecated)
 }
 
 /// Where the body of a class-like or function-like declaration ends (its
@@ -636,6 +645,27 @@ namespace Other { class X {} }
 "#,
         )
     });
+
+    #[test]
+    fn php_src_boundaries_match_token_scanner() {
+        let source = r"<?php
+#[\Since('8.1')]
+#[\Until('8.4')]
+#[\Deprecated]
+function variant() {}
+#[\Since('8.4')]
+function replacement() {}
+";
+        let parsed = parse_scan(source);
+        let token = scan(source);
+        for (parsed, token) in parsed.symbols.iter().zip(&token.symbols) {
+            assert_eq!(parsed.available_from, token.available_from);
+            assert_eq!(parsed.removed, token.removed);
+            assert_eq!(parsed.deprecated, token.deprecated);
+        }
+        assert_eq!(parsed.symbols[0].removed.as_deref(), Some("8.4"));
+        assert_eq!(parsed.symbols[1].available_from.as_deref(), Some("8.4"));
+    }
 
     #[test]
     fn mentions_and_todos() {
@@ -730,10 +760,11 @@ class Holder {}
                 ("Other\\Failure", "Failure"),
             ]
         );
-        assert!(!out
-            .doc_types
-            .iter()
-            .any(|reference| reference.fqn.ends_with("Imaginary")));
+        assert!(
+            !out.doc_types
+                .iter()
+                .any(|reference| reference.fqn.ends_with("Imaginary"))
+        );
     }
 
     #[test]

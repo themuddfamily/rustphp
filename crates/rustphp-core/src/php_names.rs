@@ -1,16 +1,7 @@
-//! Names that real-world PHP projects and the bundled PHP runtime stubs use
-//! for IDE metadata, recognised by a stable hash instead of spelled out.
+//! RustPHP metadata names and compatibility recognition for third-party PHP helpers.
 //!
-//! RustPHP writes and documents its own names (`.rustphp.meta.php`,
-//! `namespace RUSTPHP_META`). Code that third parties ship — the bundled stubs,
-//! `vendor/` packages and generated helper files — uses the reference IDE's
-//! vendor names for the same things: an attribute namespace (`#[Deprecated]`,
-//! `#[Pure]`, `#[ArrayShape]`, `#[ExpectedValues]`, `#[Language]`,
-//! `Internal\LanguageLevelTypeAware`, …), a stub version-availability
-//! attribute, a metadata file name and its namespace, and a stubs directory
-//! name. Those are matched here by [`fnv1a64`] of the ASCII-lowercased text;
-//! `rustphp-index` verifies every constant against the declarations inside the
-//! bundled stubs archive.
+//! RustPHP owns its bundled runtime definitions. Legacy vendor identifiers remain
+//! recognised by stable hashes for user projects and generated metadata files.
 
 /// FNV-1a 64-bit hash of the ASCII-lowercased bytes of `text`.
 pub const fn fnv1a64(text: &str) -> u64 {
@@ -25,7 +16,12 @@ pub const fn fnv1a64(text: &str) -> u64 {
     hash
 }
 
-/// The two-segment vendor namespace of the stub attributes.
+/// RustPHP's attribute namespace, also used by synthetic regression fixtures.
+pub const STUB_ATTRIBUTE_NAMESPACE: &str = "RustPHP\\Stub";
+/// RustPHP's version-availability attribute short name.
+pub const STUB_AVAILABILITY_ATTRIBUTE: &str = "PhpVersion";
+
+/// The legacy two-segment vendor namespace of stub attributes.
 pub const ATTRIBUTE_NAMESPACE_HASH: u64 = 0x492c_e1e1_c12e_3d2e;
 /// The short class name of the stubs' version-availability attribute
 /// (`#[…(from: '8.0', to: '8.3')]`, in the attributes' `Internal` namespace).
@@ -52,7 +48,9 @@ pub fn stub_attribute(name: &str) -> Option<&str> {
     let name = name.trim_start_matches('\\');
     let first = name.find('\\')?;
     let second = first + 1 + name[first + 1..].find('\\')?;
-    (fnv1a64(&name[..second]) == ATTRIBUTE_NAMESPACE_HASH).then(|| &name[second + 1..])
+    (name[..second].eq_ignore_ascii_case(STUB_ATTRIBUTE_NAMESPACE)
+        || fnv1a64(&name[..second]) == ATTRIBUTE_NAMESPACE_HASH)
+        .then(|| &name[second + 1..])
 }
 
 /// Whether `name` (resolved, optionally `\`-prefixed) is the stub attribute
@@ -64,7 +62,8 @@ pub fn is_stub_attribute(name: &str, short: &str) -> bool {
 /// Whether the last segment of `name` is the stubs' availability attribute.
 pub fn is_availability_attribute(name: &str) -> bool {
     let short = name.rsplit('\\').next().unwrap_or(name);
-    fnv1a64(short) == AVAILABILITY_ATTRIBUTE_HASH
+    short.eq_ignore_ascii_case(STUB_AVAILABILITY_ATTRIBUTE)
+        || fnv1a64(short) == AVAILABILITY_ATTRIBUTE_HASH
 }
 
 /// Whether `text` contains the availability attribute's short name.
@@ -79,7 +78,7 @@ pub fn mentions_availability_attribute(text: &str) -> bool {
             let end = (i..bytes.len())
                 .find(|&j| !is_ident(bytes[j]))
                 .unwrap_or(bytes.len());
-            if fnv1a64(&text[i..end]) == AVAILABILITY_ATTRIBUTE_HASH {
+            if is_availability_attribute(&text[i..end]) {
                 return true;
             }
             i = end;
@@ -157,6 +156,13 @@ mod tests {
         ));
         assert_eq!(stub_attribute("App\\Attr\\Pure"), None);
         assert_eq!(stub_attribute("Pure"), None);
+        assert!(is_stub_attribute("\\RustPHP\\Stub\\Pure", "Pure"));
+        assert!(is_availability_attribute(
+            "RustPHP\\Stub\\Internal\\PhpVersion"
+        ));
+        assert!(mentions_availability_attribute(
+            "#[PhpVersion(from: '8.0')]"
+        ));
         assert!(!is_stub_attribute("App\\Deprecated", "Deprecated"));
         assert!(!is_availability_attribute("Available"));
         assert!(!mentions_availability_attribute(
