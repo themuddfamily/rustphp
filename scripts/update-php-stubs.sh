@@ -41,4 +41,24 @@ if [[ ! -d "$xdebug" ]]; then
     mkdir -p "$xdebug"
     fetch https://github.com/xdebug/xdebug.git 61a5212380bbd6f4f173ac4b869ba43fc8f5168f "$xdebug"
 fi
-python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$here/crates/rustphp-index/php-stubs"
+amqp="${AMQP_SOURCE:-$work/php-amqp}"
+if [[ ! -d "$amqp" ]]; then
+    mkdir -p "$amqp"
+    fetch https://github.com/php-amqp/php-amqp.git 45ffedcc3103930bca56ff4fc6fecab8786c5860 "$amqp"
+fi
+ast="${AST_SOURCE:-$work/php-ast}"
+if [[ ! -d "$ast" ]]; then
+    mkdir -p "$ast"
+    fetch https://github.com/nikic/php-ast.git 208c2942859bc6f4e9a4dcb9ed82b4c1154447f2 "$ast"
+fi
+msgpack="${MSGPACK_SOURCE:-$work/msgpack-php}"
+if [[ ! -d "$msgpack" ]]; then
+    mkdir -p "$msgpack"
+    fetch https://github.com/msgpack/msgpack-php.git 4a6890850a9065f9a211951df4fc39c5a4c498ab "$msgpack"
+fi
+rdkafka="${RDKAFKA_SOURCE:-$work/php-rdkafka}"
+if [[ ! -d "$rdkafka" ]]; then
+    mkdir -p "$rdkafka"
+    fetch https://github.com/arnaud-lb/php-rdkafka.git 1686d4b78657fb678488afa6d27c92e1a73a186b "$rdkafka"
+fi
+python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$amqp" "$ast" "$msgpack" "$rdkafka" "$here/crates/rustphp-index/php-stubs"

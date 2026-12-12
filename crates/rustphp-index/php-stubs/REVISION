@@ -3,11 +3,14 @@ PHPStan php-8-stubs: https://github.com/phpstan/php-8-stubs
 Commit: d6bffbcc3afad4eb789240915e3690eefcc3e279
 Upstream extractor: extractor/extract.php; upstream .github/workflows/update.yml
 extracts official php/php-src PHP 8.0 through 8.6 branches. Declaration PHP files
-are unchanged, with Zend/main/sapi mapped under Core and ext/<name> under <name>.
+are unchanged, with Zend/main/CLI/CGI mapped under Core and ext/<name> under <name>.
+SAPI selector roots preserve previous catalog names: apache2handler -> apache,
+fpm -> fpm, phpdbg -> phpdbg, litespeed -> litespeed. These are SAPI selectors,
+not extension_loaded() module identifiers.
 Version attributes preserve availability, including unreleased PHP 8.6 symbols.
 Official PHP source: https://github.com/php/php-src
 Tag: php-8.5.0; commit: 685e99655ae97c667950f7f7d176985958718f56
-Global constants: 3318, extracted from top-level .stub.php declarations;
+Global constants: 3317, extracted from top-level .stub.php declarations;
 conditional duplicate names collapse to the first declaration in each input file.
 Supplemental PHP extension declarations: official PHP Documentation Group,
 https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f44136.
@@ -17,6 +20,12 @@ Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
 First-party extension declarations (unchanged source stubs):
 https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
 https://github.com/xdebug/xdebug at 61a5212380bbd6f4f173ac4b869ba43fc8f5168f.
+Additional first-party sources, unchanged declarations:
+https://github.com/php-amqp/php-amqp at 45ffedcc3103930bca56ff4fc6fecab8786c5860;
+https://github.com/nikic/php-ast at 208c2942859bc6f4e9a4dcb9ed82b4c1154447f2;
+https://github.com/msgpack/msgpack-php at 4a6890850a9065f9a211951df4fc39c5a4c498ab;
+https://github.com/arnaud-lb/php-rdkafka at 1686d4b78657fb678488afa6d27c92e1a73a186b.
+Licenses: PHP-3.01 (AMQP), BSD-3-Clause (ast, msgpack), MIT (rdkafka).
 First-party provenance: archive PHP_FIRST_PARTY_PROVENANCE.json.
 Additional licenses: PHP-3.01 (phpredis), Xdebug License 1.03 (Xdebug).
 Licenses: MIT (PHPStan), PHP-3.01 (PHP-derived declarations),
@@ -24,4 +33,4 @@ CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
 copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.
 No declarations from the replaced reference-IDE stubs are inputs to this bundle.
 Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version 1.
-Bundle ID: php-src-v1-c9c0b9b9d792aa9fcd2b6bfce5fa1ea250c403d9d56d8c68971a87f327517419
+Bundle ID: php-src-v1-1994a782b0914c4def9c8ec6fd7b53f124dc76b6358ad9bd4b4b77950ea3ef75
