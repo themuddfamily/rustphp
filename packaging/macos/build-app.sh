@@ -100,7 +100,7 @@ if ((UNIVERSAL)); then
   lipo -create -output "$BIN" \
     "$TARGET_DIR/aarch64-apple-darwin/release/rustphp" \
     "$TARGET_DIR/x86_64-apple-darwin/release/rustphp"
-  lipo -verify_arch arm64 x86_64 "$BIN" || die "lipo did not produce an arm64 + x86_64 binary"
+  lipo "$BIN" -verify_arch arm64 x86_64 || die "lipo did not produce an arm64 + x86_64 binary"
   echo "Universal binary: $(lipo -archs "$BIN")"
   ARCH=universal
 else
