@@ -366,3 +366,40 @@ fn tab_and_shift_tab_stay_inside_modal_dialogs() {
         assert_tab_stays_in_dialog(&mut f, name, open);
     }
 }
+
+/// VoiceOver read the Go to Line field as "edit text blank": the single-field
+/// dialogs must name their text field.
+#[test]
+fn single_field_dialogs_name_their_text_field() {
+    let dialogs: [(&str, fn() -> Dialog); 4] = [
+        ("Go to Line", || Dialog::GoToLine(String::new())),
+        ("Evaluate Expression", || {
+            Dialog::EvaluateExpression(String::new())
+        }),
+        ("Save Layout", || Dialog::SaveLayout(String::new())),
+        ("Save Context", || Dialog::SaveContext(String::new())),
+    ];
+    for (title, dialog) in dialogs {
+        let mut f = fixture();
+        f.app.dialog = dialog();
+        frame(&mut f, vec![]);
+        let update = frame(&mut f, vec![]);
+        let focus = update.focus;
+        let (_, field) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == focus)
+            .unwrap_or_else(|| panic!("{title}: no focused node"));
+        assert!(
+            matches!(field.role(), Role::TextInput | Role::MultilineTextInput),
+            "{title}: focus is on its text field, got {:?}",
+            field.role()
+        );
+        let name = accessible_name(&update, field);
+        let hint = field.placeholder().unwrap_or_default();
+        assert!(
+            !name.is_empty() || !hint.trim().is_empty(),
+            "{title}: the text field has no accessible name"
+        );
+    }
+}
