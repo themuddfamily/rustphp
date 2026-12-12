@@ -11,6 +11,34 @@ or WSL), the PHP language level and the include path. The language level
 decides which syntax and functions the editor accepts; it follows
 `composer.json` (`require.php`) when "Synchronize with composer.json" is on.
 
+## Bundled runtime declarations
+
+RustPHP bundles declarations for PHP core and extensions from pinned PHP
+sources, official extension documentation, and first-party extension stubs.
+Settings › PHP › PHP Runtime controls which extension declarations are indexed.
+For an API missing from the bundle, add a declaration directory under **Custom
+stub directories**. See the [bundle provenance](../../crates/rustphp-index/php-stubs/REVISION)
+for the source pins and licenses.
+
+The replacement bundle has 172 extension and runtime groups, down from 199.
+The old labels `interbase`, `libsodium`, and `zend opcache` correspond to
+`ibase`, `sodium`, and `opcache` in the new bundle. The following other
+groups from the old bundle have no dedicated group in the replacement.
+
+`aerospike`, `blackfire`, `brotli`, `cassandra`, `couchbase`, `couchbase_v2`,
+`crypto`, `ddtrace`, `decimal`, `ds_v2`, `elastic_apm`, `excimer`, `ffmpeg`,
+`frankenphp`, `geos`, `grpc`, `http`, `io`, `jsonpath`, `judy`, `leveldb`,
+`libevent`, `libvirt-php`, `mapscript`, `maxminddb`, `meminfo`, `ming`, `mongo`,
+`mosquitto-php`, `mssql`, `ncurses`, `newrelic`, `opentelemetry`, `pam`, `pcov`,
+`pdflib`, `pq`, `proctitle`, `regex`, `relay`, `saxonc`, `simple_kafka_client`,
+`snappy`, `spltype`, `sqlite`, `suhosin`, `sybase`, `uploadprogress`, `uuid`,
+`uv`, `winbinder`, `xcache`, `xxtea`, `zend`, `zendcache`, `zenddebugger`,
+`zendutils`, and `zstd`.
+
+Declarations generated from manual synopses use the first documented overload
+and omit constants and inheritance. Completion and inspection coverage can
+therefore differ even for extension groups still bundled.
+
 ## Composer
 
 `composer.json` has package and version completion from Packagist, Ctrl+Click
