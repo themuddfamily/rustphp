@@ -8,6 +8,13 @@ import sys
 PIN = 'dca8d5565b947270a29f232bc54efd9df3b92b94'
 
 
+# Functions whose PHP 7.4.33 C body returns false where PHP 8 throws ValueError:
+# name -> the evidence in the pinned source.
+FALSE_BEFORE_8 = {
+    'explode': 'ext/standard/string.c PHP_FUNCTION(explode): "Empty delimiter" warning, RETURN_FALSE',
+}
+
+
 def apply(source, members):
     # Registration macros are direct evidence that an API existed in PHP 7.4.
     functions, classes = set(), set()
@@ -47,6 +54,15 @@ def apply(source, members):
             annotation = f'#[\\RustPHP\\Stub\\Deprecated(replacement: "{replacement}", since: \'8.2\')]\n' 
             text = re.sub(r'(?m)^function ' + symbol + r'\(', lambda match: annotation + match[0], text)
             changed.append(name)
+        if kind == 'function' and symbol in FALSE_BEFORE_8:
+            # One PHP 8 declaration becomes a PHP 7 variant that may return
+            # false and the unchanged PHP 8 one.
+            head, body = text[:declaration.start()], text[declaration.start():]
+            signature = re.match(r'[^\n]*\): ([^\n]+)\n', body)
+            if signature and 'false' not in signature[1] and '#[\\Until(' not in head:
+                legacy = body[:signature.end(1)] + '|false' + body[signature.end(1):]
+                text = head + "#[\\Until('8.0')]\n" + legacy + "\n#[\\Since('8.0')]\n" + body
+                changed.append(name)
         members[name] = text.encode()
     # PHP 7.4 registers this deprecated function; PHP 8 removes it. Its two
     # string parameters and string/false result come from the actual C body.
@@ -64,7 +80,8 @@ function create_function(string $args, string $code) {}
     members['PHP_HISTORICAL_PROVENANCE.json'] = (json.dumps({
         'source': 'https://github.com/php/php-src', 'commit': PIN, 'tag': 'php-7.4.33',
         'license': 'PHP-3.01', 'generator': 'scripts/php-historical-stubs.py',
-        'changes': 'Remove false first-declaration Since attributes for APIs registered in PHP 7.4.33; retain later signature variants. Annotate documented PHP 8 additions and supply create_function tombstone. Add documented utf8_encode/decode deprecation and alternative.',
+        'changes': 'Remove false first-declaration Since attributes for APIs registered in PHP 7.4.33; retain later signature variants. Annotate documented PHP 8 additions and supply create_function tombstone. Add documented utf8_encode/decode deprecation and alternative. Add PHP 7 false-returning signature variants evidenced by the C body.',
+        'false_before_8': FALSE_BEFORE_8,
         'changed_files': sorted(set(changed)),
         'php8_additions_source': 'https://www.php.net/manual/en/migration80.new-functions.php',
         'utf8_deprecation_source': 'https://www.php.net/manual/en/function.utf8-encode.php',
