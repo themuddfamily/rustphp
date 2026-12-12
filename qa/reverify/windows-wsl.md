@@ -77,3 +77,40 @@ Unit tests for 1–2 run on every platform (`php::remote::tests::wsl_paths`,
   deleted; the distribution-side `/tmp/rustphp-wsl-acceptance` and Xdebug logs were removed by the tests.
 - No processes left: the preview relay/`php -S` stopped with the test; the eight `wsl.exe ~ --distribution
   Ubuntu` processes on Windows are the user's own terminal sessions (started before this run) and were left alone.
+
+## Full WSL → Windows debug session on a hosted Windows runner — row 577 — 2026-12-12
+
+Workflow `accept-windows-wsl.yml` (manual dispatch) on `windows-2025` (Windows 10.0.26100, WSL 3.0.5.0,
+kernel 6.18.58.1): `Ubuntu-24.04` installed as a **WSL 2** distribution (`wsl --list --verbose`: VERSION 2),
+NAT networking (Windows side `vEthernet (WSL (Hyper-V firewall))` 172.19.96.1/20); PHP 8.3.6 CLI and the
+distribution's `php-xdebug` package, disabled (`phpdismod`) and loaded per run with
+`-dzend_extension=xdebug.so`; PHPUnit 11 as `phpunit.phar` in the project. The desktop's interactive
+firewall approval is replaced by `New-NetFirewallRule` (inbound TCP from the private ranges; all three
+firewall profiles enabled). Recipe: `scripts/qa/windows-wsl/provision-distribution.sh`,
+`scripts/qa/windows-wsl/run-acceptance.ps1`.
+
+Run 48980836527 (branch `verify/accept-windows-wsl`): PASS —
+`cargo test -p rustphp-ui --lib -- wsl_interpreter_debugs_a_script_and_a_phpunit_test_from_the_windows_host`
+(`app::php_debug_ui::acceptance_tests`, gated by `RUSTPHP_WSL_ACCEPTANCE=1` + `RUSTPHP_WSL_PHPUNIT_PHAR`;
+1 passed, the run fails if the test is skipped):
+
+- the IDE (`IdeApp`, Windows process) listens with external connections accepted and launches
+  `wsl.exe --distribution Ubuntu-24.04 --cd /mnt/d/a/_temp/rustphp-wsl-scratch/… --exec sh -c …` for a
+  Windows-side project;
+- PHP Script debug: the breakpoint in `calc.php` line 4 stops in `add`, `$sum` = 5, the frame path is the
+  Windows project file (mapped back from `/mnt/d/…`), Resume lets the script finish and print 5;
+- PHPUnit debug: the breakpoint in `src/Calc.php` line 9 stops in `App\Calc->add`, `$sum` = 5, path mapped
+  back; after Resume the test run passes;
+- Xdebug's own log in the distribution, for both processes: `Connecting to configured address/port:
+  172.19.96.1:50408` → `Connected to debugging client: 172.19.96.1:50408` — the launch-time resolver picked
+  the NAT default gateway (the Windows host) and the IDE's port.
+
+No product change was needed. Harness notes: the Windows checkout delivers the shell script with CRLF (the
+workflow strips it); run 48974725396, which started the test with the runner's inherited stdin, hung in the
+acceptance step without output and was cancelled — the passing recipe runs the test with stdin from `NUL`
+and a 15-minute bound with a process snapshot on a hang (the cause of that hang was not isolated).
+
+Not covered: mirrored networking and WSL 1 with a real session (resolver unit-tested only); a project whose
+PHPUnit is `vendor/bin/phpunit` installed by Composer inside the distribution (Composer's bin entry on
+`/mnt/<drive>` is a Linux symlink, which a Windows process may not see as a file — the test uses
+`phpunit.phar`); the debugger tool window itself (the test drives the application object headlessly).
