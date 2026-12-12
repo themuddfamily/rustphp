@@ -54,25 +54,31 @@ class UpdateNotices(unittest.TestCase):
                 add(tar, name, text)
 
     def test_tracked_lists_fonts_and_points_at_the_archive_without_its_licence(self):
-        self.write_archive([('LICENSE', 'APACHE STUBS LICENCE\n'), ('Core/Core.php', '<?php\n')])
+        self.write_archive([('LICENSE', 'INDEPENDENT STUBS LICENCES\n'), ('Core/Core.php', '<?php\n')])
         text = self.n.tracked_text()
         self.assertIn('Bundled font licence (LICENSE-mono.txt)', text)
         self.assertNotIn('Mono-Regular.ttf', text)
         self.assertIn('crates/rustphp-index/php-stubs/php-stubs.tar.gz', text)
-        self.assertNotIn('APACHE STUBS LICENCE', text)
+        self.assertNotIn('INDEPENDENT STUBS LICENCES', text)
         # Font licences keep their historical position, after tomli.
         self.assertLess(text.index('TOMLI-LICENSE'), text.index('LICENSE-mono.txt'))
         self.assertLess(text.index('LICENSE-mono.txt'), text.index('grammars/NOTICE.txt'))
 
     def test_packaged_adds_the_archive_licence_and_provenance_only(self):
-        self.write_archive([('LICENSE', 'APACHE STUBS LICENCE\n'),
+        self.write_archive([('LICENSE', 'INDEPENDENT STUBS LICENCES\n'),
                             ('THIRD_PARTY_REVISION', 'commit abc\n'),
+                            ('LICENSE-XDEBUG', 'Xdebug licence text\n'),
+                            ('PHP_MANUAL_PROVENANCE.json', '{"manual_source": "abc"}\n'),
+                            ('PHP_FIRST_PARTY_PROVENANCE.json', '{"extension_source": "def"}\n'),
                             ('Core/LICENSE', 'nested, not a notice\n'),
                             ('Core/Core.php', '<?php\n')])
         text = self.n.packaged_text()
         self.assertTrue(text.startswith(self.n.tracked_text()))
-        self.assertIn('APACHE STUBS LICENCE', text)
+        self.assertIn('INDEPENDENT STUBS LICENCES', text)
         self.assertIn('commit abc', text)
+        self.assertIn('Xdebug licence text', text)
+        self.assertIn('{"manual_source": "abc"}', text)
+        self.assertIn('{"extension_source": "def"}', text)
         self.assertNotIn('nested, not a notice', text)
 
     def test_packaged_refuses_an_archive_without_licence(self):
@@ -86,14 +92,14 @@ class UpdateNotices(unittest.TestCase):
         self.assertFalse(self.n.vendor_names('Copyright The PHP Group'))
 
     def test_main_refuses_vendor_named_tracked_sources_and_writes_packaged_file(self):
-        self.write_archive([('LICENSE', 'APACHE STUBS LICENCE\n')])
+        self.write_archive([('LICENSE', 'INDEPENDENT STUBS LICENCES\n')])
         out = self.root / 'out' / 'NOTICES.txt'
         import sys
         argv = sys.argv
         try:
             sys.argv = ['update-notices.py', '--packaged', str(out)]
             self.assertEqual(self.n.main(), 0)
-            self.assertIn('APACHE STUBS LICENCE', out.read_text(encoding='utf-8'))
+            self.assertIn('INDEPENDENT STUBS LICENCES', out.read_text(encoding='utf-8'))
             sys.argv = ['update-notices.py']
             self.n.main()
             sys.argv = ['update-notices.py', '--check']

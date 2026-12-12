@@ -37,22 +37,37 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <https://unlicense.org/>
 ```
 
-## PHP API vocabulary — phpstan/php-8-stubs (MIT / PHP-3.01)
+## PHP API vocabulary — independent runtime bundle
 
-The PHP identifier parts are freshly generated from `stubs/**/*.php` in
-<https://github.com/phpstan/php-8-stubs>, revision
-`d6bffbcc3afad4eb789240915e3690eefcc3e279`. This independent source extracts
-runtime declarations from php-src (PHP License 3.01); the extraction project
-is MIT-licensed. No vocabulary harvested from the previous
-bundled declarations is used as generator input. Both source licence texts are
-retained inside `crates/rustphp-index/php-stubs/php-stubs.tar.gz`.
+PHP identifier parts are freshly generated from every PHP declaration file in
+`crates/rustphp-index/php-stubs/php-stubs.tar.gz`, bundle ID
+`php-src-v1-1994a782b0914c4def9c8ec6fd7b53f124dc76b6358ad9bd4b4b77950ea3ef75`.
+No vocabulary harvested from the replaced declarations is an input.
+
+The bundle combines phpstan/php-8-stubs (`d6bffbcc3afad4eb789240915e3690eefcc3e279`)
+and official php-src declarations (MIT / PHP-3.01), transformed PHP manual
+synopses (CC-BY-3.0-or-later), and first-party extension declarations:
+phpredis and AMQP (PHP-3.01), Xdebug (Xdebug License 1.03), ast and msgpack
+(BSD-3-Clause), and rdkafka (MIT). RustPHP authors the metadata/superglobals.
+The archive's `THIRD_PARTY_REVISION`, `PHP_MANUAL_PROVENANCE.json` and
+`PHP_FIRST_PARTY_PROVENANCE.json` record source revisions, transformations and
+attribution. Full licence texts and copyright notices are retained in `LICENSE`
+and the seven `LICENSE-*` members. Packaging reproduces these notices and
+provenance members in its full `THIRD-PARTY-NOTICES.txt`.
 
 The English input is pinned to dwyl/english-words revision
 `8179fe68775df3f553ef19520db065228e65d1d3` by the generator's download URL.
 The separately maintained programming vocabulary in `src/vocab.rs` is preserved.
 
-Regenerate from that phpstan/php-8-stubs checkout with:
+From the repository root, extract the actual checked-in bundle before invoking
+the generator. Put the extraction directory inside an existing RustPHP temporary
+root (substitute its path for `<existing-rustphp-temp-root>`):
 
 ```sh
-python3 crates/rustphp-spell/tools/build_words.py --stubs <php-8-stubs checkout>/stubs
+mkdir -p <existing-rustphp-temp-root>/spell-input
+tar -xzf crates/rustphp-index/php-stubs/php-stubs.tar.gz -C <existing-rustphp-temp-root>/spell-input
+python3 crates/rustphp-spell/tools/build_words.py --stubs <existing-rustphp-temp-root>/spell-input
 ```
+
+Use an empty extraction directory so stale declarations cannot become inputs.
+Pass `--words <words_alpha.txt>` to use a local copy of the pinned English list.
