@@ -33,7 +33,7 @@ jobs:
       fail-fast: true
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +67,7 @@ jobs:
           retention-days: 14
   probe:
     if: ${{ inputs.probe_run == '' }}
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +106,7 @@ jobs:
   package:
     needs: compile
     if: ${{ always() && (needs.compile.result == 'success' || needs.compile.result == 'skipped') }}
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -133,8 +133,8 @@ jobs:
   accept:
     needs: [package, probe]
     if: ${{ always() && needs.package.result == 'success' && (needs.probe.result == 'success' || needs.probe.result == 'skipped') }}
-    # A different macOS release than the build host, without the build's libraries.
-    runs-on: macos-15
+    # Another runner than the build host, without the build's libraries.
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
