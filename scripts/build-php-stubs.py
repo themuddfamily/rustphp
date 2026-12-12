@@ -26,7 +26,13 @@ def verify_checkout(path, revision):
 def destination(relative):
     parts = relative.parts
     if parts[0] == 'ext':
-        return Path(*parts[1:])
+        if parts[1] == 'random' and relative.name in {
+            'getrandmax.php', 'lcg_value.php', 'mt_getrandmax.php', 'mt_rand.php',
+            'mt_srand.php', 'rand.php', 'random_bytes.php', 'random_int.php', 'srand.php',
+        }:
+            return Path('standard', 'random', *parts[2:])
+        extension = {'spl': 'SPL', 'reflection': 'Reflection'}.get(parts[1], parts[1])
+        return Path(extension, *parts[2:])
     if parts[0] == 'sapi' and len(parts) > 1:
         sapi = {'apache2handler': 'apache', 'fpm': 'fpm', 'phpdbg': 'phpdbg', 'litespeed': 'litespeed'}.get(parts[1])
         if sapi:
@@ -36,7 +42,7 @@ def destination(relative):
     raise ValueError(f'Unexpected upstream stub directory: {relative}')
 
 
-def build(phpstan, php_src, manual, redis, xdebug, amqp, ast, msgpack, rdkafka, out):
+def build(phpstan, php_src, manual, redis, xdebug, amqp, ast, msgpack, rdkafka, php74, out):
     verify_checkout(phpstan, PHPSTAN_PIN)
     verify_checkout(php_src, PHP_SRC_PIN)
     members = {}
@@ -81,7 +87,7 @@ def build(phpstan, php_src, manual, redis, xdebug, amqp, ast, msgpack, rdkafka, 
 '''
     members['meta/attributes/Attributes.php'] = b'''<?php
 namespace RustPHP\\Stub;
-#[\\Attribute(\\Attribute::TARGET_ALL)] class Deprecated { public function __construct(?string $reason = null, ?string $since = null) {} }
+#[\\Attribute(\\Attribute::TARGET_ALL)] class Deprecated { public function __construct(?string $reason = null, ?string $since = null, ?string $replacement = null) {} }
 #[\\Attribute(\\Attribute::TARGET_ALL)] class Pure {}
 #[\\Attribute(\\Attribute::TARGET_ALL)] class ArrayShape { public function __construct(array $shape) {} }
 #[\\Attribute(\\Attribute::TARGET_ALL)] class ExpectedValues { public function __construct(array $values = [], array $flags = []) {} }
@@ -116,11 +122,22 @@ namespace RustPHP\\Stub\\Internal;
             verify_checkout(checkout, pin)
             command.extend(['--' + name, str(checkout)])
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+        for short_name in ('ArrayAccess', 'Generator', 'Traversable', 'Iterator', 'IteratorAggregate', 'strlen'):
+            relative = 'Core/Zend/' + short_name + '.php'
+            target = stage / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(members[relative])
+        subprocess.run(['python3', str(Path(__file__).with_name('php-core-stub-docs.py')), str(stage)], check=True, stdout=subprocess.DEVNULL)
         for source in sorted(stage.rglob('*')):
             if source.is_file():
                 members[source.relative_to(stage).as_posix()] = source.read_bytes()
     members['LICENSE'] += b'\n\nPHP manual-derived supplemental declarations\n\n' + members['LICENSE-PHP-MANUAL']
     members['LICENSE'] += b'\n\n' + members['LICENSE-PHPREDIS'] + b'\n\n' + members['LICENSE-XDEBUG']
+    verify_checkout(php74, 'dca8d5565b947270a29f232bc54efd9df3b92b94')
+    from importlib.machinery import SourceFileLoader
+    historical = SourceFileLoader('php_historical_stubs', str(Path(__file__).with_name('php-historical-stubs.py'))).load_module()
+    historical.apply(php74, members)
+    members['LICENSE'] += b'\n\n' + members['LICENSE-PHP74']
     for license_name in ('LICENSE-AMQP', 'LICENSE-AST', 'LICENSE-MSGPACK', 'LICENSE-RDKAFKA'):
         members['LICENSE'] += b'\n\n' + members[license_name]
     digest = hashlib.sha256()
@@ -132,11 +149,16 @@ PHPStan php-8-stubs: https://github.com/phpstan/php-8-stubs
 Commit: {PHPSTAN_PIN}
 Upstream extractor: extractor/extract.php; upstream .github/workflows/update.yml
 extracts official php/php-src PHP 8.0 through 8.6 branches. Declaration PHP files
-are unchanged, with Zend/main/CLI/CGI mapped under Core and ext/<name> under <name>.
+retain signatures, with independent historical/metadata corrections documented in
+PHP_HISTORICAL_PROVENANCE.json and RUSTPHP_CORE_DOCS_PROVENANCE.json, with Zend/main/CLI/CGI mapped under Core and ext/<name> under <name>.
 SAPI selector roots preserve previous catalog names: apache2handler -> apache,
 fpm -> fpm, phpdbg -> phpdbg, litespeed -> litespeed. These are SAPI selectors,
 not extension_loaded() module identifiers.
 Version attributes preserve availability, including unreleased PHP 8.6 symbols.
+Historical PHP source: php-7.4.33 at dca8d5565b947270a29f232bc54efd9df3b92b94.
+Canonical extension roots: spl -> SPL; reflection -> Reflection.
+Legacy global random functions retain always-on standard/random grouping;
+Random namespace classes remain in the random extension root.
 Official PHP source: https://github.com/php/php-src
 Tag: php-8.5.0; commit: {PHP_SRC_PIN}
 Global constants: {constants}, extracted from top-level .stub.php declarations;
