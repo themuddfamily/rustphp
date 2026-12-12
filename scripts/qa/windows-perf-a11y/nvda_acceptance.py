@@ -589,7 +589,7 @@ def menus_and_text(auto, step, app, steps):
         r = step(f"seek Save #{i + 1}", ["Down"], settle=0.5, expect=[], quiet=True, timeout=1.5)
         heard += r["speech"]
     on_save = re.match(r"^Save$", (steps[-1].get("focus") or {}).get("name", "")) is not None
-    late = step("speech after reaching Save", [], settle=2.5, expect=[r"save"], quiet=True, timeout=4)
+    late = step("speech after reaching Save", [], settle=2.5, expect=[], quiet=True, timeout=4)
     spoken = (heard + late["speech"])[-6:]
     verified = late.get("speech_verified", False)
     check(steps, "NVDA speaks Save with its shortcut",

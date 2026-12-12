@@ -17,6 +17,10 @@ on:
         description: Performance run labels or stages (empty runs the whole plan)
         required: false
         default: ''
+      perf_in_checkout:
+        description: Diagnostic - generate the workload inside the Git checkout (every file untracked); 'true' or 'false'
+        required: false
+        default: 'false'
       perf_stacks:
         description: Diagnostic UI-thread stack samples per performance run (0 for evidence runs)
         required: false
@@ -109,7 +113,12 @@ jobs:
           $only = '${{ inputs.perf_only }}'
           $extra = @(); if ($only) { $extra = @('--only', $only) }
           if ('${{ inputs.perf_stacks }}' -ne '0') { $extra += @('--stack-samples', '${{ inputs.perf_stacks }}') }
-          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output out/perf @extra
+          # The workload lives outside the Git checkout, as in the Linux runs
+          # (inside it, every generated file is an untracked file of this repository).
+          $work = Join-Path $env:RUNNER_TEMP 'rustphp-accept\perf'
+          if ('${{ inputs.perf_in_checkout }}' -eq 'true') { $work = Join-Path (Get-Location) 'out\perf-work' }
+          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output $work @extra
+          Copy-Item -Recurse $work out/perf
           if (Test-Path out/perf/summary.md) { Get-Content out/perf/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
       - name: NVDA portable copy
         if: always() && contains(inputs.suites, 'nvda')
@@ -120,8 +129,10 @@ jobs:
         shell: pwsh
         run: |
           $extra = @(); if ($env:NVDA_EXE) { $extra = @('--nvda', $env:NVDA_EXE) }
-          python scripts/qa/windows-perf-a11y/nvda_acceptance.py --binary target/release/rustphp.exe --output out/nvda @extra
+          $work = Join-Path $env:RUNNER_TEMP 'rustphp-accept\nvda'
+          python scripts/qa/windows-perf-a11y/nvda_acceptance.py --binary target/release/rustphp.exe --output $work @extra
           $code = $LASTEXITCODE
+          Copy-Item -Recurse $work out/nvda
           if (Test-Path out/nvda/summary.md) { Get-Content out/nvda/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
           Remove-Item -Recurse -Force out/nvda/system, out/nvda/nvda-config -ErrorAction SilentlyContinue
           exit $code
