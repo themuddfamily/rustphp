@@ -54,13 +54,13 @@ jobs:
         run: scripts/qa/windows-wsl/run-acceptance.ps1 -Distribution Ubuntu-24.04
       - name: Distribution-side logs
         if: always()
-        shell: pwsh
+        timeout-minutes: 3
+        shell: cmd
         run: |
-          $logs = "${{ runner.temp }}\wsl-acceptance-logs"
-          New-Item -ItemType Directory -Force -Path $logs | Out-Null
-          wsl.exe --distribution Ubuntu-24.04 --exec cat /tmp/provision.log > "$logs\provision.log" 2>&1
-          wsl.exe --distribution Ubuntu-24.04 --exec sh -c 'cat /tmp/rustphp-wsl-xdebug*.log 2>/dev/null' > "$logs\xdebug.log" 2>&1
-          exit 0
+          if not exist "%RUNNER_TEMP%\wsl-acceptance-logs" mkdir "%RUNNER_TEMP%\wsl-acceptance-logs"
+          wsl.exe --distribution Ubuntu-24.04 --exec cat /tmp/provision.log < NUL > "%RUNNER_TEMP%\wsl-acceptance-logs\provision.log" 2>&1
+          wsl.exe --distribution Ubuntu-24.04 --exec sh -c "cat /tmp/rustphp-wsl-xdebug*.log" < NUL > "%RUNNER_TEMP%\wsl-acceptance-logs\xdebug.log" 2>&1
+          exit /b 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
