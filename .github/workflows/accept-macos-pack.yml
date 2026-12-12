@@ -57,7 +57,12 @@ jobs:
         run: |
           mkdir -p stage/${{ matrix.target }}/release
           cp target/${{ matrix.target }}/release/rustphp stage/${{ matrix.target }}/release/rustphp
-          if [ '${{ matrix.target }}' = aarch64-apple-darwin ]; then cp -R target/macos-unixodbc stage/macos-unixodbc; fi
+          if [ '${{ matrix.target }}' = aarch64-apple-darwin ]; then
+            cp -R target/macos-unixodbc stage/macos-unixodbc
+            # The packaging job has no cargo registry: the licence of the OpenSSL that is
+            # built into the binary travels with the bundled libraries' licences.
+            cp ~/.cargo/registry/src/*/openssl-src-*/openssl/LICENSE.txt stage/macos-unixodbc/licenses/OpenSSL-LICENSE.txt
+          fi
           tar -C stage -cf binaries-${{ matrix.target }}.tar .
       - uses: actions/upload-artifact@v4
         with:

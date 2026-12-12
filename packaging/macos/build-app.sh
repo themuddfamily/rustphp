@@ -196,6 +196,17 @@ bundle_dylibs() {
 }
 if command -v otool >/dev/null 2>&1 && command -v install_name_tool >/dev/null 2>&1; then
   bundle_dylibs
+  # OpenSSL is built into the macOS binary (git2's vendored-openssl): ship its licence.
+  if [[ ! -f $APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt ]]; then
+    for licence in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/openssl-src-*/openssl/LICENSE.txt; do
+      if [[ -f $licence ]]; then
+        mkdir -p "$APP/Contents/Resources/licenses"
+        cp "$licence" "$APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt"
+      fi
+    done
+  fi
+  [[ -f $APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt ]] \
+    || echo "build-app: note: OpenSSL licence not found in the cargo registry; add Contents/Resources/licenses/OpenSSL-LICENSE.txt" >&2
 else
   echo "build-app: note: otool/install_name_tool not found (not macOS?); libraries are not bundled" >&2
 fi

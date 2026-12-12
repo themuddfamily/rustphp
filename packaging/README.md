@@ -345,6 +345,10 @@ packaging/macos/build-unixodbc.sh --universal   # target/macos-unixodbc/{lib,inc
 export LIBRARY_PATH="$PWD/target/macos-unixodbc/lib" RUSTPHP_MACOS_DYLIB_DIR="$PWD/target/macos-unixodbc"
 ```
 
+OpenSSL (needed by libssh2; macOS has none) is compiled into the macOS binary by git2's
+`vendored-openssl` feature, which needs `perl` and `make` (both ship with the Xcode tools);
+its licence is copied to `Contents/Resources/licenses`.
+
 Without `RUSTPHP_MACOS_DYLIB_DIR`, `build-app.sh` bundles the libraries from the paths the
 linker recorded (Homebrew's `unixodbc` and `libtool`, one architecture only, so not with
 `--universal`) and reminds you to add their licences.

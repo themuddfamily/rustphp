@@ -111,6 +111,7 @@ ls "$APP/Contents/Resources/licenses" > "$OUT/bundled-licenses.txt" 2>/dev/null
 if [[ -d $APP/Contents/Frameworks ]]; then
   grep -q 'COPYING' "$OUT/bundled-licenses.txt" && pass "bundle: licence of the bundled libraries" "$(tr '\n' ' ' < "$OUT/bundled-licenses.txt")" || fail "bundle: licence of the bundled libraries"
 fi
+[[ -s $APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt ]] && pass "bundle: licence of the built-in OpenSSL" || fail "bundle: licence of the built-in OpenSSL"
 for arch in arm64 x86_64; do
   minos="$(vtool -arch "$arch" -show-build "$BIN" 2>/dev/null | awk '$1 == "minos" { print $2 }' | head -1)"
   [[ -z $minos ]] && minos="$(otool -arch "$arch" -l "$BIN" | awk '/LC_VERSION_MIN_MACOSX/ { f = 1 } f && $1 == "version" { print $2; exit }')"
