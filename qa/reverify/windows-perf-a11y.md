@@ -53,7 +53,7 @@ Reading the misses:
   not hold the keyboard focus for most of the typing phase. Not reproduced in the 13 other runs; cause not identified.
 
 So on hosted runners: cold start, memory, cancellation, watcher and the functional checks meet the targets in every
-run; typing and popup latency meet them on `native10k` in 5 of 6 valid runs and miss on `memory100k` in the standard
+run; typing and popup latency meet them on `native10k` in 4 of 5 valid standard runs and both extended runs and miss on `memory100k` in the standard
 runs. A measurement on real Windows hardware (and a hardware GPU) is still outstanding.
 
 ### Finding 1 (fixed): every frame cloned and sorted all changed files
@@ -93,7 +93,7 @@ Final run 48992491973: **66/66 steps pass**, 193 utterances, 109 UIA nodes, 0 un
 | Editor tabs (Alt+Left/Right) | each switch announced with the caret line |
 | Settings (Ctrl+Alt+S) | "Settings window", "edit 🔍 Search settings blank"; "Accessibility toggle button … pressed"; live-region notification "Information: Accessibility notification test"; "Language combo box System default (English)"; Shift+Tab stays inside the dialog |
 | Go to Line (Ctrl+G) | "Go to Line:Column window", "edit blank"; Tab / Shift+Tab trapped; Escape returns to the editor |
-| Menus (F10, Alt+F, arrows, Escape) | "File expanded Alt+F", "New File… Ctrl+Alt+Insert", "Save Ctrl+S", "Manage IDE Settings collapsed" → Right "expanded, Settings for New Projects…" → Left/Escape back; "File collapsed Alt+F"; second Escape returns to the editor |
+| Menus (F10, Alt+F, arrows, Escape) | "File expanded Alt+F" (run 48980416000; when the focus reaches the first entry quickly NVDA speaks only "New Project…"), "New File… Ctrl+Alt+Insert", "Save Ctrl+S", "Manage IDE Settings collapsed" → Right "expanded, Settings for New Projects…" → Left/Escape back; "File collapsed Alt+F"; second Escape returns to the editor |
 | Editor text | UIA Text pattern: `<?php`, `const VALUE = 42;` by line; words `<?`, `php`, `const`, `VALUE`, `=`, `42`, `;`. NVDA object navigation (NVDA+numpad 2) reaches "Text of util.php, lines 1 to 3 of 3 document"; the review cursor reads "<?php", "const VALUE = 42;" |
 
 ### Finding 2 (fixed): no shortcuts and no expanded/collapsed state on Windows
