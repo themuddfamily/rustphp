@@ -6,7 +6,7 @@ Sources
 * ``words_alpha.txt`` from https://github.com/dwyl/english-words (Unlicense):
   kept are the words of length 2..=20 that consist of lowercase ASCII letters
   only, minus a short list of well-known misspellings that the list contains.
-* Identifier parts harvested from the independent phpstan/php-8-stubs (MIT), the
+* Identifier parts harvested from the independent phpstan/php-8-stubs (MIT / PHP-3.01), the
   declarations of PHP's core and extension API: the names of functions,
   classes, interfaces, traits, enums, methods and constants are split like
   ``rustphp_spell::split_identifier`` does and the lowercase parts that are not

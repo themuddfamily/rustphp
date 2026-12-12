@@ -102,11 +102,12 @@ covered by the retained dependency supplement below.
 
 ARCHIVED_NOTE = """
 
-Bundled PHP stubs (MIT)
+Bundled PHP stubs (MIT / PHP License 3.01)
 Source: {archive}
 ------------------------------------------------------------------------
 The PHP stubs that RustPHP bundles for the standard library and extensions are
-independently sourced from phpstan/php-8-stubs under the MIT licence. Their LICENSE and provenance
+independently sourced from phpstan/php-8-stubs (MIT) and php-src (PHP License
+3.01). Their licence and provenance
 files are shipped inside the stubs archive itself and are reproduced in full in
 the THIRD-PARTY-NOTICES.txt of every RustPHP package (generated at packaging
 time by `packaging/update-notices.py --packaged`). The spelling vocabulary's

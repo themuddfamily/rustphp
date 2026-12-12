@@ -37,13 +37,14 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <https://unlicense.org/>
 ```
 
-## PHP API vocabulary — phpstan/php-8-stubs (MIT)
+## PHP API vocabulary — phpstan/php-8-stubs (MIT / PHP-3.01)
 
 The PHP identifier parts are freshly generated from `stubs/**/*.php` in
 <https://github.com/phpstan/php-8-stubs>, revision
 `d6bffbcc3afad4eb789240915e3690eefcc3e279`. This independent source extracts
-runtime declarations from php-src. No vocabulary harvested from the previous
-bundled declarations is used as generator input. The source's MIT licence is
+runtime declarations from php-src (PHP License 3.01); the extraction project
+is MIT-licensed. No vocabulary harvested from the previous
+bundled declarations is used as generator input. Both source licence texts are
 retained inside `crates/rustphp-index/php-stubs/php-stubs.tar.gz`.
 
 The English input is pinned to dwyl/english-words revision
