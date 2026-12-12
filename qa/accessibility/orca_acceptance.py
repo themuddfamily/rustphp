@@ -372,13 +372,20 @@ def drive(step, app, steps):
          expect=[r"rustphp|main\.php|source editor"])
     # Editor: Escape returns focus to the editor from anywhere.
     step("focus editor", ["Escape"], expect=[],
-         expect_focus={"role": r"panel", "name": r"source editor: main\.php"})
-    step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"line 2.*function greet"])
-    step("caret: previous line read", ["Up"], expect=[r"line 1.*php"])
-    step("caret: character moves", ["End", "Left"], expect=[r"column 5"])
+         expect_focus={"role": r"entry|text", "name": r"source editor: main\.php"})
+    # The editor is an editable text control: Orca reads the line, character
+    # or word the caret moved to itself (no live-region repetition).
+    step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"function greet"])
+    step("caret: previous line read", ["Up"], expect=[r"php"])
+    step("caret: character moves", ["End", "Left"], expect=[r"^p$"])
+    step("caret: word moves", ["Down", "Home", "ctrl+Right", "ctrl+Right"],
+         expect=[r"^\s*(function|greet|string)\W{0,2}$"])
+    step("caret: jump announces the position", ["ctrl+End"], expect=[r"line \d+, column \d+"])
     step("type into editor", ["ctrl+End", "Return"], text="echo 1",
          expect=[r"^e$", r"^h$"])
-    step("line read after typing", ["Up", "Down"], expect=[r"line context: echo 1"])
+    step("deleted character read (BackSpace)", ["BackSpace"], expect=[r"^1$"])
+    step("retype", [], text="1", expect=[r"^1$"])
+    step("line read after typing", ["Up", "Down"], expect=[r"echo 1"])
     # Project tree, keyboard only.
     # The tree keeps focus; its selected row is the active descendant, which
     # AT-SPI reports (and Orca speaks) as the focused tree item.
@@ -605,7 +612,7 @@ def menus_and_text(step, app, steps):
     step("refocus the editor (Alt+1, Escape)", ["alt+1", "sleep:0.8", "Escape"],
          expect=[], expect_focus={"name": r"source editor"}, timeout=6)
     # Editor document text, as Orca's flat review / say-all read it (AT-SPI Text).
-    doc = find_role(app, r"document", r"^Text of ")
+    doc = find_role(app, r"entry|text", r"^Source editor: ")
     info = {"doc": doc and name_of(doc), "role": doc and role_name(doc)}
     lines, words, full, caret = [], [], "", None
     if doc is not None:
@@ -629,7 +636,7 @@ def menus_and_text(step, app, steps):
             info["error"] = repr(e)
     info.update(text=full[:300], caret=caret, lines=lines, words=words)
     # The active tab is util.php here; switch to main.php for the PHP function.
-    check(steps, "editor Document exposes PHP text by line and word over AT-SPI Text",
+    check(steps, "editor text control exposes PHP text by line and word over AT-SPI Text",
           "<?php" in full and any("const VALUE = 42;" in l for l in lines)
           and "const" in words and "VALUE" in words and "=" in words, **info)
     # Orca flat review (desktop layout, NumLock off): KP_Up reads the current

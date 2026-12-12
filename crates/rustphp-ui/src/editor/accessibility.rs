@@ -26,46 +26,6 @@ pub(crate) const LINE_MAX_CHARS: usize = 2000;
 /// Characters per text run: AccessKit addresses word starts with `u8` indices.
 pub(crate) const RUN_CHARS: usize = 200;
 
-pub(crate) fn status(state: &EditorState) -> String {
-    let caret = state.primary();
-    let pos = state.doc.offset_to_position(caret.head());
-    let line = state.doc.line_slice(pos.line as usize);
-    let start = (pos.column as usize)
-        .saturating_sub(80)
-        .min(line.len_chars());
-    let end = (start + 160).min(line.len_chars());
-    let context: String = line.slice(start..end).chars().collect();
-    let mut text = format!(
-        "Line {}, column {}. {}. {} caret{}. Line context: {}",
-        pos.line + 1,
-        pos.column + 1,
-        if state.doc.is_read_only() {
-            "Read only"
-        } else {
-            "Editable"
-        },
-        state.carets.len(),
-        if state.carets.len() == 1 { "" } else { "s" },
-        context
-    );
-    if caret.sel.anchor != caret.sel.head {
-        let anchor = state.doc.offset_to_position(caret.sel.anchor);
-        text.push_str(&format!(
-            ". Selection from line {}, column {}",
-            anchor.line + 1,
-            anchor.column + 1
-        ));
-    }
-    if state.column_mode {
-        text.push_str(". Column selection mode");
-    }
-    let virtual_head = state.virtual_caret(0).head;
-    if virtual_head.column > pos.column {
-        text.push_str(&format!(". Virtual column {}", virtual_head.column + 1));
-    }
-    text
-}
-
 /// Where one laid-out document line is painted (egui points, like every
 /// AccessKit bound egui sets; the root transform applies zoom and HiDPI).
 #[derive(Clone, Debug, PartialEq)]
@@ -171,14 +131,10 @@ pub(crate) fn editor(
         )
     });
     resp.ctx.accesskit_node_builder(resp.id, |node| {
+        // No description: one that names the caret position changes when the
+        // editor loses the focus, and Orca then speaks it over the widget
+        // that took the focus. The text and the caret are the control's own.
         node.set_role(Role::MultilineTextInput);
-        // The position, modes and line context for a reader exploring the
-        // window without focusing the editor. While focused the screen reader
-        // reads the text itself; a description changing with every caret move
-        // made Orca speak each move twice.
-        if !focused {
-            node.set_description(status(state));
-        }
         if state.doc.is_read_only() {
             node.set_read_only();
         }

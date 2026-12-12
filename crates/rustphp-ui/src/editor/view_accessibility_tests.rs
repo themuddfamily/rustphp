@@ -121,11 +121,16 @@ fn focused_unicode_editor_exposes_real_keyboard_selection_without_editing() {
     assert!(!state.doc.can_undo());
 }
 #[test]
-fn huge_unicode_line_announcement_is_bounded() {
-    let state = EditorState::from_text(&"😀".repeat(100_000), Language::Python);
-    let text = super::super::accessibility::status(&state);
-    assert!(text.len() < 1000);
-    assert!(text.contains("😀"));
+fn huge_unicode_line_is_exposed_as_a_bounded_window() {
+    let ctx = context();
+    let mut state = EditorState::from_text(&"😀".repeat(100_000), Language::Python);
+    let mut view = EditorView::new(egui::Id::new("accessible-huge-line"));
+    frame(&ctx, &mut state, &mut view, 0.0, Default::default(), vec![]);
+    let update = frame(&ctx, &mut state, &mut view, 0.1, Default::default(), vec![]);
+    let (_, runs) = text_runs(&update, &view);
+    let chars: usize = runs.iter().map(|r| r.character_lengths().len()).sum();
+    assert_eq!(chars, super::super::accessibility::LINE_MAX_CHARS);
+    assert_eq!(announcement(&update, &view), "Line 1, column 1");
 }
 
 /// The editor's text-control node (its children reduced to the text runs)
