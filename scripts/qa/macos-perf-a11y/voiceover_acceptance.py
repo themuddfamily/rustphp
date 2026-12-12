@@ -403,7 +403,9 @@ def main():
         step("caret: previous line read", ["up"], expect=[r"line 1.*php"])
         step("caret: character moves", ["end", "left"], expect=[r"column 5"])
         step("type into editor", ["cmd+end", "return"], text="echo 1", settle=3, expect=[r"line context: e"])
-        step("line read after typing", ["up", "down"], expect=[r"line context: echo 1"])
+        # The pause lets VoiceOver finish the line above: the phrase log only
+        # records changes, and the typed line was the last phrase already.
+        step("line read after typing", ["up", "sleep:1.5", "down"], expect=[r"line 8", r"line context: echo 1"])
         step("Option+1 focuses Project tree", ["opt+1"], expect=[r"main\.php|project"], expect_focus=[r"main\.php|project"])
         step("tree: Down announces next row", ["down"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
         step("tree: Up announces previous row", ["up"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
