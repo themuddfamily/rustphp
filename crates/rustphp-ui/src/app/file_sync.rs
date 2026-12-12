@@ -205,8 +205,7 @@ impl IdeApp {
                         rescan |= event.need_rescan();
                         // The IDE's own workspace.json save is not a project
                         // change: it must not reindex or rebuild the file list.
-                        let local_state =
-                            super::project_index::is_local_state_event(&event.paths);
+                        let local_state = super::project_index::is_local_state_event(&event.paths);
                         if !local_state {
                             self.code_vision.note_fs_event(&event);
                             self.magento_gutter.note_fs_event(&event);
