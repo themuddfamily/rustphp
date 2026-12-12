@@ -3,11 +3,8 @@
 # Optional local checkouts avoid downloading inputs during repeat generation.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
-root="${TMPDIR:-${RUSTPHP_TMPDIR:-}}"
-if [[ -z "$root" || ! -d "$root" ]]; then
-    echo 'Set TMPDIR to an existing RustPHP temporary root.' >&2
-    exit 2
-fi
+root="${TMPDIR:-${RUSTPHP_TMPDIR:-$here/target}}"
+mkdir -p -- "$root"
 work="$(mktemp -d "$root/stub-generation.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 fetch() {
