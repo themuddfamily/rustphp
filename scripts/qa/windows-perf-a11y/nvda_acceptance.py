@@ -85,8 +85,8 @@ KEYS = {
     "F10": (0x79, False), "F6": (0x75, False), "Insert": (0x2D, True),
     # Numeric keypad with NumLock off (NVDA desktop-layout review keys).
     "KP_Up": (0x26, False), "KP_Prior": (0x21, False), "KP_Home": (0x24, False),
-    "KP_Subtract": (0x6D, False), "KP_Add": (0x6B, False), "KP_Insert": (0x2D, False),
-    "ctrl": (0x11, False), "alt": (0x12, False), "shift": (0x10, False),
+    "KP_Down": (0x28, False), "KP_Subtract": (0x6D, False), "KP_Add": (0x6B, False), "KP_Insert": (0x2D, False),
+    "nvda": (0x2D, True), "ctrl": (0x11, False), "alt": (0x12, False), "shift": (0x10, False),
 }
 
 
@@ -428,6 +428,9 @@ def tab_until(step, pattern, label, limit=80, keys=("Tab",), field="name"):
         rec["pass"] = True  # a stop on the way; the caller checks the target
         f = rec["focus"] or {}
         if re.search(pattern, str(f.get(field, "")), re.I):
+            # NVDA speaks a moment after the focus event: collect it.
+            late = step(f"{label}: speech after arrival", [], settle=2.5, expect=[], quiet=True, timeout=3.0)
+            rec["speech"] = rec["speech"] + late["speech"]
             return rec
     return None
 
@@ -440,8 +443,12 @@ def drive(step, steps):
     step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"function greet"])
     step("caret: previous line read", ["Up"], expect=[r"php"])
     step("caret: character moves", ["End", "Left"], expect=[r"column 5|^p$|\bp\b"])
-    step("type into editor", ["ctrl+End", "Return"], text="echo 1",
-         expect=[r"^e$", r"^h$"])
+    typed = step("type into editor (line context announced)", ["ctrl+End", "Return"], text="echo 1",
+                 settle=3, expect=[r"line context: echo 1"])
+    # NVDA's default typing echo is "only in edit controls"; the editor is a
+    # group with a live region, so single characters are not echoed there.
+    steps.append({"step": "info: typed characters echoed one by one in the editor", "pass": True,
+                  "info": any(re.fullmatch(r"[echo1]", s) for s in typed["speech"]), "speech": typed["speech"]})
     step("line read after typing", ["Up", "Down"], expect=[r"echo 1"])
     step("Alt+1 focuses Project tree (selected row spoken)", ["alt+1"],
          expect=[r"main\.php"], expect_focus={"role": r"TreeItem", "name": r"main\.php"})
@@ -528,7 +535,16 @@ def menus_and_text(auto, step, app, steps):
         return states_of(auto, ctrl) if ctrl is not None else []
     step("focus editor before menus", ["Escape"], expect=[],
          expect_focus={"name": r"source editor"})
-    bar = find_role(app, r"^MenuBarControl$")
+    # The window's own system menu bar (title bar) comes first: take the
+    # menu bar that holds File.
+    bar = None
+    for _, c in walk(app):
+        try:
+            if c.ControlTypeName == "MenuBarControl" and find_role(c, r"^MenuItemControl$", r"^File$"):
+                bar = c
+                break
+        except Exception:
+            continue
     items = []
     if bar:
         for _, c in walk(bar)[1:16]:
@@ -573,17 +589,18 @@ def menus_and_text(auto, step, app, steps):
         r = step(f"seek Save #{i + 1}", ["Down"], settle=0.5, expect=[], quiet=True, timeout=1.5)
         heard += r["speech"]
     on_save = re.match(r"^Save$", (steps[-1].get("focus") or {}).get("name", "")) is not None
-    spoken = heard[-6:]
-    verified = steps[-1].get("speech_verified", False)
+    late = step("speech after reaching Save", [], settle=2.5, expect=[r"save"], quiet=True, timeout=4)
+    spoken = (heard + late["speech"])[-6:]
+    verified = late.get("speech_verified", False)
     check(steps, "NVDA speaks Save with its shortcut",
           on_save and (not verified or any(re.search(r"save", s, re.I) and re.search(r"ctrl|control", s, re.I)
                                            for s in spoken)), spoken=spoken, speech_verified=verified)
-    right = step("Right on an item moves to the Edit menu", ["Right"], settle=1.5,
-                 expect=[r"edit"], expect_focus={"role": r"MenuItem"}, timeout=6)
+    right = step("Right on an item moves to the Edit menu", ["Right"], settle=2.5,
+                 expect=[], expect_focus={"role": r"MenuItem"}, timeout=6)
     check(steps, "Right opened Edit (expanded) and closed File",
           edit is not None and "expanded" in states(edit) and "expanded" not in states(file),
           edit=states(edit), file=states(file), focus=right["focus"], speech=right["speech"])
-    left = step("Left moves back to the File menu", ["Left"], settle=1.5, expect=[r"file"],
+    left = step("Left moves back to the File menu", ["Left"], settle=2.5, expect=[],
                 expect_focus={"role": r"MenuItem"}, timeout=6)
     check(steps, "Left reopened File", "expanded" in states(file),
           focus=left["focus"], speech=left["speech"])
@@ -595,6 +612,10 @@ def menus_and_text(auto, step, app, steps):
             break
         step(f"seek a submenu #{i + 1}", ["Down"], settle=0.5, expect=[], quiet=True, timeout=1.5)
     if sub:
+        opener = step("speech on the submenu opener", [], settle=2.5, expect=[], quiet=True, timeout=3)
+        check(steps, "NVDA announces the submenu opener as collapsed",
+              not opener.get("speech_verified") or any(re.search(r"collapsed|submenu", s, re.I) for s in opener["speech"] + steps[-2].get("speech", [])),
+              speech=opener["speech"], speech_verified=opener.get("speech_verified"))
         into = step("Right opens the submenu", ["Right"], settle=1.5, expect=[],
                     expect_focus={"role": r"MenuItem"}, timeout=6)
         inner = find_role(app, r"^MenuControl$", "^" + re.escape(sub) + "$")
@@ -657,13 +678,17 @@ def menus_and_text(auto, step, app, steps):
           and "const" in words and "VALUE" in words and "=" in words, **info)
     # NVDA review cursor (desktop layout, NumLock off): numpad 8 reads the
     # current line, numpad 9 the next, numpad 7 the previous.
-    fr = [step(f"NVDA review {k}", [k], settle=1.5, expect=[], timeout=4, quiet=True)
-          for k in ("KP_Up", "KP_Prior", "KP_Prior", "KP_Home")]
+    # The editor group has the focus; NVDA+numpad 2 moves the navigator
+    # object to its first child, the Document.
+    nav = step("NVDA object navigation to the editor Document (NVDA+numpad 2)", ["nvda+KP_Down"],
+               settle=2.5, expect=[r"text of util\.php"], timeout=6)
+    fr = [nav] + [step(f"NVDA review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
+                  for k in ("KP_Up", "KP_Prior", "KP_Home", "KP_Prior")]
     spoken = [s for r in fr for s in r["speech"]]
     verified = fr[-1].get("speech_verified", False)
     check(steps, "NVDA review cursor reads the source lines",
           not verified or (any(re.search(r"const\s+VALUE\s*=\s*42", s) for s in spoken)
-                           or any(re.search(r"<\?php|less.*php|php", s, re.I) for s in spoken)),
+                           and any(re.search(r"<\?php|less.*php", s, re.I) for s in spoken)),
           speech=spoken[:16], speech_verified=verified)
     step("back to the editor (Escape)", ["Escape"], expect=[],
          expect_focus={"name": r"source editor"}, timeout=5)

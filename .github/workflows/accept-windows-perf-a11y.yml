@@ -17,6 +17,10 @@ on:
         description: Performance run labels or stages (empty runs the whole plan)
         required: false
         default: ''
+      perf_stacks:
+        description: Diagnostic UI-thread stack samples per performance run (0 for evidence runs)
+        required: false
+        default: '0'
 permissions:
   contents: read
   actions: read
@@ -41,6 +45,7 @@ jobs:
         if: inputs.binary_run == ''
         with:
           shared-key: windows-release
+          cache-on-failure: true
       - name: Release build
         if: inputs.binary_run == ''
         run: cargo build --locked --release -p rustphp --bin rustphp
@@ -55,7 +60,9 @@ jobs:
         if: inputs.binary_run == ''
         with:
           name: rustphp-windows-release
-          path: target/release/rustphp.exe
+          path: |
+            target/release/rustphp.exe
+            target/release/rustphp.pdb
           if-no-files-found: error
           retention-days: 14
       # Hosted runners have no GPU and only the GDI generic OpenGL 1.1: the IDE
@@ -93,6 +100,7 @@ jobs:
             session = (Get-Process -Id $PID).SessionId
             binary_sha256 = (Get-FileHash target/release/rustphp.exe -Algorithm SHA256).Hash.ToLower()
           } | ConvertTo-Json -Depth 4 | Tee-Object out/system.json
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe', 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit\xperf.exe' -ErrorAction SilentlyContinue | Format-Table FullName
           python -m pip install --quiet psutil uiautomation pillow
       - name: Performance stages
         if: contains(inputs.suites, 'perf')
@@ -100,6 +108,7 @@ jobs:
         run: |
           $only = '${{ inputs.perf_only }}'
           $extra = @(); if ($only) { $extra = @('--only', $only) }
+          if ('${{ inputs.perf_stacks }}' -ne '0') { $extra += @('--stack-samples', '${{ inputs.perf_stacks }}') }
           python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output out/perf @extra
           if (Test-Path out/perf/summary.md) { Get-Content out/perf/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
       - name: NVDA portable copy

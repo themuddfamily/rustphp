@@ -35,6 +35,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -104,6 +105,37 @@ def kill_tree(psutil, process):
         pass
 
 
+CDB = Path(r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe")
+
+
+def sample_stacks(pid, binary, output, trace, count, stop):
+    """Diagnostic only (--stack-samples): UI-thread call stacks while the
+    typing phase runs, taken with a non-invasive cdb attach. It slows the run
+    down, so a sampled run is never performance evidence."""
+    if not CDB.is_file():
+        (output / "stacks.txt").write_text(f"{CDB} not found\n")
+        return
+    def reached():
+        try:
+            return '"label":"typing"' in trace.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    while not stop.is_set() and not reached():
+        time.sleep(.5)
+    with (output / "stacks.txt").open("w", encoding="utf-8", errors="replace") as out:
+        for index in range(count):
+            if stop.is_set():
+                break
+            try:
+                dumped = subprocess.run([str(CDB), "-pv", "-p", str(pid), "-y", str(binary.parent), "-c", "~0kc 90;qd"],
+                                        capture_output=True, text=True, errors="replace", timeout=180)
+                out.write(f"=== sample {index} at {time.time():.3f}\n{dumped.stdout}\n")
+            except (OSError, subprocess.TimeoutExpired) as error:
+                out.write(f"=== sample {index} failed: {error}\n")
+            out.flush()
+            time.sleep(.4)
+
+
 def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary, binary_sha):
     output = args.output / label
     output.mkdir(parents=True)
@@ -153,6 +185,7 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
         except psutil.Error:
             root = None
         app = None
+        stop_sampler = threading.Event()
         try:
             while process.poll() is None and root is not None:
                 elapsed = time.monotonic() - started
@@ -173,6 +206,11 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
                             if sha256(candidate.exe()) != binary_sha:
                                 raise ValueError("trace process executable SHA does not match the measured binary")
                             app = candidate
+                            if args.stack_samples:
+                                metadata["stack_samples"] = args.stack_samples
+                                sampler = threading.Thread(target=sample_stacks, daemon=True,
+                                                           args=(pid, binary, output, trace, args.stack_samples, stop_sampler))
+                                sampler.start()
                             metadata.update(app_pid=pid, app_pid_verified=True,
                                             app_is_started_process=pid == process.pid,
                                             app_start_epoch_ns=int(candidate.create_time() * 1e9),
@@ -204,6 +242,7 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
                     break
                 time.sleep(.05)
         finally:
+            stop_sampler.set()
             if process.poll() is None:
                 kill_tree(psutil, process)
         metadata["returncode"] = process.returncode
@@ -298,6 +337,8 @@ def main():
     parser.add_argument("--memory-limit-bytes", type=int, default=4_000_000_000,
                         help="safety abort only; the 1 GB target is checked by the evaluator")
     parser.add_argument("--trace-max-rows", type=int, default=1_000_000)
+    parser.add_argument("--stack-samples", type=int, default=0,
+                        help="diagnostic: UI-thread stacks through cdb during the typing phase (not performance evidence)")
     parser.add_argument("--keep-workload", action="store_true")
     parser.add_argument("--strict", action="store_true", help="exit 1 when any run fails a check")
     args = parser.parse_args()
