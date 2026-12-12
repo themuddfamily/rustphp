@@ -244,10 +244,11 @@ pub(crate) fn completion_drawn(items: usize) {
         }
     }
 }
+/// When the last phase ended, and each phase's name and milliseconds.
+type Phases = (Option<Instant>, Vec<(&'static str, f64)>);
 thread_local! {
-    /// The phases of the current frame: when the last one ended, and each
-    /// phase's name and duration (see [`phase`]).
-    static PHASES: std::cell::RefCell<(Option<Instant>, Vec<(&'static str, f64)>)> =
+    /// The phases of the current frame (see [`phase`]).
+    static PHASES: std::cell::RefCell<Phases> =
         const { std::cell::RefCell::new((None, Vec::new())) };
 }
 /// Frames at least this long get a `slow_frame` row with their phases.

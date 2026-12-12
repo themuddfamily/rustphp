@@ -14180,8 +14180,11 @@ impl eframe::App for IdeApp {
         if let Some(target) = self.pending_select_in.take() {
             self.select_in(target, &ctx);
         }
+        crate::performance_trace::phase("fs_followup");
         self.observe_navigation();
+        crate::performance_trace::phase("observe_navigation");
         self.observe_local_history(&ctx);
+        crate::performance_trace::phase("local_history");
         self.project_view_dialog(&ctx);
         self.autoscroll_from_source();
         crate::performance_trace::phase("navigation");
