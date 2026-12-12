@@ -116,6 +116,12 @@ struct GlutinWindowContext {
     window_from_viewport: OrderedViewportIdMap<WindowId>,
 
     focused_viewport: Option<ViewportId>,
+
+    /// Set once the root window has its AccessKit adapter. Windows of other
+    /// viewports created afterwards get their own adapter (see
+    /// `initialize_window`): a platform adapter belongs to one native window.
+    #[cfg(feature = "accesskit")]
+    accesskit_proxy: Option<EventLoopProxy<UserEvent>>,
 }
 
 struct Viewport {
@@ -318,6 +324,7 @@ impl<'app> GlowWinitApp<'app> {
         #[cfg(feature = "accesskit")]
         {
             let event_loop_proxy = self.repaint_proxy.lock().clone();
+            glutin.accesskit_proxy = Some(event_loop_proxy.clone());
             let viewport = glutin.viewports.get_mut(&ViewportId::ROOT).unwrap(); // we always have a root
             if let Viewport {
                 window: Some(window),
@@ -1223,6 +1230,8 @@ impl GlutinWindowContext {
             max_texture_side: None,
             window_from_viewport,
             focused_viewport: Some(ViewportId::ROOT),
+            #[cfg(feature = "accesskit")]
+            accesskit_proxy: None,
         };
 
         slf.initialize_window(ViewportId::ROOT, event_loop)?;
@@ -1309,17 +1318,32 @@ impl GlutinWindowContext {
             window
         };
 
-        viewport.egui_winit.get_or_insert_with(|| {
+        if viewport.egui_winit.is_none() {
             log::debug!("Initializing egui_winit for viewport {viewport_id:?}");
-            egui_winit::State::new(
+            #[allow(clippy::allow_attributes, unused_mut)] // used for accesskit
+            let mut egui_winit = egui_winit::State::new(
                 self.egui_ctx.clone(),
                 viewport_id,
                 event_loop,
                 Some(window.scale_factor() as f32),
                 event_loop.system_theme(),
                 self.max_texture_side,
-            )
-        });
+            );
+            // macOS project windows are immediate viewports of a hidden root
+            // window. Without an adapter of their own, assistive technology
+            // (VoiceOver) finds an empty window: the root's adapter only
+            // serves the root's NSView. The adapter must exist before the
+            // window is first shown, so a window created visible is skipped.
+            #[cfg(feature = "accesskit")]
+            if cfg!(target_os = "macos")
+                && viewport_id != ViewportId::ROOT
+                && window.is_visible() != Some(true)
+                && let Some(proxy) = &self.accesskit_proxy
+            {
+                egui_winit.init_accesskit(event_loop, window, proxy.clone());
+            }
+            viewport.egui_winit = Some(egui_winit);
+        }
 
         if viewport.gl_surface.is_none() {
             log::debug!("Creating a gl_surface for viewport {viewport_id:?}");
