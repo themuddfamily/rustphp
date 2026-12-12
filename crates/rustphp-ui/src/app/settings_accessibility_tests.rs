@@ -371,17 +371,21 @@ fn tab_and_shift_tab_stay_inside_modal_dialogs() {
 /// dialogs must name their text field.
 #[test]
 fn single_field_dialogs_name_their_text_field() {
-    let dialogs: [(&str, fn() -> Dialog); 4] = [
-        ("Go to Line", || Dialog::GoToLine(String::new())),
-        ("Evaluate Expression", || {
-            Dialog::EvaluateExpression(String::new())
-        }),
-        ("Save Layout", || Dialog::SaveLayout(String::new())),
-        ("Save Context", || Dialog::SaveContext(String::new())),
+    let titles = [
+        "Go to Line",
+        "Evaluate Expression",
+        "Save Layout",
+        "Save Context",
     ];
-    for (title, dialog) in dialogs {
+    for title in titles {
+        let dialog = match title {
+            "Go to Line" => Dialog::GoToLine(String::new()),
+            "Evaluate Expression" => Dialog::EvaluateExpression(String::new()),
+            "Save Layout" => Dialog::SaveLayout(String::new()),
+            _ => Dialog::SaveContext(String::new()),
+        };
         let mut f = fixture();
-        f.app.dialog = dialog();
+        f.app.dialog = dialog;
         frame(&mut f, vec![]);
         let update = frame(&mut f, vec![]);
         let focus = update.focus;

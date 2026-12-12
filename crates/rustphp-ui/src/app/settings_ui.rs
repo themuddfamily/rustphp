@@ -1577,6 +1577,9 @@ impl IdeApp {
                             });
                         }
                     }
+                    if !filter.is_empty() && self.settings_option_index_pending() {
+                        ui.weak(tr_static("Indexing options…"));
+                    }
                 });
             });
             egui::Panel::bottom("settings_buttons").show_separator_line(true).show(ui, |ui| {
