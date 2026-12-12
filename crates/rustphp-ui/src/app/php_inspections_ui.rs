@@ -463,14 +463,22 @@ impl IdeApp {
         if let Some((_, previous)) = self.php_inspections.db.replace((generation, db.clone())) {
             // The open buffers' parses and models depend on their text only:
             // a new index generation keeps them instead of parsing every
-            // unsaved editor again inside this frame.
-            let unsaved: std::collections::HashSet<&Path> = self
+            // unsaved editor again inside this frame. The active editor has
+            // an overlay whether it is saved or not, and gets its current
+            // text set by the caller; a saved background editor is read
+            // from the disk again (it may be what changed).
+            let active = self.active;
+            let open: std::collections::HashSet<&Path> = self
                 .tabs
                 .iter()
-                .filter(|tab| tab.state.language == Language::Php && tab.has_unsaved_changes())
-                .filter_map(|tab| tab.state.path.as_deref())
+                .enumerate()
+                .filter(|(i, tab)| {
+                    tab.state.language == Language::Php
+                        && (tab.has_unsaved_changes() || active == Some(*i))
+                })
+                .filter_map(|(_, tab)| tab.state.path.as_deref())
                 .collect();
-            db.adopt_overlays_where(&previous, |path| unsaved.contains(path));
+            db.adopt_overlays_where(&previous, |path| open.contains(path));
             // Its caches are large: freed off the UI thread.
             crate::deferred_drop::drop_in_background(previous);
         }

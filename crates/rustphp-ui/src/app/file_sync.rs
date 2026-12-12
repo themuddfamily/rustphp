@@ -291,6 +291,7 @@ impl IdeApp {
                 }
             }
         }
+        crate::performance_trace::phase("fs_drain");
         if native_changed || rescan {
             self.cancel_native_skeletons();
         }
@@ -316,6 +317,7 @@ impl IdeApp {
             self.fs_dirty_since = Some(now);
             self.php_fs_walk = true;
         }
+        crate::performance_trace::phase("fs_rescan");
         for path in &touched {
             self.queue_file_watchers(path, true);
         }
@@ -326,6 +328,7 @@ impl IdeApp {
             self.note_history_disk_paths(&touched);
             self.invalidate_analysis_paths(&touched);
         }
+        crate::performance_trace::phase("fs_touched");
         if !history_events.is_empty() {
             let root = self.project.as_ref().map(|project| project.root.as_path());
             if let Err(error) = crate::history_store::record_events(
@@ -336,6 +339,7 @@ impl IdeApp {
                 self.set_status(format!("Local History: {error}"));
             }
         }
+        crate::performance_trace::phase("fs_history");
         if !open_paths.is_empty() {
             for tab_path in self.tabs.iter().filter_map(|t| t.state.path.as_ref()) {
                 if open_paths

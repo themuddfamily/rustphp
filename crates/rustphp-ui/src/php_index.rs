@@ -460,8 +460,24 @@ enum Refresh {
 }
 
 /// A refresh after file-system changes: only the reported paths when that is
-/// enough (`changes`), otherwise a walk of the roots.
+/// enough (`changes`), otherwise a walk of the roots. The subtype graph of
+/// a new index is built here, not by the first frame that draws gutter icons
+/// from it (tens of milliseconds for a large project).
 fn refresh(
+    root: &Path,
+    excluded: &[PathBuf],
+    cache_dir: &Path,
+    previous: Option<&PhpIndexBuild>,
+    changes: Option<&[PhpChangedPath]>,
+) -> Refresh {
+    let result = refresh_index(root, excluded, cache_dir, previous, changes);
+    if let Refresh::Built(build, _) = &result {
+        build.graph();
+    }
+    result
+}
+
+fn refresh_index(
     root: &Path,
     excluded: &[PathBuf],
     cache_dir: &Path,

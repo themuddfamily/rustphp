@@ -88,7 +88,9 @@ impl<'a> PhpFiles<'a> {
         fn entry(file: &Arc<PhpFile>) -> &PhpFile {
             file
         }
-        self.0.iter().map(entry as fn(&'a Arc<PhpFile>) -> &'a PhpFile)
+        self.0
+            .iter()
+            .map(entry as fn(&'a Arc<PhpFile>) -> &'a PhpFile)
     }
 
     pub fn len(self) -> usize {
