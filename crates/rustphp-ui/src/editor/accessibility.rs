@@ -1,11 +1,24 @@
-//! Bounded source-editor accessibility. The editor itself is a navigable group,
-//! not an editable AT text input (unsupported SetValue/selection actions are not
-//! advertised): it keeps the keyboard focus and announces caret moves through a
-//! live region. Beside the announcements it owns a read-only Document whose text
-//! runs carry a window of lines around the viewport and the caret, with the
-//! caret and selection as its text selection, so a screen reader can read by
-//! character, word and line beyond the current line (review cursor, AT-SPI
-//! Text). The Document is never focused, so caret moves are not spoken twice.
+//! Bounded source-editor accessibility. The editor is an editable multiline
+//! text control for assistive technology: it keeps the keyboard focus, owns
+//! text runs for a window of lines around the viewport and the caret, and
+//! carries the caret and selection as its text selection. A screen reader then
+//! does what it does in every edit control: it echoes typed characters, reads
+//! the line, word or character the caret moved to, reads selections, and offers
+//! its review cursor (UIA Text pattern, AT-SPI Text, NSAccessibility text).
+//! Only the window is exposed (never a whole large file); it moves in steps so
+//! that scrolling and typing near its middle change nothing but the edited text.
+//!
+//! Because the screen reader reads caret moves itself, the live region no
+//! longer repeats every move. It announces the position ("Line 12, column 4")
+//! when the editor takes the focus, when the caret jumps more than one line,
+//! and when a state the text control cannot express changes (several carets,
+//! column selection mode, a virtual column).
+//!
+//! macOS keeps the earlier shape for now ([`native_text_control`]): the editor
+//! is a group that announces every caret move with its line context, and the
+//! text runs hang off a read-only Document child. On a hosted runner VoiceOver
+//! read a focused editor text area's contents but not its caret moves, so the
+//! text control would have taken the spoken caret away there.
 use super::EditorState;
 use egui::accesskit::{Node, Role, TextPosition, TextSelection};
 use std::sync::Arc;
@@ -19,6 +32,34 @@ pub(crate) const LINE_MAX_CHARS: usize = 2000;
 /// Characters per text run: AccessKit addresses word starts with `u8` indices.
 pub(crate) const RUN_CHARS: usize = 200;
 
+/// Where one laid-out document line is painted (egui points, like every
+/// AccessKit bound egui sets; the root transform applies zoom and HiDPI).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LineGeometry {
+    /// Document line.
+    pub line: usize,
+    /// The painted line: all its visual rows, at the current scroll position.
+    pub rect: egui::Rect,
+    /// The screen x of each source column `0..=len` when the line is one plain
+    /// row (no tabs, inlay hints, bidi reordering or wrapping): characters can
+    /// then be placed exactly. `None` places runs on the whole line.
+    pub columns: Option<Vec<f32>>,
+}
+
+/// Whether the editor is exposed as an editable text control (see the module
+/// docs). Tests choose through the context so that both shapes are covered on
+/// every platform.
+pub(crate) fn native_text_control(ctx: &egui::Context) -> bool {
+    #[cfg(test)]
+    if let Some(native) = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("a11y-editor-native"))) {
+        return native;
+    }
+    let _ = ctx;
+    !cfg!(target_os = "macos")
+}
+
+/// The full caret announcement of the group-shaped editor: position, modes
+/// and the text around the caret.
 pub(crate) fn status(state: &EditorState) -> String {
     let caret = state.primary();
     let pos = state.doc.offset_to_position(caret.head());
@@ -59,18 +100,73 @@ pub(crate) fn status(state: &EditorState) -> String {
     text
 }
 
-/// Where one laid-out document line is painted (egui points, like every
-/// AccessKit bound egui sets; the root transform applies zoom and HiDPI).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LineGeometry {
-    /// Document line.
-    pub line: usize,
-    /// The painted line: all its visual rows, at the current scroll position.
-    pub rect: egui::Rect,
-    /// The screen x of each source column `0..=len` when the line is one plain
-    /// row (no tabs, inlay hints, bidi reordering or wrapping): characters can
-    /// then be placed exactly. `None` places runs on the whole line.
-    pub columns: Option<Vec<f32>>,
+/// The position announcement of a focused editor: what the text control
+/// itself does not tell a screen reader.
+pub(crate) fn position_status(state: &EditorState) -> String {
+    let caret = state.primary();
+    let pos = state.doc.offset_to_position(caret.head());
+    let mut text = format!("Line {}, column {}", pos.line + 1, pos.column + 1);
+    text.push_str(&mode_status(state));
+    text
+}
+
+/// States with no text-control counterpart (empty for one ordinary caret).
+fn mode_status(state: &EditorState) -> String {
+    let mut text = String::new();
+    if state.carets.len() != 1 {
+        text.push_str(&format!(". {} carets", state.carets.len()));
+    }
+    if state.column_mode {
+        text.push_str(". Column selection mode");
+    }
+    let pos = state.doc.offset_to_position(state.primary().head());
+    let virtual_head = state.virtual_caret(0).head;
+    if virtual_head.column > pos.column {
+        text.push_str(&format!(". Virtual column {}", virtual_head.column + 1));
+    }
+    text
+}
+
+/// What the live region last said, and for which caret line and modes.
+#[derive(Clone, Default)]
+struct Announced {
+    line: usize,
+    modes: String,
+    text: String,
+}
+
+/// The live-region text of a focused editor: the position when the focus
+/// arrived, the caret jumped or a mode changed, otherwise unchanged (an
+/// unchanged live region stays silent, so ordinary caret moves and typing
+/// are left to the screen reader's own reading of the text control).
+fn focused_announcement(ctx: &egui::Context, id: egui::Id, state: &EditorState) -> String {
+    let memory = id.with("a11y-announced");
+    let line = state.doc.offset_to_position(state.primary().head()).line as usize;
+    let modes = mode_status(state);
+    let previous = ctx.data(|d| d.get_temp::<Announced>(memory));
+    if let Some(previous) = &previous {
+        if previous.line.abs_diff(line) <= 1 && previous.modes == modes {
+            let kept = Announced {
+                line,
+                ..previous.clone()
+            };
+            let text = kept.text.clone();
+            ctx.data_mut(|d| d.insert_temp(memory, kept));
+            return text;
+        }
+    }
+    let text = position_status(state);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            memory,
+            Announced {
+                line,
+                modes,
+                text: text.clone(),
+            },
+        );
+    });
+    text
 }
 
 pub(crate) fn editor(
@@ -94,20 +190,34 @@ pub(crate) fn editor(
             format!("Source editor: {name}"),
         )
     });
+    let native = native_text_control(&resp.ctx);
     resp.ctx.accesskit_node_builder(resp.id, |node| {
-        node.set_role(egui::accesskit::Role::Group);
-        // While focused, the live region below speaks every caret move; a
-        // description changing in step made Orca speak each move twice
-        // (description-change of the focus plus the announcement).
-        if !focused {
-            node.set_description(status(state));
+        if native {
+            // No description: one that names the caret position changes when
+            // the editor loses the focus, and Orca then speaks it over the
+            // widget that took the focus. The text and the caret are the
+            // control's own.
+            node.set_role(Role::MultilineTextInput);
+        } else {
+            node.set_role(Role::Group);
+            // While focused, the live region speaks every caret move; a
+            // description changing in step would be spoken as well.
+            if !focused {
+                node.set_description(status(state));
+            }
         }
         if state.doc.is_read_only() {
             node.set_read_only();
         }
     });
-    text(resp, state, &name, visible, geometry);
-    if focused {
+    text(resp, state, &name, native, visible, geometry);
+    if !focused {
+        resp.ctx
+            .data_mut(|d| d.remove_temp::<Announced>(resp.id.with("a11y-announced")));
+    } else if native {
+        let text = focused_announcement(&resp.ctx, resp.id, state);
+        crate::a11y::announce(&resp.ctx, resp.id, &text);
+    } else {
         crate::a11y::announce(&resp.ctx, resp.id, &status(state));
     }
 }
@@ -284,8 +394,6 @@ fn text_position(lines: &[LineRuns], first: usize, line: usize, col: usize) -> T
     }
 }
 
-/// Exposes the document text around the viewport as a read-only Document of
-/// text runs owned by the editor (see the module docs).
 /// Character positions and widths of one text run.
 type CharacterGeometry = (Vec<f32>, Vec<f32>);
 
@@ -315,10 +423,109 @@ fn run_geometry(
     (rect, Some((positions, widths)))
 }
 
+/// The window kept from the last frame while it still serves: it holds the
+/// caret and the visible lines, and the document has the lines it names. A
+/// window recomputed every frame would follow each scrolled line, and every
+/// shift reads to assistive technology as text removed and inserted.
+fn held_window(
+    ctx: &egui::Context,
+    id: egui::Id,
+    state: &EditorState,
+    visible: Option<(usize, usize)>,
+) -> (usize, usize) {
+    let memory = id.with("a11y-text-window");
+    let count = state.doc.line_count().max(1);
+    let caret = state.doc.offset_to_position(state.primary().head()).line as usize;
+    let (low, high) = visible
+        .map(|(a, b)| (a.min(b).min(caret), a.max(b).max(caret)))
+        .unwrap_or((caret, caret));
+    let held = ctx
+        .data(|d| d.get_temp::<(usize, usize, usize)>(memory))
+        .and_then(|(first, last, lines)| {
+            // Lines added or removed (typing Return, deleting a line) move
+            // the window's end with the text below the edit.
+            let last = (last + count).checked_sub(lines)?;
+            let fresh = text_window(state, visible);
+            let serves = first <= low
+                && high <= last
+                && last < count
+                && last - first < TEXT_MAX_LINES
+                // A window that reached an end of the document keeps reaching it.
+                && (first == 0 || fresh.0 != 0)
+                && (last == count - 1 || fresh.1 != count - 1);
+            serves.then_some((first, last))
+        });
+    let window = held.unwrap_or_else(|| text_window(state, visible));
+    ctx.data_mut(|d| d.insert_temp(memory, (window.0, window.1, count)));
+    window
+}
+
+/// Applies a caret or selection set by assistive technology (a braille
+/// routing key, a screen reader's "move caret to review cursor", VoiceOver
+/// text navigation) to the editor. Positions name text runs of the window
+/// last exposed; a request for a superseded document version is dropped.
+pub(crate) fn apply_action_requests(resp: &egui::Response, state: &mut EditorState) {
+    if !native_text_control(&resp.ctx) {
+        return;
+    }
+    let requests: Vec<TextSelection> = resp.ctx.input(|i| {
+        i.accesskit_action_requests(resp.id, egui::accesskit::Action::SetTextSelection)
+            .filter_map(|request| match &request.data {
+                Some(egui::accesskit::ActionData::SetTextSelection(selection)) => Some(*selection),
+                _ => None,
+            })
+            .collect()
+    });
+    let Some(selection) = requests.last() else {
+        return;
+    };
+    let Some(cache) = resp
+        .ctx
+        .data(|d| d.get_temp::<Arc<TextCache>>(resp.id.with("a11y-text-cache")))
+        .filter(|c| c.key.0 == state.doc.version())
+    else {
+        return;
+    };
+    let offset = |position: &TextPosition| {
+        let (line, column) = document_position(&cache.lines, cache.key.1, position)?;
+        Some(
+            state
+                .doc
+                .position_to_offset(rustphp_text::Position::new(line as u32, column as u32)),
+        )
+    };
+    let (Some(anchor), Some(head)) = (offset(&selection.anchor), offset(&selection.focus)) else {
+        return;
+    };
+    state.set_carets(vec![super::state::Caret {
+        sel: rustphp_text::Selection::new(anchor, head),
+        goal_column: None,
+    }]);
+    state.scroll_to_caret = true;
+    resp.ctx.request_repaint();
+}
+
+/// The document line and column of a text position inside the exposed window.
+fn document_position(
+    lines: &[LineRuns],
+    first: usize,
+    position: &TextPosition,
+) -> Option<(usize, usize)> {
+    lines.iter().enumerate().find_map(|(index, line)| {
+        let chunk = line
+            .runs
+            .iter()
+            .position(|run| run.accesskit_id() == position.node)?;
+        let column = (chunk * RUN_CHARS + position.character_index).min(line.len);
+        Some((first + index, line.start + column))
+    })
+}
+
 fn text(
     resp: &egui::Response,
     state: &EditorState,
     name: &str,
+    native: bool,
     visible: Option<(usize, usize)>,
     geometry: &[LineGeometry],
 ) {
@@ -326,7 +533,7 @@ fn text(
     if ctx.accesskit_node_builder(resp.id, |_| ()).is_none() {
         return;
     }
-    let (first, last) = text_window(state, visible);
+    let (first, last) = held_window(ctx, resp.id, state, visible);
     let head = state.doc.offset_to_position(state.primary().head());
     let caret = (head.line as usize, head.column as usize);
     let long_caret_line = state.doc.line_slice(caret.0).len_chars() > LINE_MAX_CHARS;
@@ -357,7 +564,6 @@ fn text(
         ),
         focus: text_position(&cache.lines, first, caret.0, caret.1),
     };
-    let doc_id = resp.id.with("a11y-text");
     let runs: Vec<egui::Id> = cache.nodes.iter().map(|(id, _)| *id).collect();
     // Bounds follow scrolling, so they are applied every frame on top of the
     // cached runs: lines not painted (scrolled away or folded) have none.
@@ -386,6 +592,17 @@ fn text(
             });
         }
     }
+    if native {
+        ctx.accesskit_node_builder(resp.id, |node| {
+            node.set_text_selection(selection);
+            node.add_action(egui::accesskit::Action::SetTextSelection);
+        });
+        crate::a11y::adopt(ctx, resp.id, &runs);
+        return;
+    }
+    // The group-shaped editor: a read-only Document child owns the runs. It
+    // is never focused, so caret moves are not spoken twice.
+    let doc_id = resp.id.with("a11y-text");
     let rect = resp.rect;
     ctx.accesskit_node_builder(doc_id, |node| {
         node.set_role(Role::Document);

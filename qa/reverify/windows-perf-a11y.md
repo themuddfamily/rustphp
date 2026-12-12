@@ -153,3 +153,21 @@ exposed for command roles only; with it on every node NVDA repeated the context-
 - Right/Left between top-level menus announces the first entry ("Emacs collapsed") but not the menu name.
 - The review cursor starts on the editor group; the source text is one object-navigation step away (its Document child).
 - Not checked on Windows: Narrator, the Windows contrast themes, a real synthesizer/audio path.
+
+## 2026-12-12 — editor as an edit control (typed-character echo)
+
+Branch fix/a11y-editor-edit-control: the editor is a UIA Edit control with the Text pattern on the focused element
+(text runs and selection on the editor node, `SetTextSelection` supported), not a group with a Document child.
+Run 49011918244 (NVDA 2026.3.2, binary built by run 49005479191 at 20551a387): 192/192 steps; repeated on the final
+code (run 49013889050 at 2c493940c): 192/192.
+
+| Area | NVDA speech |
+|---|---|
+| Focus | "Source editor: main.php edit <?php" |
+| Line, character, word moves | "function greet(string $name): string"; "p"; "function", "left paren" |
+| Jump (Ctrl+End) | "blank", then "Line 8, column 1" (live region) |
+| Typing `echo 1` | "e", "c", "h", "o", "space", "1" with NVDA's default echo (edit controls only); completion popup announcements interleave |
+| BackSpace | "1" |
+| Review cursor (numpad 8/9/7) | "<?php", "const VALUE = 42;", "blank", back up to "Top" — no object navigation needed |
+
+The limitation "typed characters are not echoed in the editor" above no longer applies.

@@ -2797,6 +2797,7 @@ pub fn show(
             }
             state.scroll_to_caret = false;
         }
+        super::accessibility::apply_action_requests(&resp, state);
         super::accessibility::editor(&resp, state, focused, view.visible_lines, &a11y_geometry);
     });
     // The line to keep in place next frame (unless this frame edited the text):

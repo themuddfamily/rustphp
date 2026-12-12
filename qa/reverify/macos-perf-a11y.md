@@ -92,3 +92,20 @@ the window), 48982235587 (tree exposed, no caret or notification speech).
     gh workflow run accept-macos-perf-a11y.yml --ref <branch> -R themuddfamily/rustphp \
         [-f suites=perf|voiceover] [-f perf_runs=3] [-f perf_extra=--extended-cancellation]
     gh run download <run> -R themuddfamily/rustphp   # macos-perf, macos-a11y artifacts
+
+## 2026-12-12 — editor text control tried and not adopted on macOS
+
+Branch fix/a11y-editor-edit-control makes the editor an editable text control on Linux and Windows (Orca and NVDA
+then echo typed characters and read caret moves themselves). On macOS the same shape (AXTextArea, run 49005515044
+at 20551a387, VoiceOver job rerun) did not work: VoiceOver read the text area's contents when it took the focus
+("php", "function greet(string $name): string", "{", …, "You are currently on a text area") but spoke nothing for
+Up, Left or the retyped line, and the per-move announcements were gone. macOS therefore keeps the group with
+per-move announcements and the Document child (`native_text_control`). Run 49013891649 at 2c493940c: 51/52 steps,
+every editor step passes as before ("Line 2, column 1 … Line context: function greet…", typing, line read).
+
+The one failing step in both runs is "select Accessibility page (Space)" in Settings: the toggle becomes selected,
+but the only phrase logged is VoiceOver's hint ("You are currently on a toggle button…"), not the page name. It
+passed in run 48990341745; the editor is not involved. "rustphp is not responding" is still spoken when Settings opens.
+
+Open: why VoiceOver does not follow the caret in the AXTextArea (selection-change notifications from the macOS
+adapter, or VoiceOver needing to interact with the area) — needs a Mac to investigate.

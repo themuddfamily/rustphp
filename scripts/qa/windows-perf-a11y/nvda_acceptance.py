@@ -81,7 +81,7 @@ KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE = 1, 2, 8
 KEYS = {
     "Home": (0x24, True), "End": (0x23, True), "Left": (0x25, True), "Up": (0x26, True),
     "Right": (0x27, True), "Down": (0x28, True), "Prior": (0x21, True), "Next": (0x22, True),
-    "Return": (0x0D, False), "Escape": (0x1B, False), "Tab": (0x09, False), "space": (0x20, False),
+    "Return": (0x0D, False), "BackSpace": (0x08, False), "Escape": (0x1B, False), "Tab": (0x09, False), "space": (0x20, False),
     "F10": (0x79, False), "F6": (0x75, False), "Insert": (0x2D, True),
     # Numeric keypad with NumLock off (NVDA desktop-layout review keys).
     "KP_Up": (0x26, False), "KP_Prior": (0x21, False), "KP_Home": (0x24, False),
@@ -439,16 +439,20 @@ def drive(step, steps):
     step("startup: window and initial focus", settle=3, timeout=30,
          expect=[r"rustphp|main\.php|source editor"])
     step("focus editor", ["Escape"], expect=[],
-         expect_focus={"name": r"source editor: main\.php"})
+         expect_focus={"role": r"Edit|Document", "name": r"source editor: main\.php"})
+    # The editor is an edit control with the UIA Text pattern: NVDA reads the
+    # line, character or word the caret moved to itself.
     step("caret: next line read", ["ctrl+Home", "Down"], expect=[r"function greet"])
     step("caret: previous line read", ["Up"], expect=[r"php"])
-    step("caret: character moves", ["End", "Left"], expect=[r"column 5|^p$|\bp\b"])
-    typed = step("type into editor (line context announced)", ["ctrl+End", "Return"], text="echo 1",
-                 settle=3, expect=[r"line context: echo 1"])
-    # NVDA's default typing echo is "only in edit controls"; the editor is a
-    # group with a live region, so single characters are not echoed there.
-    steps.append({"step": "info: typed characters echoed one by one in the editor", "pass": True,
-                  "info": any(re.fullmatch(r"[echo1]", s) for s in typed["speech"]), "speech": typed["speech"]})
+    step("caret: character moves", ["End", "Left"], expect=[r"^p$"])
+    step("caret: word moves", ["Down", "Home", "ctrl+Right", "ctrl+Right"],
+         expect=[r"^\s*(function|greet|string)\W{0,2}$"])
+    step("caret: jump announces the position", ["ctrl+End"], expect=[r"line \d+, column \d+"])
+    # NVDA's default typing echo is "only in edit controls".
+    step("type into editor (typed characters echoed)", ["Return"], text="echo 1",
+                 settle=3, expect=[r"^e$", r"^c$", r"^h$", r"^o$", r"^1$"])
+    step("deleted character read (BackSpace)", ["BackSpace"], expect=[r"^1$"])
+    step("retype", [], text="1", expect=[r"^1$"])
     step("line read after typing", ["Up", "Down"], expect=[r"echo 1"])
     step("Alt+1 focuses Project tree (selected row spoken)", ["alt+1"],
          expect=[r"main\.php"], expect_focus={"role": r"TreeItem", "name": r"main\.php"})
@@ -652,7 +656,7 @@ def menus_and_text(auto, step, app, steps):
          expect=[], expect_focus={"name": r"source editor"}, timeout=6)
     # Editor document text through the UIA Text pattern (what NVDA's review
     # cursor and say-all read).
-    doc = find_role(app, r"Document|Edit", r"^Text of ")
+    doc = find_role(app, r"Document|Edit", r"^Source editor: ")
     info = {"doc": doc and doc.Name, "role": doc and doc.ControlTypeName}
     lines, words, full = [], [], ""
     if doc is not None:
@@ -673,17 +677,14 @@ def menus_and_text(auto, step, app, steps):
         except Exception as e:
             info["error"] = repr(e)
     info.update(text=full[:300], lines=lines[:12], words=words[:16])
-    check(steps, "editor Document exposes PHP text by line and word over the UIA Text pattern",
+    check(steps, "editor text control exposes PHP text by line and word over the UIA Text pattern",
           "<?php" in full and any("const VALUE = 42;" in l for l in lines)
           and "const" in words and "VALUE" in words and "=" in words, **info)
     # NVDA review cursor (desktop layout, NumLock off): numpad 8 reads the
-    # current line, numpad 9 the next, numpad 7 the previous.
-    # The editor group has the focus; NVDA+numpad 2 moves the navigator
-    # object to its first child, the Document.
-    nav = step("NVDA object navigation to the editor Document (NVDA+numpad 2)", ["nvda+KP_Down"],
-               settle=2.5, expect=[r"text of util\.php"], timeout=6)
-    fr = [nav] + [step(f"NVDA review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
-                  for k in ("KP_Up", "KP_Prior", "KP_Home", "KP_Prior")]
+    # current line, numpad 9 the next, numpad 7 the previous. The editor is
+    # the focused edit control, so the review cursor is already in its text.
+    fr = [step(f"NVDA review {k}", [k], settle=2.0, expect=[], timeout=4, quiet=True)
+          for k in ("KP_Up", "KP_Prior", "KP_Prior", "KP_Home", "KP_Home", "KP_Home")]
     spoken = [s for r in fr for s in r["speech"]]
     verified = fr[-1].get("speech_verified", False)
     check(steps, "NVDA review cursor reads the source lines",
