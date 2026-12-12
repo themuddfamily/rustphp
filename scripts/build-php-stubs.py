@@ -27,12 +27,16 @@ def destination(relative):
     parts = relative.parts
     if parts[0] == 'ext':
         return Path(*parts[1:])
+    if parts[0] == 'sapi' and len(parts) > 1:
+        sapi = {'apache2handler': 'apache', 'fpm': 'fpm', 'phpdbg': 'phpdbg', 'litespeed': 'litespeed'}.get(parts[1])
+        if sapi:
+            return Path(sapi, *parts[2:])
     if parts[0] in ('Zend', 'main', 'sapi'):
         return Path('Core', *parts)
     raise ValueError(f'Unexpected upstream stub directory: {relative}')
 
 
-def build(phpstan, php_src, manual, redis, xdebug, out):
+def build(phpstan, php_src, manual, redis, xdebug, amqp, ast, msgpack, rdkafka, out):
     verify_checkout(phpstan, PHPSTAN_PIN)
     verify_checkout(php_src, PHP_SRC_PIN)
     members = {}
@@ -44,7 +48,7 @@ def build(phpstan, php_src, manual, redis, xdebug, out):
     constants = 0
     for source in sorted(php_src.rglob('*.stub.php')):
         relative = source.relative_to(php_src)
-        if relative.parts[0] not in ('ext', 'Zend', 'main', 'sapi') or 'zend_test' in relative.parts:
+        if relative.parts[0] not in ('ext', 'Zend', 'main', 'sapi') or any(part in relative.parts for part in ('zend_test', 'dl_test', 'tests')):
             continue
         extracted = json.loads(subprocess.check_output(
             ['php', str(Path(__file__).with_name('php-stub-constants.php'))], input=source.read_bytes()))
@@ -101,12 +105,24 @@ namespace RustPHP\\Stub\\Internal;
         subprocess.run(['python3', str(Path(__file__).with_name('php-manual-stubs.py')), str(manual), str(stage)], check=True, stdout=subprocess.DEVNULL)
         verify_checkout(redis, '4b2f460a81916fcca2323c10296f73eaff7e90e3')
         verify_checkout(xdebug, '61a5212380bbd6f4f173ac4b869ba43fc8f5168f')
-        subprocess.run(['python3', str(Path(__file__).with_name('php-first-party-stubs.py')), str(redis), str(xdebug), str(stage)], check=True, stdout=subprocess.DEVNULL)
+        extra = [
+            ('amqp', amqp, '45ffedcc3103930bca56ff4fc6fecab8786c5860'),
+            ('ast', ast, '208c2942859bc6f4e9a4dcb9ed82b4c1154447f2'),
+            ('msgpack', msgpack, '4a6890850a9065f9a211951df4fc39c5a4c498ab'),
+            ('rdkafka', rdkafka, '1686d4b78657fb678488afa6d27c92e1a73a186b'),
+        ]
+        command = ['python3', str(Path(__file__).with_name('php-first-party-stubs.py')), str(redis), str(xdebug), str(stage)]
+        for name, checkout, pin in extra:
+            verify_checkout(checkout, pin)
+            command.extend(['--' + name, str(checkout)])
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         for source in sorted(stage.rglob('*')):
             if source.is_file():
                 members[source.relative_to(stage).as_posix()] = source.read_bytes()
     members['LICENSE'] += b'\n\nPHP manual-derived supplemental declarations\n\n' + members['LICENSE-PHP-MANUAL']
     members['LICENSE'] += b'\n\n' + members['LICENSE-PHPREDIS'] + b'\n\n' + members['LICENSE-XDEBUG']
+    for license_name in ('LICENSE-AMQP', 'LICENSE-AST', 'LICENSE-MSGPACK', 'LICENSE-RDKAFKA'):
+        members['LICENSE'] += b'\n\n' + members[license_name]
     digest = hashlib.sha256()
     for name, content in sorted(members.items()):
         digest.update(name.encode() + b'\0' + content + b'\0')
@@ -116,7 +132,10 @@ PHPStan php-8-stubs: https://github.com/phpstan/php-8-stubs
 Commit: {PHPSTAN_PIN}
 Upstream extractor: extractor/extract.php; upstream .github/workflows/update.yml
 extracts official php/php-src PHP 8.0 through 8.6 branches. Declaration PHP files
-are unchanged, with Zend/main/sapi mapped under Core and ext/<name> under <name>.
+are unchanged, with Zend/main/CLI/CGI mapped under Core and ext/<name> under <name>.
+SAPI selector roots preserve previous catalog names: apache2handler -> apache,
+fpm -> fpm, phpdbg -> phpdbg, litespeed -> litespeed. These are SAPI selectors,
+not extension_loaded() module identifiers.
 Version attributes preserve availability, including unreleased PHP 8.6 symbols.
 Official PHP source: https://github.com/php/php-src
 Tag: php-8.5.0; commit: {PHP_SRC_PIN}
@@ -130,6 +149,12 @@ Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
 First-party extension declarations (unchanged source stubs):
 https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
 https://github.com/xdebug/xdebug at 61a5212380bbd6f4f173ac4b869ba43fc8f5168f.
+Additional first-party sources, unchanged declarations:
+https://github.com/php-amqp/php-amqp at 45ffedcc3103930bca56ff4fc6fecab8786c5860;
+https://github.com/nikic/php-ast at 208c2942859bc6f4e9a4dcb9ed82b4c1154447f2;
+https://github.com/msgpack/msgpack-php at 4a6890850a9065f9a211951df4fc39c5a4c498ab;
+https://github.com/arnaud-lb/php-rdkafka at 1686d4b78657fb678488afa6d27c92e1a73a186b.
+Licenses: PHP-3.01 (AMQP), BSD-3-Clause (ast, msgpack), MIT (rdkafka).
 First-party provenance: archive PHP_FIRST_PARTY_PROVENANCE.json.
 Additional licenses: PHP-3.01 (phpredis), Xdebug License 1.03 (Xdebug).
 Licenses: MIT (PHPStan), PHP-3.01 (PHP-derived declarations),
