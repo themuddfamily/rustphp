@@ -1296,7 +1296,7 @@ impl IdeApp {
                 ui.label(
                     egui::RichText::new(format!(
                         "{} {}",
-                        tr_static("Bundled stubs: PHP core and extension stubs (Apache-2.0)"),
+                        tr_static("Bundled stubs: PHP core and extension stubs"),
                         &rustphp_index::php::stubs::STUBS_COMMIT[..12]
                     ))
                     .color(dim),

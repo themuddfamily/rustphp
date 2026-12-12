@@ -132,12 +132,12 @@ pub(super) fn third_party_licences() -> Vec<(&'static str, std::borrow::Cow<'sta
             include_str!("../../assets/fonts/OFL-NotoEmoji.txt").into(),
         ),
     ];
-    // The bundled PHP runtime stubs (Apache-2.0): licence and provenance
+    // The bundled PHP declarations: licences and provenance
     // travel inside their archive.
     if let Ok(licence) = rustphp_index::php::stubs::license_text() {
         let provenance = rustphp_index::php::stubs::provenance_text().unwrap_or_default();
         licences.push((
-            "PHP runtime stubs (Apache License 2.0)",
+            "PHP runtime stubs",
             format!("{provenance}\n{licence}").into(),
         ));
     }

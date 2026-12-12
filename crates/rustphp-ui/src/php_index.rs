@@ -326,7 +326,7 @@ pub fn export_shared_with_excludes(
     for version in php_versions {
         let bundle = rustphp_index::php::PhpSharedIndex::export(
             rustphp_core::php_names::BUNDLED_STUBS,
-            &stubs::STUBS_COMMIT[..12],
+            stubs::BUNDLE_ID.trim(),
             Some(version),
             &stubs_dir,
             &ParserScanner,

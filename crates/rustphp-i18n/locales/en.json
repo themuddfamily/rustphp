@@ -2114,7 +2114,7 @@
   "Path mappings (local → remote; explicit mappings win for matching roots):": "Path mappings (local → remote; explicit mappings win for matching roots):",
   "Custom stub directories: indexed like the bundled PHP stubs and always enabled.": "Custom stub directories: indexed like the bundled PHP stubs and always enabled.",
   "Stub directory:": "Stub directory:",
-  "Bundled stubs: PHP core and extension stubs (Apache-2.0)": "Bundled stubs: PHP core and extension stubs (Apache-2.0)",
+  "Bundled stubs: PHP core and extension stubs": "Bundled stubs: PHP core and extension stubs",
   "Open a project to configure PHP debugging.": "Open a project to configure PHP debugging.",
   "Debug ports": "Debug ports",
   "Comma-separated: 9003 (Xdebug 3), 9000 (Xdebug 2)": "Comma-separated: 9003 (Xdebug 3), 9000 (Xdebug 2)",

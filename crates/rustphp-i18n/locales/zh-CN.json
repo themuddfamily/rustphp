@@ -2100,7 +2100,7 @@
   "Path mappings (local → remote; explicit mappings win for matching roots):": "路径映射（本地 → 远程；匹配根目录时优先使用显式映射）：",
   "Custom stub directories: indexed like the bundled PHP stubs and always enabled.": "自定义存根目录：与内置 PHP 存根 一样建立索引，且始终启用。",
   "Stub directory:": "存根目录：",
-  "Bundled stubs: PHP core and extension stubs (Apache-2.0)": "内置存根：PHP 核心与扩展存根（Apache-2.0）",
+  "Bundled stubs: PHP core and extension stubs": "内置存根：PHP 核心与扩展存根",
   "Open a project to configure PHP debugging.": "打开项目以配置 PHP 调试。",
   "Debug ports": "调试端口",
   "Comma-separated: 9003 (Xdebug 3), 9000 (Xdebug 2)": "以逗号分隔：9003（Xdebug 3）、9000（Xdebug 2）",

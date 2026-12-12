@@ -2100,7 +2100,7 @@
   "Path mappings (local → remote; explicit mappings win for matching roots):": "경로 매핑(로컬 → 원격, 일치하는 루트에는 명시적 매핑 우선 적용):",
   "Custom stub directories: indexed like the bundled PHP stubs and always enabled.": "사용자 지정 스텁 디렉터리는 내장 PHP 스텁처럼 인덱싱되며 항상 활성화됩니다.",
   "Stub directory:": "스텁 디렉터리:",
-  "Bundled stubs: PHP core and extension stubs (Apache-2.0)": "내장 스텁: PHP 코어 및 확장 스텁(Apache-2.0)",
+  "Bundled stubs: PHP core and extension stubs": "내장 스텁: PHP 코어 및 확장 스텁",
   "Open a project to configure PHP debugging.": "PHP 디버깅을 구성하려면 프로젝트를 여세요.",
   "Debug ports": "디버그 포트",
   "Comma-separated: 9003 (Xdebug 3), 9000 (Xdebug 2)": "쉼표로 구분: 9003(Xdebug 3), 9000(Xdebug 2)",

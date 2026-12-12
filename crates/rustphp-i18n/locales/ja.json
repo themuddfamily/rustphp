@@ -2100,7 +2100,7 @@
   "Path mappings (local → remote; explicit mappings win for matching roots):": "パスマッピング（ローカル → リモート。同じルートでは明示的なマッピングを優先）:",
   "Custom stub directories: indexed like the bundled PHP stubs and always enabled.": "カスタムスタブディレクトリは同梱の PHP スタブと同様にインデックス化され、常に有効になります。",
   "Stub directory:": "スタブディレクトリ:",
-  "Bundled stubs: PHP core and extension stubs (Apache-2.0)": "同梱スタブ: PHP コアと拡張のスタブ（Apache-2.0）",
+  "Bundled stubs: PHP core and extension stubs": "同梱スタブ: PHP コアと拡張のスタブ",
   "Open a project to configure PHP debugging.": "PHPデバッグを設定するにはプロジェクトを開いてください。",
   "Debug ports": "デバッグポート",
   "Comma-separated: 9003 (Xdebug 3), 9000 (Xdebug 2)": "カンマ区切り: 9003（Xdebug 3）、9000（Xdebug 2）",
