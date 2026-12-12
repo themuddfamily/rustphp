@@ -202,14 +202,29 @@ impl IdeApp {
                             }
                             _ => None,
                         };
-                        self.code_vision.note_fs_event(&event);
-                        self.magento_gutter.note_fs_event(&event);
-                        self.bg.problems.note_source_change();
                         rescan |= event.need_rescan();
-                        self.fs_dirty_since = Some(now);
-                        self.project_index.note_project_file(&event.paths);
-                        self.project_index.note_fs_event(&event.kind);
+                        // The IDE's own workspace.json save is not a project
+                        // change: it must not reindex or rebuild the file list.
+                        let local_state = super::project_index::is_local_state_event(&event.paths);
+                        if !local_state {
+                            self.code_vision.note_fs_event(&event);
+                            self.magento_gutter.note_fs_event(&event);
+                            self.bg.problems.note_source_change();
+                            self.fs_dirty_since = Some(now);
+                            self.project_index.note_project_file(&event.paths);
+                            self.project_index.note_fs_event(&event.kind);
+                        }
                         for (deployment_index, path) in event.paths.into_iter().enumerate() {
+                            // Still noticed for a tab showing the file itself.
+                            if local_state
+                                && !self.tabs.iter().any(|t| {
+                                    t.state.path.as_deref().is_some_and(|open| {
+                                        open == rustphp_core::vfs::normalize_path(&path)
+                                    })
+                                })
+                            {
+                                continue;
+                            }
                             templates_changed |= self.is_template_store_event(&path);
                             native_changed |= self.is_native_skeleton_event(&path);
                             open_paths.push(rustphp_core::vfs::normalize_path(&path));

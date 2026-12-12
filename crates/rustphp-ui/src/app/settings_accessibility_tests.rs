@@ -366,3 +366,104 @@ fn tab_and_shift_tab_stay_inside_modal_dialogs() {
         assert_tab_stays_in_dialog(&mut f, name, open);
     }
 }
+
+/// VoiceOver read the Go to Line field as "edit text blank": the single-field
+/// dialogs must name their text field.
+#[test]
+fn single_field_dialogs_name_their_text_field() {
+    let titles = [
+        "Go to Line",
+        "Evaluate Expression",
+        "Save Layout",
+        "Save Context",
+    ];
+    for title in titles {
+        let dialog = match title {
+            "Go to Line" => Dialog::GoToLine(String::new()),
+            "Evaluate Expression" => Dialog::EvaluateExpression(String::new()),
+            "Save Layout" => Dialog::SaveLayout(String::new()),
+            _ => Dialog::SaveContext(String::new()),
+        };
+        let mut f = fixture();
+        f.app.dialog = dialog;
+        frame(&mut f, vec![]);
+        let update = frame(&mut f, vec![]);
+        let focus = update.focus;
+        let (_, field) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == focus)
+            .unwrap_or_else(|| panic!("{title}: no focused node"));
+        assert!(
+            matches!(field.role(), Role::TextInput | Role::MultilineTextInput),
+            "{title}: focus is on its text field, got {:?}",
+            field.role()
+        );
+        let name = accessible_name(&update, field);
+        let hint = field.placeholder().unwrap_or_default();
+        assert!(
+            !name.is_empty() || !hint.trim().is_empty(),
+            "{title}: the text field has no accessible name"
+        );
+    }
+}
+
+/// The first letter typed into the Settings search froze the window for 2-4 s
+/// (a screen reader announced "not responding"): the option index was computed
+/// in that frame. It is now built off the UI thread while the dialog opens.
+#[test]
+fn settings_search_does_not_block_the_frame() {
+    let mut f = fixture();
+    let typed = std::time::Instant::now();
+    f.app.dialog = Dialog::Settings;
+    frame(&mut f, vec![egui::Event::Text("a".into())]);
+    let first_key = typed.elapsed();
+    assert_eq!(f.app.settings_ui.search, "a");
+    // The index arrives from its thread; frames stay short meanwhile.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut slowest = first_key;
+    while f.app.settings_option_index_pending() {
+        assert!(std::time::Instant::now() < deadline, "index never arrived");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let start = std::time::Instant::now();
+        f.app.dialog = Dialog::Settings;
+        frame(&mut f, vec![]);
+        slowest = slowest.max(start.elapsed());
+    }
+    let start = std::time::Instant::now();
+    f.app.dialog = Dialog::Settings;
+    frame(&mut f, vec![egui::Event::Text("u".into())]);
+    slowest = slowest.max(start.elapsed());
+    eprintln!("settings search: first key {first_key:?}, slowest frame {slowest:?}");
+    assert!(
+        slowest < std::time::Duration::from_millis(500),
+        "a Settings search frame took {slowest:?}"
+    );
+    // Options are found by their serialized names once the index is there.
+    assert!(f
+        .app
+        .settings_option_matches(SettingsPage::CodeCompletion, "auto popup delay"));
+    assert!(!f
+        .app
+        .settings_option_matches(SettingsPage::Appearance, "auto popup delay"));
+}
+
+/// The background index gives the same answers as probing one option and one
+/// page at a time (the earlier per-frame computation).
+#[test]
+fn option_index_lists_the_pages_of_each_option() {
+    let settings = Settings::default();
+    let index = super::super::dialog_workspace::build_option_index(&settings);
+    assert!(index.len() > 100, "{} options indexed", index.len());
+    let pages_of = |label: &str| {
+        index
+            .iter()
+            .find(|(name, _)| name == label)
+            .map(|(_, pages)| pages.clone())
+            .unwrap_or_default()
+    };
+    assert!(pages_of("completion auto popup delay ms").contains(&SettingsPage::CodeCompletion));
+    assert!(index
+        .iter()
+        .all(|(label, pages)| !pages.is_empty() && *label == label.to_lowercase()));
+}

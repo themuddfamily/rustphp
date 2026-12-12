@@ -11913,6 +11913,12 @@ impl IdeApp {
                     .show_modal(ctx, |ui| {
                         ui.label(crate::i18n::tr_static("[Line] [:column]"));
                         let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
+                        // The field has no hint; without a name a screen reader says "edit text blank".
+                        crate::a11y::name(
+                            ui.ctx(),
+                            r.id,
+                            crate::i18n::tr_static("Line and column"),
+                        );
                         r.request_focus();
                         if (r.lost_focus() || r.has_focus())
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))

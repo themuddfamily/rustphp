@@ -547,8 +547,19 @@ impl WorkspaceStore {
                 reason: "prepared workspace exceeds 8 MiB".into(),
             });
         }
-        if read_checked(&path)?.as_deref().map(ContentRevision::of) != current.revision {
+        let on_disk = read_checked(&path)?;
+        if on_disk.as_deref().map(ContentRevision::of) != current.revision {
             return Err(WorkspaceError::Conflict("external file replacement".into()));
+        }
+        // Nothing changed (the periodic save of an idle window): the file is not
+        // replaced, so file watchers see no event for it.
+        if on_disk.as_deref() == Some(bytes.as_slice()) {
+            return Ok(WorkspaceSnapshot {
+                project: self.project.clone(),
+                workspace: validated,
+                raw,
+                revision: current.revision,
+            });
         }
         atomic_write(&path, &bytes, |temp| {
             before_publish(temp).map_err(|e| io(&path, e))?;
@@ -1143,6 +1154,26 @@ mod tests {
         os_lock::unlock(&file);
         let successor = lock_file(&path).unwrap().unwrap();
         os_lock::unlock(&successor);
+    }
+
+    /// The periodic save of an idle window must not replace workspace.json:
+    /// each replacement is a file-watcher event in the project.
+    #[test]
+    fn unchanged_commit_does_not_replace_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(dir.path());
+        let patch = WorkspacePatch {
+            interpreter: Some(Some(dir.path().join("php"))),
+            ..Default::default()
+        };
+        let first = store.commit(&store.load().unwrap(), &patch, None).unwrap();
+        let again = store
+            .commit_inner(&first, &patch, None, None, |_| {
+                Err(std::io::Error::other("the file must not be replaced"))
+            })
+            .unwrap();
+        assert_eq!(again.revision, first.revision);
+        assert_eq!(again.workspace().interpreter, first.workspace().interpreter);
     }
 
     #[test]

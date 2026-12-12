@@ -4,9 +4,57 @@ use crate::a11y::DialogWindow;
 use rustphp_core::{TaskHandle, TaskManager};
 use rustphp_settings::dialogs::{self, Preferences};
 use serde_json::Value;
+/// The serialized options (lower-case label, words separated by spaces) and
+/// the Settings pages each one belongs to.
+pub(super) type OptionIndex = Vec<(String, Vec<settings_ui::SettingsPage>)>;
+
+/// Finds the pages of every option by changing it in a copy of `settings` and
+/// asking each page whether it is modified. This deserializes the settings
+/// once per option (seconds in total), so it never runs in a UI frame: typing
+/// the first letter into the Settings search froze the window for 2-4 s when
+/// this was done per page and per matching option.
+pub(super) fn build_option_index(settings: &Settings) -> OptionIndex {
+    use serde::Deserialize;
+    let pages = settings_ui::available_pages();
+    let current = serde_json::to_value(settings).unwrap_or_default();
+    let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
+    let mut probe = current.clone();
+    let mut index = Vec::new();
+    for path in dialogs::leaves(&current) {
+        let existing = dialogs::at(&current, &path).cloned().unwrap_or_default();
+        let replacement = match &existing {
+            Value::Bool(value) => Value::Bool(!value),
+            Value::String(value) => Value::String(format!("{value}_probe")),
+            Value::Number(_) => Value::from(12345),
+            _ => dialogs::at(&defaults, &path)
+                .cloned()
+                .unwrap_or(Value::Null),
+        };
+        if !dialogs::replace(&mut probe, &path, replacement) {
+            continue;
+        }
+        let candidate = Settings::deserialize(&probe);
+        dialogs::replace(&mut probe, &path, existing);
+        let Ok(candidate) = candidate else { continue };
+        let hit: Vec<_> = pages
+            .iter()
+            .copied()
+            .filter(|page| settings_ui::page_modified(*page, settings, &candidate))
+            .collect();
+        if !hit.is_empty() {
+            index.push((path.join(" ").replace('_', " ").to_lowercase(), hit));
+        }
+    }
+    index
+}
+
 #[derive(Default)]
 pub(super) struct State {
     search_cache: std::cell::RefCell<std::collections::HashMap<(String, String), bool>>,
+    /// Which pages each serialized option belongs to; built once per opening of
+    /// Settings, off the UI thread (see `build_option_index`).
+    option_index: std::cell::RefCell<Option<OptionIndex>>,
+    option_index_rx: std::cell::RefCell<Option<crossbeam_channel::Receiver<OptionIndex>>>,
     pub prefs: Preferences,
     pub loaded: bool,
     pub options: bool,
@@ -438,24 +486,32 @@ impl IdeApp {
         self.shortcuts_applied = false;
         self.apply_ui_font_size(ctx);
     }
-    pub(super) fn settings_option_matches(
-        &self,
-        page: settings_ui::SettingsPage,
-        filter: &str,
-    ) -> bool {
-        let key = (page.title().to_owned(), filter.to_owned());
-        if let Some(answer) = self.dialog_workspace.search_cache.borrow().get(&key) {
-            return *answer;
-        }
-        let answer = self.settings_option_matches_uncached(page, filter);
-        let mut cache = self.dialog_workspace.search_cache.borrow_mut();
-        if cache.len() > 4096 {
-            cache.clear();
-        }
-        cache.insert(key, answer);
-        answer
+    /// Starts building the option search index for the settings as they are
+    /// now, off the UI thread; `ctx` is repainted when it is ready.
+    pub(super) fn start_settings_option_index(&self, ctx: &egui::Context) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (settings, ctx) = (self.settings.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new()
+            .name("settings-search-index".into())
+            .spawn(move || {
+                let _ = tx.send(build_option_index(&settings));
+                ctx.request_repaint();
+            });
+        let state = &self.dialog_workspace;
+        *state.option_index.borrow_mut() = None;
+        state.search_cache.borrow_mut().clear();
+        // Without a thread the index is built on first use instead.
+        *state.option_index_rx.borrow_mut() = spawned.is_ok().then_some(rx);
     }
-    fn settings_option_matches_uncached(
+    /// Whether the option search index is still being built.
+    pub(super) fn settings_option_index_pending(&self) -> bool {
+        self.dialog_workspace.option_index_rx.borrow().is_some()
+            && self.dialog_workspace.option_index.borrow().is_none()
+    }
+    /// Whether an option whose serialized name contains every word of `filter`
+    /// (lower case) belongs to `page`. While the index is still being built
+    /// nothing matches; the dialog is repainted when it arrives.
+    pub(super) fn settings_option_matches(
         &self,
         page: settings_ui::SettingsPage,
         filter: &str,
@@ -464,34 +520,37 @@ impl IdeApp {
         if words.is_empty() {
             return true;
         }
-        let default = Settings::default();
-        let current = serde_json::to_value(&self.settings).unwrap_or_default();
-        let defaults = serde_json::to_value(&default).unwrap_or_default();
-        for path in dialogs::leaves(&current) {
-            let label = path.join(" ").replace('_', " ");
-            if !words.iter().all(|word| label.to_lowercase().contains(word)) {
-                continue;
-            }
-            let mut probe = current.clone();
-            let existing = dialogs::at(&current, &path).cloned().unwrap_or_default();
-            let replacement = match existing {
-                Value::Bool(value) => Value::Bool(!value),
-                Value::String(value) => Value::String(format!("{value}_probe")),
-                Value::Number(_) => Value::from(12345),
-                _ => dialogs::at(&defaults, &path)
-                    .cloned()
-                    .unwrap_or(Value::Null),
+        let state = &self.dialog_workspace;
+        if state.option_index.borrow().is_none() {
+            let received = match state.option_index_rx.borrow().as_ref() {
+                Some(rx) => match rx.try_recv() {
+                    Ok(index) => Some(index),
+                    Err(crossbeam_channel::TryRecvError::Empty) => return false,
+                    // The builder died: build here, once.
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => None,
+                },
+                None => None,
             };
-            if !dialogs::replace(&mut probe, &path, replacement) {
-                continue;
-            }
-            if let Ok(candidate) = serde_json::from_value::<Settings>(probe) {
-                if settings_ui::page_modified(page, &self.settings, &candidate) {
-                    return true;
-                }
-            }
+            let index = received.unwrap_or_else(|| build_option_index(&self.settings));
+            *state.option_index.borrow_mut() = Some(index);
+            *state.option_index_rx.borrow_mut() = None;
+            state.search_cache.borrow_mut().clear();
         }
-        false
+        let key = (page.title().to_owned(), filter.to_owned());
+        if let Some(answer) = state.search_cache.borrow().get(&key) {
+            return *answer;
+        }
+        let answer = state.option_index.borrow().as_ref().is_some_and(|index| {
+            index.iter().any(|(label, pages)| {
+                pages.contains(&page) && words.iter().all(|word| label.contains(word))
+            })
+        });
+        let mut cache = state.search_cache.borrow_mut();
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(key, answer);
+        answer
     }
     pub(super) fn settings_page_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let title = self.settings_ui.page.title();
