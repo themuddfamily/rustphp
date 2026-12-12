@@ -15,7 +15,10 @@ on:
         default: "macos-15"
       perf_runs:
         description: "standard runs per performance stage"
-        default: "2"
+        default: "3"
+      perf_extra:
+        description: "extra perf_macos.py arguments (e.g. --extended-cancellation)"
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -81,7 +84,7 @@ jobs:
       - name: Performance stages
         run: |
           python3 scripts/qa/macos-perf-a11y/perf_macos.py --binary target/release/rustphp \
-            --output "$RUNNER_TEMP/perf" --runs "${{ inputs.perf_runs }}" --extended-cancellation
+            --output "$RUNNER_TEMP/perf" --runs "${{ inputs.perf_runs }}" ${{ inputs.perf_extra }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

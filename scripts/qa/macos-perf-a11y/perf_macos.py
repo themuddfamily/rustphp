@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -102,6 +103,23 @@ def sweep_script(commands, edits):
         wait = 0.10 + 0.004 * (step % 50)
         phase += ["type x", f"wait {wait:g}", "key Backspace", f"wait {0.10 + 0.004 * ((step + 25) % 50):g}"]
     return commands[:start + 1] + phase + commands[end:]
+
+
+def terminate(process):
+    """Ends the IDE's process group. Darwin answers EPERM, not ESRCH, when the
+    group only holds a process that has already exited (a zombie)."""
+    if process.poll() is not None:
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except (PermissionError, ProcessLookupError):
+            pass
+        try:
+            process.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def macos_script(commands):
@@ -204,7 +222,7 @@ def run_once(args, stage, output, seconds, cancellation_edits, sweep=False):
                     break
                 time.sleep(.05)
         finally:
-            driver.terminate(process)
+            terminate(process)
         metadata["returncode"] = process.returncode
         metadata["elapsed_seconds"] = time.monotonic() - started
     try:
