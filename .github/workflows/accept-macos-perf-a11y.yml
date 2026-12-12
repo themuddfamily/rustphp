@@ -1,0 +1,15 @@
+name: accept-macos-perf-a11y
+# Manual trigger only. Platform acceptance for the final verification stage;
+# dispatched by the owner with: gh workflow run accept-macos-perf-a11y.yml --ref <branch>
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: accept-macos-perf-a11y-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  accept:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "placeholder until the acceptance recipe lands"
