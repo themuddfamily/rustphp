@@ -124,6 +124,8 @@ jobs:
           Set-ItemProperty $key -Name Flags -Value 1 -Type DWord
           Set-ItemProperty $key -Name Version -Value 2 -Type DWord
           "GALLIUM_DRIVER=llvmpipe" | Add-Content $env:GITHUB_ENV
+          # The hosted desktop is 1024x768; the IDE window needs more to be seen whole.
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution unchanged: $_" }
       # Installs and removes the packages for the runner's user: associations, PATH, context menu.
       - name: Acceptance
         shell: powershell

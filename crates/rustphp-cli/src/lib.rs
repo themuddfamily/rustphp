@@ -70,17 +70,51 @@ pub fn apply_global_options(global: &GlobalOptions) {
 
 /// Lets a Windows release build (a GUI program) print to the console it was
 /// started from, for the commands that print.
+///
+/// Output that is already redirected stays redirected. A GUI program started
+/// by `cmd.exe` (`rustphp --version > out.txt`, a pipe, the `pstorm.cmd` shim,
+/// a batch file) inherits the redirected handles without
+/// `STARTF_USESTDHANDLES`; attaching to the parent's console then replaces
+/// them with console handles, and the output goes to a console nobody reads.
+/// So: nothing to attach when both output streams already work, and working
+/// handles are put back after attaching for the others.
 pub fn attach_parent_console() {
     #[cfg(windows)]
     {
+        use std::ffi::c_void;
         #[link(name = "kernel32")]
         extern "system" {
             fn AttachConsole(process_id: u32) -> i32;
+            fn GetStdHandle(std_handle: u32) -> *mut c_void;
+            fn SetStdHandle(std_handle: u32, handle: *mut c_void) -> i32;
+            fn GetFileType(handle: *mut c_void) -> u32;
         }
         const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
-        // SAFETY: no arguments besides a constant; failure (no console) is fine.
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+        const FILE_TYPE_UNKNOWN: u32 = 0;
+        // SAFETY: plain kernel32 calls on this process's own standard handles;
+        // failure (no console, no handle) is fine.
         unsafe {
+            let usable = |id: u32| {
+                let handle = GetStdHandle(id);
+                let valid = !handle.is_null()
+                    && handle as isize != -1
+                    && GetFileType(handle) != FILE_TYPE_UNKNOWN;
+                valid.then_some(handle)
+            };
+            let saved = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+                .map(|id| (id, usable(id)));
+            if saved[1].1.is_some() && saved[2].1.is_some() {
+                return;
+            }
             AttachConsole(ATTACH_PARENT_PROCESS);
+            for (id, handle) in saved {
+                if let Some(handle) = handle {
+                    SetStdHandle(id, handle);
+                }
+            }
         }
     }
 }

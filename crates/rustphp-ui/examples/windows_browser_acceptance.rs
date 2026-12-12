@@ -282,6 +282,10 @@ fn open_and_stop(
         .iter()
         .any(|p| p.starts_with("/beacon?") && p.contains("kind=webview2-stayed&")));
     out["cross_origin_requested"] = json!(after.iter().any(|p| p.starts_with("/blocked")));
+    out["cross_origin_request_head"] = json!(seen.lock().unwrap()[before..]
+        .iter()
+        .find(|(path, _)| path.starts_with("/blocked"))
+        .map(|(_, head)| head.clone()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);
@@ -401,6 +405,10 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
         .iter()
         .any(|p| p.starts_with("/beacon?") && p.contains("kind=webview2-stayed&")));
     out["cross_origin_requested"] = json!(after.iter().any(|p| p.starts_with("/blocked")));
+    out["cross_origin_request_head"] = json!(seen.lock().unwrap()[before..]
+        .iter()
+        .find(|(path, _)| path.starts_with("/blocked"))
+        .map(|(_, head)| head.clone()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);
@@ -480,6 +488,16 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
         .map(|(_, value)| value.trim().to_string())
         .unwrap_or_default();
     if !target.is_empty() {
+        // The refused-navigation probe keeps the whole request head (who asked, and how).
+        let agent = if target.starts_with("/blocked") {
+            text.lines()
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        } else {
+            agent
+        };
         seen.lock().unwrap().push((target, agent));
     }
     let body = "ok";
