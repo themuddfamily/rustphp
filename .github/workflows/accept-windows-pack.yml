@@ -1,15 +1,123 @@
 name: accept-windows-pack
-# Manual trigger only. Platform acceptance for the final verification stage;
-# dispatched by the owner with: gh workflow run accept-windows-pack.yml --ref <branch>
+# Manual trigger only. Windows packaging, product identity and built-in preview acceptance
+# for the final verification stage (roadmap: Product identity, Cross-platform builds,
+# RustPHP packaging identity, Web Browsers and Preview). Dispatched by the owner:
+#   gh workflow run accept-windows-pack.yml --ref <branch> -R <owner>/rustphp
+#   gh workflow run accept-windows-pack.yml --ref <branch> -f pack_run_id=<earlier run>
+# The build job runs the release recipe (packaging/windows/*.ps1: portable zip, Inno Setup
+# installer, MSI, MSIX) and stores the result as the `windows-pack` artifact; the accept job
+# installs every package on the throw-away runner and runs scripts/qa/windows-pack and the
+# qa/windows acceptance scripts from the dispatched ref. With pack_run_id the build is
+# skipped and the pack of that earlier run is checked with the current scripts.
 on:
   workflow_dispatch:
+    inputs:
+      pack_run_id:
+        description: Reuse the windows-pack artifact of this run instead of building
+        required: false
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: accept-windows-pack-${{ github.ref }}
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-pc-windows-msvc
 jobs:
-  accept:
-    runs-on: ubuntu-24.04
+  build:
+    if: ${{ inputs.pack_run_id == '' }}
+    runs-on: windows-2025
+    timeout-minutes: 200
     steps:
-      - run: echo "placeholder until the acceptance recipe lands"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: accept-windows-pack
+          cache-on-failure: true
+      - name: WiX 5.0.2 with its UI extension, Inno Setup 6
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; if ($LASTEXITCODE) { throw "Inno Setup install failed" } }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+      # One invocation so the UI crate is compiled once for the application and the helpers.
+      - name: Release application and acceptance helpers
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target $env:TARGET -p rustphp -p rustphp-ui --bin rustphp `
+            --example windows_platform_acceptance --example windows_browser_acceptance --example windows_chromium_diagnostic `
+            --features rustphp/native-web-preview,rustphp-ui/native-web-preview,rustphp-ui/dev-examples
+          if ($LASTEXITCODE) { throw "cargo build failed" }
+          cargo build --locked --release --target $env:TARGET -p rustphp-project --no-default-features --features dev-examples --example windows_php_acceptance
+          if ($LASTEXITCODE) { throw "cargo build (PHP helper) failed" }
+      - name: Portable zip, Inno Setup installer, MSI, MSIX (release recipe)
+        shell: pwsh
+        run: |
+          packaging/windows/build.ps1 -Target $env:TARGET -NoBuild
+          packaging/windows/build-msi.ps1 -Target $env:TARGET -NoBuild
+          packaging/windows/build-msix.ps1 -Target $env:TARGET -NoBuild -TestSign
+      - name: Stage the pack
+        shell: pwsh
+        run: |
+          $pack = New-Item -ItemType Directory -Force target/windows-pack
+          $release = "target/$env:TARGET/release"
+          Copy-Item target/windows/*-portable.zip, target/windows/*-setup.exe, target/windows/*.msi $pack
+          Copy-Item target/msix/*.msix, target/msix/rustphp-msix-test.cer $pack
+          foreach ($e in 'windows_platform_acceptance', 'windows_browser_acceptance', 'windows_chromium_diagnostic', 'windows_php_acceptance') { Copy-Item "$release/examples/$e.exe" $pack }
+          Copy-Item packaging/windows/rustphp.wxs, packaging/windows/pstorm.cmd, packaging/windows/rustphp.ico, packaging/generated/THIRD-PARTY-NOTICES.txt $pack
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          @("version: $version", "commit: $(git rev-parse --short HEAD)", "built: $((Get-Date).ToUniversalTime().ToString('s'))Z ($env:TARGET, release, native-web-preview, run $env:GITHUB_RUN_ID)") | Set-Content (Join-Path $pack 'pack-info.txt')
+          $sums = @(Get-ChildItem $pack -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" })
+          $sums | Set-Content (Join-Path $pack 'SHA256SUMS')
+          Get-ChildItem $pack | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-pack
+          path: target/windows-pack
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 1
+  accept:
+    needs: build
+    if: ${{ always() && (needs.build.result == 'success' || inputs.pack_run_id != '') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-pack
+          path: pack
+          run-id: ${{ inputs.pack_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: WiX 5.0.2 with its UI extension
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+      # Installs and removes the packages for the runner's user: associations, PATH, context menu.
+      - name: Acceptance
+        shell: powershell
+        run: |
+          Get-Content pack/SHA256SUMS | ForEach-Object { $h, $n = $_ -split '\s+', 2; if ((Get-FileHash "pack/$n" -Algorithm SHA256).Hash.ToLower() -ne $h) { throw "$n does not match SHA256SUMS" } }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/windows-pack/Run-CiChecks.ps1 -Pack pack -Out results
+          exit $LASTEXITCODE
+      - name: Results
+        if: ${{ always() }}
+        shell: pwsh
+        run: if (Test-Path results/ci-results.md) { Get-Content results/ci-results.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: windows-pack-results
+          path: results
+          if-no-files-found: warn
+          retention-days: 30
