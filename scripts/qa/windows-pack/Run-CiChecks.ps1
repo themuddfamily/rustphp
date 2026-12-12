@@ -355,7 +355,7 @@ if ($zip) {
     if ($ps -notmatch 'RustPHP \d') { $silent += 'PowerShell pipeline' }
     Add-Result 'cli-output-capture' '93, 809' ($silent.Count -eq 0) ("command-line output of the release (GUI-subsystem) rustphp.exe as scripts capture it: " + ($probe -join '; '))
     $vi = (Get-Item $app).VersionInfo
-    Add-Result 'exe-version-resource' '93' ($true) "version resource: ProductName '$($vi.ProductName)', FileDescription '$($vi.FileDescription)', CompanyName '$($vi.CompanyName)', FileVersion '$($vi.FileVersion)' (informational)"
+    Add-Result 'exe-version-resource' '93' ($vi.ProductName -eq 'RustPHP' -and $vi.FileDescription -eq 'RustPHP' -and $vi.CompanyName -and $vi.FileVersion -match '^\d+\.\d+\.\d+') "version resource (Explorer Properties > Details, Task Manager): ProductName '$($vi.ProductName)', FileDescription '$($vi.FileDescription)', CompanyName '$($vi.CompanyName)', FileVersion '$($vi.FileVersion)', OriginalFilename '$($vi.OriginalFilename)'"
     $sig = Get-AuthenticodeSignature -FilePath $app
     Add-Result 'exe-signature' '809' $true "Authenticode status of rustphp.exe: $($sig.Status) (unsigned until a real signing identity exists)" -Skip
 } else {
