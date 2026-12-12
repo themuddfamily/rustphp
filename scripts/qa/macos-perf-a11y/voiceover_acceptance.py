@@ -177,6 +177,40 @@ class VoiceOver:
         subprocess.run(["pkill", "-x", "VoiceOver"], capture_output=True)
 
 
+ALLOW_PROMPT = """
+tell application "System Events"
+    set clicked to 0
+    repeat with host in {"UserNotificationCenter", "CoreServicesUIAgent"}
+        if exists process host then
+            tell process host
+                repeat with w in windows
+                    if exists button "Allow" of w then
+                        click button "Allow" of w
+                        set clicked to clicked + 1
+                    else if exists button "OK" of w then
+                        click button "OK" of w
+                        set clicked to clicked + 1
+                    end if
+                end repeat
+            end tell
+        end if
+    end repeat
+    return clicked
+end tell
+"""
+
+
+def allow_prompts(stop, clicks):
+    """Automation-consent prompts ("… wants access to control VoiceOver") take
+    the keyboard focus on a fresh runner: answer them."""
+    while not stop.is_set():
+        code, out, _ = osa(ALLOW_PROMPT, 15)
+        if code == 0 and out.isdigit() and int(out):
+            clicks.append({"t": time.time(), "clicked": int(out)})
+            log("answered a consent prompt")
+        stop.wait(1.5)
+
+
 def send_key(combo):
     """`cmd+opt+s`, `down`, … as a real key event through System Events."""
     parts = combo.lower().split("+")
@@ -220,6 +254,9 @@ def main():
     app = AXUIElementCreateApplication(ide.pid)
     vo = VoiceOver(run / "voiceover-phrases.jsonl")
     steps = report["steps"]
+    stop_prompts = threading.Event()
+    report["consent_prompts"] = []
+    threading.Thread(target=allow_prompts, args=(stop_prompts, report["consent_prompts"]), daemon=True).start()
 
     def check(label, ok, **info):
         report["checks"].append({"check": label, "pass": bool(ok), **info})
@@ -276,7 +313,10 @@ def main():
         wait_for(lambda: ax(app, "AXWindows"), 90, 1)
         code, _, err = activate()
         log("activate:", code, err)
-        tree = wait_for(lambda: (lambda t: t if len(t) > 40 else None)(walk(app)), 90, 2) or walk(app)
+        def content():
+            nodes = walk(app)
+            return nodes if any(re.search(r"source editor", label_of(n), re.I) for n in nodes) else None
+        tree = wait_for(content, 90, 2) or walk(app)
         time.sleep(3)
         tree = walk(app)
         (run / "ax-tree.txt").write_text("\n".join(
@@ -303,9 +343,11 @@ def main():
             report["voiceover"] = {"scripted": bool(started), "error": vo.error}
             log("VoiceOver scripted:", started, vo.error or "")
             if started:
-                time.sleep(4)
+                # The first scripted queries raise the consent prompt (answered
+                # by allow_prompts); give it time before the keyboard is used.
+                time.sleep(10)
                 activate()
-                time.sleep(2)
+                time.sleep(3)
         else:
             report["voiceover"] = {"scripted": False, "error": "not requested"}
 
@@ -366,6 +408,7 @@ def main():
         steps.append({"step": f"aborted: {error!r}", "pass": False, "log_tail": tail})
         log("ABORT", repr(error), tail)
     finally:
+        stop_prompts.set()
         vo.stop()
         if ide.poll() is None:
             try:
