@@ -302,3 +302,31 @@ fn status_timing_on_an_external_repository() {
         started.elapsed()
     );
 }
+
+/// A refresh that finds the same status publishes a new generation with the
+/// previous map (same allocation): what the UI derives per map (changed-files
+/// lists, the Git panel's entries) is not derived again every few seconds.
+#[test]
+fn an_unchanged_refresh_publishes_the_previous_map() {
+    let (_tmp, root) = repo_with_files(30);
+    std::fs::write(root.join("untracked.php"), "<?php").unwrap();
+    let service = quiet(&root);
+    assert!(service.wait_idle_after(0, WAIT));
+    let first = service.snapshot();
+    assert_eq!(first.entries.len(), 1);
+
+    let generation = service.invalidate();
+    assert!(service.wait_idle_after(generation, WAIT));
+    let second = service.snapshot();
+    assert!(second.generation > first.generation);
+    assert_eq!(second.entries, first.entries);
+    assert!(std::sync::Arc::ptr_eq(&second.map, &first.map));
+
+    std::fs::write(file(&root, 2), "edited").unwrap();
+    let generation = service.invalidate();
+    assert!(service.wait_idle_after(generation, WAIT));
+    let third = service.snapshot();
+    assert_eq!(third.entries.len(), 2);
+    assert!(!std::sync::Arc::ptr_eq(&third.map, &second.map));
+    assert_eq!(*third.map, GitRepo::discover(&root).unwrap().status_map());
+}

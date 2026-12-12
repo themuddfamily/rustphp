@@ -232,7 +232,13 @@ impl IdeApp {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (Arc::as_ptr(&context.project_files) as usize).hash(&mut hash);
         context.open_files.hash(&mut hash);
-        context.changed_files.hash(&mut hash);
+        // Shared set, replaced (never mutated) when it changes: identified by
+        // its allocation, not by hashing thousands of paths every frame.
+        (
+            std::sync::Arc::as_ptr(&context.changed_files) as usize,
+            context.changed_files.len(),
+        )
+            .hash(&mut hash);
         context.current_file.hash(&mut hash);
         context.recently_viewed.hash(&mut hash);
         context.recently_changed.hash(&mut hash);

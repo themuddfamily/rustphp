@@ -385,7 +385,13 @@ impl IdeApp {
         };
         (files_ptr, context.project_files.len()).hash(&mut revision);
         context.open_files.hash(&mut revision);
-        context.changed_files.hash(&mut revision);
+        // Shared set, replaced (never mutated) when it changes: identified by
+        // its allocation, not by hashing thousands of paths every frame.
+        (
+            std::sync::Arc::as_ptr(&context.changed_files) as usize,
+            context.changed_files.len(),
+        )
+            .hash(&mut revision);
         context.current_file.hash(&mut revision);
         context.recently_viewed.hash(&mut revision);
         context.recently_changed.hash(&mut revision);

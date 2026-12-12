@@ -61,7 +61,7 @@ anyhow = "1"
 thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # One feature set in every build (binary, tests, python): a feature that only some
 # builds enable gives serde_json, and every crate above it, a second compiled copy.
 # float_roundtrip: exact float parsing (notebooks must not change numbers on a

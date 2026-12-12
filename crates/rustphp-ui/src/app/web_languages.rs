@@ -92,6 +92,12 @@ struct Plan {
     changes: Vec<Change>,
     reply: Option<(Key, Value)>,
 }
+/// The language-server settings and project of an automatic start.
+type Attempt = (
+    rustphp_settings::php_language_server::PhpLanguageServer,
+    rustphp_settings::web_development::WebDevelopment,
+    Option<PathBuf>,
+);
 #[derive(Default)]
 pub(super) struct State {
     servers: BTreeMap<Key, Server>,
@@ -116,11 +122,13 @@ pub(super) struct State {
     /// failed for: unchanged, the start is retried every 30 s instead of
     /// every 2 s (resolving a missing server walks PATH, which is slow on
     /// mounted Windows drives under WSL and runs on the UI thread).
-    failed_for: Option<(
-        rustphp_settings::php_language_server::PhpLanguageServer,
-        rustphp_settings::web_development::WebDevelopment,
-        Option<PathBuf>,
-    )>,
+    failed_for: Option<Attempt>,
+    /// The PHP server's command line being resolved in the background for
+    /// an automatic start (its settings and project, and the outcome).
+    php_probe: Option<(Attempt, std::sync::mpsc::Receiver<Result<(), String>>)>,
+    /// The settings and project the background resolution succeeded for:
+    /// the server is started on the next poll.
+    php_resolved: Option<Attempt>,
     /// The Go to Class / Symbol query last sent as `workspace/symbol`.
     symbol_query: String,
     /// Code actions offered in the Alt+Enter popup for this caret position.
@@ -535,6 +543,15 @@ impl IdeApp {
             tab.state.external = Default::default();
         }
     }
+    /// An automatic start failed: retried every 30 s while the settings and
+    /// the project stay the same, and reported once.
+    fn web_automatic_failed(&mut self, attempt: Attempt, error: String) {
+        self.web_languages.failed_for = Some(attempt);
+        if error != self.web_languages.last_error {
+            self.web_languages.last_error = error.clone();
+            self.web_languages.message(error);
+        }
+    }
     pub(super) fn poll_web_languages(&mut self, ctx: &egui::Context) {
         let project_safe_mode = self.project_safe_mode();
         let root = self.project.as_ref().map(|project| project.root.clone());
@@ -557,6 +574,30 @@ impl IdeApp {
             self.settings.web_development.clone(),
             root.clone(),
         );
+        // The outcome of a background resolution of the PHP server.
+        if let Some((probed, outcome)) = &self.web_languages.php_probe {
+            match outcome.try_recv() {
+                Ok(result) => {
+                    let probed = probed.clone();
+                    self.web_languages.php_probe = None;
+                    if probed == attempt {
+                        match result {
+                            Ok(()) => {
+                                self.web_languages.php_resolved = Some(probed);
+                                self.web_languages.last_auto = None;
+                            }
+                            Err(error) => self.web_automatic_failed(probed, error),
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.web_languages.php_probe = None;
+                }
+            }
+        }
         let interval = if self.web_languages.failed_for.as_ref() == Some(&attempt) {
             std::time::Duration::from_secs(30)
         } else {
@@ -577,17 +618,43 @@ impl IdeApp {
                 .web_snapshot()
                 .filter(|snapshot| self.web_automatic(snapshot))
             {
-                match self.ensure_web_server(&snapshot) {
-                    Ok(_) => {
-                        self.web_languages.last_error.clear();
-                        self.web_languages.failed_for = None;
-                    }
-                    Err(error) => {
-                        self.web_languages.failed_for = Some(attempt);
-                        if error != self.web_languages.last_error {
-                            self.web_languages.last_error = error.clone();
-                            self.web_languages.message(error);
+                // A PHP server that is not running yet is looked for in the
+                // background first: the lookup (and its retry every 30 s
+                // while the server is not installed) walks PATH, which took
+                // 50–300 ms of a frame.
+                let php_start = !cfg!(test)
+                    && self.web_key(&snapshot).is_some_and(|key| {
+                        key.1 == "php"
+                            && !self
+                                .web_languages
+                                .servers
+                                .get(&key)
+                                .is_some_and(|server| server.client.is_running())
+                    });
+                if php_start && self.web_languages.php_resolved.as_ref() != Some(&attempt) {
+                    if self.web_languages.php_probe.is_none() {
+                        let (sender, outcome) = std::sync::mpsc::channel();
+                        let (php, web_node) = (attempt.0.clone(), attempt.1.node.clone());
+                        let root = snapshot.root.clone();
+                        let started = std::thread::Builder::new()
+                            .name("php-server-lookup".into())
+                            .spawn(move || {
+                                let found = lsp_features::php_resolve(&php, &web_node, &root);
+                                let _ = sender.send(found.map(|_| ()));
+                            });
+                        if started.is_ok() {
+                            self.web_languages.php_probe = Some((attempt, outcome));
+                            ctx.request_repaint_after(std::time::Duration::from_millis(100));
                         }
+                    }
+                } else {
+                    self.web_languages.php_resolved = None;
+                    match self.ensure_web_server(&snapshot) {
+                        Ok(_) => {
+                            self.web_languages.last_error.clear();
+                            self.web_languages.failed_for = None;
+                        }
+                        Err(error) => self.web_automatic_failed(attempt, error),
                     }
                 }
             }

@@ -114,6 +114,8 @@ impl IdeApp {
         self.fs_watcher = None;
         self.fs_events = None;
         self.fs_dirty_since = None;
+        self.php_fs_changes.clear();
+        self.php_fs_walk = false;
         self.external_changes.clear();
         if matches!(self.dialog, Dialog::ExternalChange(_)) {
             self.dialog = Dialog::None;
@@ -211,6 +213,16 @@ impl IdeApp {
                             self.magento_gutter.note_fs_event(&event);
                             self.bg.problems.note_source_change();
                             self.fs_dirty_since = Some(now);
+                            let structural = matches!(
+                                event.kind,
+                                notify::EventKind::Create(_)
+                                    | notify::EventKind::Remove(_)
+                                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                                    | notify::EventKind::Any
+                                    | notify::EventKind::Other
+                            );
+                            self.php_fs_changes
+                                .extend(event.paths.iter().map(|path| (path.clone(), structural)));
                             self.project_index.note_project_file(&event.paths);
                             self.project_index.note_fs_event(&event.kind);
                         }
@@ -279,6 +291,7 @@ impl IdeApp {
                 }
             }
         }
+        crate::performance_trace::phase("fs_drain");
         if native_changed || rescan {
             self.cancel_native_skeletons();
         }
@@ -302,7 +315,9 @@ impl IdeApp {
             self.queue_open_file_reconciliation();
             self.refresh_project_files();
             self.fs_dirty_since = Some(now);
+            self.php_fs_walk = true;
         }
+        crate::performance_trace::phase("fs_rescan");
         for path in &touched {
             self.queue_file_watchers(path, true);
         }
@@ -313,6 +328,7 @@ impl IdeApp {
             self.note_history_disk_paths(&touched);
             self.invalidate_analysis_paths(&touched);
         }
+        crate::performance_trace::phase("fs_touched");
         if !history_events.is_empty() {
             let root = self.project.as_ref().map(|project| project.root.as_path());
             if let Err(error) = crate::history_store::record_events(
@@ -323,6 +339,7 @@ impl IdeApp {
                 self.set_status(format!("Local History: {error}"));
             }
         }
+        crate::performance_trace::phase("fs_history");
         if !open_paths.is_empty() {
             for tab_path in self.tabs.iter().filter_map(|t| t.state.path.as_ref()) {
                 if open_paths
@@ -343,7 +360,15 @@ impl IdeApp {
                 project.tree.invalidate_all();
             }
             self.symbol_indexes.files_changed();
-            self.php_index.files_changed();
+            // Only what the burst touched is read again; settings files, the
+            // IDE's own state and other paths outside the index roots start
+            // no refresh at all.
+            let changes = std::mem::take(&mut self.php_fs_changes);
+            if std::mem::take(&mut self.php_fs_walk) {
+                self.php_index.files_changed();
+            } else if !changes.is_empty() {
+                self.php_index.paths_changed(changes);
+            }
             self.after_fs_changes();
             self.reconcile_external_changes();
         }

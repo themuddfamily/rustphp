@@ -185,11 +185,13 @@ impl IdeApp {
                 } else {
                     Arc::new(rustphp_semantic::php::WithoutMeta(source))
                 };
+                crate::performance_trace::phase("before_php_db");
                 let db = Arc::new(PhpDb::new(source));
                 // Eloquent, Doctrine, container and `.rustphp.meta.php` typing.
                 for extension in self.php_framework_extensions() {
                     db.add_extension(extension);
                 }
+                crate::performance_trace::phase("php_db_extensions");
                 let previous =
                     self.php_native
                         .db
@@ -203,6 +205,7 @@ impl IdeApp {
                     // Its caches are large: freed off the UI thread.
                     crate::deferred_drop::drop_in_background(previous);
                 }
+                crate::performance_trace::phase("php_db_adopt");
                 db
             }
         };

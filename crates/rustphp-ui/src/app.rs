@@ -1129,6 +1129,8 @@ pub struct IdeApp {
     coverage_panel: CoveragePanel,
     /// Changed files for Find in Files and coverage, per VCS status snapshot.
     changed_files: changed_files::ChangedFiles,
+    /// The "Changed Files" scope of the scope context, per VCS snapshot.
+    scope_changed: std::sync::Mutex<scope_ui::ScopeChangedFiles>,
     profiler_panel: ProfilerPanel,
     concurrency_panel: ConcurrencyPanel,
     http_panel: HttpPanel,
@@ -1192,6 +1194,12 @@ pub struct IdeApp {
     fs_watcher: Option<notify::RecommendedWatcher>,
     fs_events: Option<crossbeam_channel::Receiver<notify::Result<notify::Event>>>,
     fs_dirty_since: Option<f64>,
+    /// Paths of the pending file-system burst for the PHP index (`true`:
+    /// created, removed or renamed), handed over with the debounced refresh.
+    php_fs_changes: Vec<(PathBuf, bool)>,
+    /// The pending burst cannot be described by paths (events were lost, the
+    /// window was switched back to): the PHP index walks its roots.
+    php_fs_walk: bool,
     /// Paths changed on disk that still need a decision (modified in the editor too).
     external_changes: Vec<PathBuf>,
     /// Raw byte revisions of open files as last loaded, saved or acknowledged.
@@ -1513,6 +1521,7 @@ impl IdeApp {
             services_panel: ServicesPanel::default(),
             coverage_panel: CoveragePanel::default(),
             changed_files: Default::default(),
+            scope_changed: Default::default(),
             profiler_panel: ProfilerPanel::default(),
             concurrency_panel: ConcurrencyPanel::default(),
             http_panel: HttpPanel::default(),
@@ -1566,6 +1575,8 @@ impl IdeApp {
             fs_watcher: None,
             fs_events: None,
             fs_dirty_since: None,
+            php_fs_changes: Vec::new(),
+            php_fs_walk: false,
             external_changes: Vec::new(),
             disk_revisions: Default::default(),
             file_permissions: Default::default(),
@@ -3053,6 +3064,7 @@ impl IdeApp {
                 spell_dictionary_for(self.project.as_ref().map(|project| project.root.as_path()))
             });
             self.php_inspections_tick(i, now, dictionary);
+            crate::performance_trace::phase("php_inspections_tick");
             if !blade {
                 self.php_editor_tick(i, now);
             }
@@ -13816,6 +13828,7 @@ impl eframe::App for IdeApp {
             self.settings.appearance.clock_12_hour,
         );
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
+        crate::performance_trace::phase("start");
         let mut frame_guard = self.bg.freeze.frame();
         if ui.input(|i| {
             i.events.iter().any(|e| {
@@ -13908,13 +13921,17 @@ impl eframe::App for IdeApp {
         // Before shortcuts: modal certificate / master-password prompts own the keyboard.
         self.netsec_tick(&ctx);
         self.layout_frame_start(&ctx);
+        crate::performance_trace::phase("frame_start");
         self.global_shortcuts(ui);
+        crate::performance_trace::phase("global_shortcuts");
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
         self.poll_background(&ctx);
+        crate::performance_trace::phase("poll_background");
         self.poll_data_files(&ctx);
         self.poll_remote_xdebug_snapshot(&ctx);
         self.poll_dotenv_references(&ctx);
+        crate::performance_trace::phase("polls_files");
         self.db_panel.set_database_execution_allowed(
             self.builtin_plugin_enabled("database") && !self.project_safe_mode(),
         );
@@ -13925,11 +13942,15 @@ impl eframe::App for IdeApp {
         if self.db_panel.database_has_owners() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        crate::performance_trace::phase("polls_db");
         self.poll_web_languages(&ctx);
+        crate::performance_trace::phase("web_languages");
         self.poll_diagnostic_export();
         self.poll_ide_capture(&ctx, false);
+        crate::performance_trace::phase("ide_capture");
         self.poll_debug_sessions(&ctx);
         self.poll_debug(&ctx);
+        crate::performance_trace::phase("poll_debug");
         #[cfg(feature = "python")]
         if self
             .debug
@@ -13949,8 +13970,11 @@ impl eframe::App for IdeApp {
             }
         }
         self.poll_composer_completion(&ctx);
+        crate::performance_trace::phase("composer");
         self.poll_failure_notifications(&ctx);
+        crate::performance_trace::phase("polls");
         self.poll_project_index(&ctx);
+        crate::performance_trace::phase("project_index");
         if self.py_console.poll() {
             ctx.request_repaint();
         }
@@ -14004,7 +14028,9 @@ impl eframe::App for IdeApp {
         for tab in &mut self.tabs {
             tab.state.set_todo_settings(&self.settings.todo);
         }
+        crate::performance_trace::phase("polls2");
         self.index_tick(&ctx);
+        crate::performance_trace::phase("index_tick");
         self.updates_tick(&ctx);
         self.settings_sync_tick(&ctx, true);
         if !self.exit_requested {
@@ -14148,7 +14174,9 @@ impl eframe::App for IdeApp {
         }
         let now_t = ctx.input(|i| i.time);
         let previous_fs_dirty = self.fs_dirty_since;
+        crate::performance_trace::phase("ticks");
         self.poll_fs_events(now_t);
+        crate::performance_trace::phase("fs_events");
         self.refresh_project_new_if_changed();
         if self.fs_dirty_since != previous_fs_dirty {
             if let Some(index) = self.active {
@@ -14161,11 +14189,16 @@ impl eframe::App for IdeApp {
         if let Some(target) = self.pending_select_in.take() {
             self.select_in(target, &ctx);
         }
+        crate::performance_trace::phase("fs_followup");
         self.observe_navigation();
+        crate::performance_trace::phase("observe_navigation");
         self.observe_local_history(&ctx);
+        crate::performance_trace::phase("local_history");
         self.project_view_dialog(&ctx);
         self.autoscroll_from_source();
+        crate::performance_trace::phase("navigation");
         self.refresh_git(now);
+        crate::performance_trace::phase("git");
         if self.vcs_status_feeds.any_busy() {
             // Pick up the background status as soon as it is published.
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
@@ -14209,14 +14242,19 @@ impl eframe::App for IdeApp {
         self.poll_runtime_docs();
         self.py_console.configure_output(&self.settings.run_console);
         self.sync_editor_preferences();
+        crate::performance_trace::phase("panels_poll");
         self.sync_analysis(now);
+        crate::performance_trace::phase("sync_analysis");
         // Existing annotation lifecycle owns parsing; lenses only capture a
         // matching cached FileInfo and wait while that lifecycle catches up.
         let mut code_vision = std::mem::take(&mut self.code_vision);
         self.code_vision_tick(&mut code_vision, &ctx);
+        crate::performance_trace::phase("code_vision");
         self.code_vision = code_vision;
         self.gutter_actions_tick(&ctx);
+        crate::performance_trace::phase("gutter_actions");
         self.magento_gutter_tick(&ctx);
+        crate::performance_trace::phase("magento_gutter");
         self.collaboration_tick(&ctx);
         self.collaboration_ui(&ctx);
         self.ai_inline_ui(&ctx);
@@ -14248,8 +14286,10 @@ impl eframe::App for IdeApp {
             self.git_panel.message = text;
             self.set_status("Commit message generated");
         }
+        crate::performance_trace::phase("chrome");
         self.sync_tool_window_maximized();
         self.tool_windows_docks(ui);
+        crate::performance_trace::phase("tool_windows");
         // A maximized docked tool window takes the editor's place.
         let editor_hidden = self.editor_behind_tool_window();
         egui::CentralPanel::default()
@@ -14259,6 +14299,7 @@ impl eframe::App for IdeApp {
                     self.editor_area_for_view_mode(ui);
                 }
             });
+        crate::performance_trace::phase("editor_area");
         self.detached_window(&ctx);
         self.detached_terminal_window(&ctx);
         self.editor_accessibility_ui(&ctx);
@@ -14274,6 +14315,7 @@ impl eframe::App for IdeApp {
         self.poll_directory_comparison(&ctx);
         self.poll_native_skeletons(&ctx);
         self.dialogs(&ctx);
+        crate::performance_trace::phase("popups_dialogs");
         self.php_browser_helper_window(&ctx);
         self.php_proxy_window(&ctx);
         self.interpreter_management_frame(&ctx);
@@ -14341,6 +14383,7 @@ impl eframe::App for IdeApp {
                 self.handle_nav_event(ev, &ctx);
             }
         }
+        crate::performance_trace::phase("sync_search");
         self.nav_popups(&ctx);
         self.launcher_ui(&ctx);
         self.draw_notifications(&ctx);
@@ -14354,6 +14397,7 @@ impl eframe::App for IdeApp {
         self.diagnostics_workspace_ui(&ctx);
         self.debug_log_settings_ui(&ctx);
         self.frame_count += 1;
+        crate::performance_trace::phase("overlays");
         self.poll_php_servers(&ctx);
         self.poll_php_dev_environment_imports();
         self.poll_php_quality();

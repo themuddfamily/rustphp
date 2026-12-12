@@ -416,6 +416,7 @@ impl IdeApp {
             self.project_index.structure_changed = true;
             self.project_index.project_file_changed = true;
             self.fs_dirty_since.get_or_insert(ctx.input(|i| i.time));
+            self.php_fs_walk = true;
         }
         if let Some(rx) = &self.project_index.todos_rx {
             match rx.try_recv() {

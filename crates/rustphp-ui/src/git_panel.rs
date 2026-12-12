@@ -255,6 +255,8 @@ pub struct GitPanel {
     pub unified_preview: bool,
     local_diff: Option<SideBySide>,
     pub entries: Vec<StatusEntry>,
+    /// Counts replacements of `entries` (for caches derived from them).
+    pub entries_revision: u64,
     /// Paths of `entries` at the last refresh (to tell new changes apart).
     seen: HashSet<PathBuf>,
     pub checked: HashSet<PathBuf>,
@@ -288,6 +290,8 @@ pub struct GitPanel {
     pub status_feed: Option<rustphp_vcs::StatusHandle>,
     /// Generation of the feed's snapshot shown in `entries`.
     status_generation: u64,
+    /// The status map of the feed snapshot `entries` came from.
+    status_applied: Option<std::sync::Arc<HashMap<PathBuf, FileStatus>>>,
     /// After the IDE changed the repository: entries are stale until the feed
     /// publishes a snapshot newer than this generation (Commit waits for it).
     status_awaiting: Option<u64>,
@@ -318,6 +322,7 @@ impl Default for GitPanel {
             unified_preview: false,
             local_diff: None,
             entries: Vec::new(),
+            entries_revision: 0,
             seen: HashSet::new(),
             checked: HashSet::new(),
             message: String::new(),
@@ -342,6 +347,7 @@ impl Default for GitPanel {
             git_jobs: GitJobs::default(),
             status_feed: None,
             status_generation: 0,
+            status_applied: None,
             status_awaiting: None,
         }
     }
@@ -529,6 +535,7 @@ impl GitPanel {
             None => {
                 let mut entries = repo.status().unwrap_or_default();
                 entries.sort_by(|a, b| a.path.cmp(&b.path));
+                self.status_applied = None;
                 self.apply_entries(entries);
                 self.refresh_rest(repo, now);
             }
@@ -555,7 +562,17 @@ impl GitPanel {
         let snapshot = feed.snapshot();
         if snapshot.generation != self.status_generation && feed.has_snapshot() {
             self.status_generation = snapshot.generation;
-            self.apply_entries(snapshot.entries.clone());
+            // A refresh that found the same status shares the previous map:
+            // nothing to copy or re-derive (10,000 untracked files otherwise
+            // cost a frame every few seconds).
+            let same = self
+                .status_applied
+                .as_ref()
+                .is_some_and(|applied| std::sync::Arc::ptr_eq(applied, &snapshot.map));
+            if !same {
+                self.status_applied = Some(snapshot.map.clone());
+                self.apply_entries(snapshot.entries.clone());
+            }
         }
         if self
             .status_awaiting
@@ -572,6 +589,7 @@ impl GitPanel {
 
     fn apply_entries(&mut self, entries: Vec<StatusEntry>) {
         self.entries = entries;
+        self.entries_revision += 1;
         // Newly appeared changes default to checked (like PyCharm's default
         // changelist); ones the user unchecked stay unchecked.
         let previous = std::mem::take(&mut self.seen);

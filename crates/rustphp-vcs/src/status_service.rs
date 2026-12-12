@@ -43,7 +43,8 @@ pub fn sync_status_calls_on_current_thread() -> usize {
 pub struct StatusSnapshot {
     /// Changed files, sorted by path.
     pub entries: Vec<StatusEntry>,
-    /// Per-path status including propagated directory status.
+    /// Per-path status including propagated directory status. A refresh
+    /// that found the same entries publishes the previous map again.
     pub map: Arc<HashMap<PathBuf, FileStatus>>,
     /// Current branch (status bar), read with the same refresh.
     pub branch: Option<String>,
@@ -428,6 +429,17 @@ fn run(shared: Arc<Shared>) {
             }
         });
         let elapsed = started.elapsed();
+        // Sorted and mapped before the lock is taken: the UI thread reads
+        // the generation every frame and must not wait for 10,000 paths.
+        // An unchanged status keeps the previous map (the same allocation),
+        // so what is derived from it per snapshot is not derived again.
+        let (mut entries, branch) = computed.unwrap_or_default();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        let map = if base.entries == entries {
+            base.map.clone()
+        } else {
+            Arc::new(status_map_of(&shared.root, &entries))
+        };
 
         let mut state = shared.lock();
         while state.hold && !state.shutdown {
@@ -449,9 +461,6 @@ fn run(shared: Arc<Shared>) {
             shared.published.notify_all();
             continue;
         }
-        let (mut entries, branch) = computed.unwrap_or_default();
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
-        let map = Arc::new(status_map_of(&shared.root, &entries));
         match job {
             Job::Full => {
                 state.stats.full_runs += 1;

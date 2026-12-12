@@ -455,12 +455,36 @@ impl IdeApp {
         } else {
             Arc::new(rustphp_semantic::php::WithoutMeta(source))
         };
+        crate::performance_trace::phase("before_index_db");
         let db = Arc::new(PhpDb::new(source));
         db.set_model_helper_policy(model_helpers);
         for extension in self.php_framework_extensions() {
             db.add_extension(extension);
         }
-        self.php_inspections.db = Some((generation, db.clone()));
+        crate::performance_trace::phase("index_db_extensions");
+        if let Some((_, previous)) = self.php_inspections.db.replace((generation, db.clone())) {
+            // The open buffers' parses and models depend on their text only:
+            // a new index generation keeps them instead of parsing every
+            // unsaved editor again inside this frame. The active editor has
+            // an overlay whether it is saved or not, and gets its current
+            // text set by the caller; a saved background editor is read
+            // from the disk again (it may be what changed).
+            let active = self.active;
+            let open: std::collections::HashSet<&Path> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(i, tab)| {
+                    tab.state.language == Language::Php
+                        && (tab.has_unsaved_changes() || active == Some(*i))
+                })
+                .filter_map(|(_, tab)| tab.state.path.as_deref())
+                .collect();
+            db.adopt_overlays_where(&previous, |path| open.contains(path));
+            // Its caches are large: freed off the UI thread.
+            crate::deferred_drop::drop_in_background(previous);
+        }
+        crate::performance_trace::phase("index_db_adopt");
         Some(db)
     }
 

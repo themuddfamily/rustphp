@@ -377,14 +377,35 @@ impl IdeApp {
                     .is_some_and(|project| crate::php_index::is_php_project(&project.root)));
         if trace_php {
             crate::performance_trace::mode(self.settings.power_save_mode, self.php_index.busy());
-            let files = self.php_index.current().map_or(0, |build| {
-                build
-                    .index
-                    .files()
-                    .iter()
-                    .filter(|file| matches!(file.origin, rustphp_index::php::PhpOrigin::Project))
-                    .count()
-            });
+            // Counted once per index generation (not 100,000 entries on
+            // every traced frame).
+            thread_local! {
+                static PROJECT_FILES: std::cell::Cell<Option<((u64, usize), usize)>> =
+                    const { std::cell::Cell::new(None) };
+            }
+            let key = (
+                self.php_index.generation(),
+                self.php_index
+                    .current()
+                    .map_or(0, |build| Arc::as_ptr(&build) as usize),
+            );
+            let files = match PROJECT_FILES.get() {
+                Some((counted, files)) if counted == key => files,
+                _ => {
+                    let files = self.php_index.current().map_or(0, |build| {
+                        build
+                            .index
+                            .files()
+                            .iter()
+                            .filter(|file| {
+                                matches!(file.origin, rustphp_index::php::PhpOrigin::Project)
+                            })
+                            .count()
+                    });
+                    PROJECT_FILES.set(Some((key, files)));
+                    files
+                }
+            };
             crate::performance_trace::index(
                 self.php_index.busy(),
                 files,
