@@ -153,3 +153,22 @@ becomes the modal layer, and every widget behind it loses the ability to hold fo
 pressed in the File menu: the focus went to the window frame and Alt+1 could not refocus anything until the notice
 expired. The same event ended Orca flat review in run 1. A transient informational notice should be modeless
 (`show_modeless`) and must not take the keyboard. With that change, both items pass in a single run.
+
+## 2026-12-12 — editor as an editable text control
+
+The source editor is now an `entry` (AccessKit MultilineTextInput) that owns its text runs and selection; the
+separate read-only Document child and the per-move caret announcements are gone. Orca 46.1, headless
+(`qa/accessibility/orca_acceptance.sh`, debug build of fix/a11y-editor-edit-control), 65/65 steps, 103 nodes,
+0 unnamed interactive:
+
+- Focus: "Source editor: main.php entry <?php."
+- Up/Down read the line ("function greet(string $name): string"), Left/Right the character ("p"), Ctrl+Left/Right
+  the word passed ("function", "greet"; the modifier has to be held across the caret event, which the step list now does).
+- Ctrl+End (a jump of more than one line): "Line 8, column 1" from the live region, after Orca's own "blank".
+- Typing echoes `e`,`c`,`h`,`o`,`space`,`1`; BackSpace reads the deleted `1`.
+- Leaving the editor (Alt+1) speaks only the tree row (the caret-position description is no longer set).
+- AT-SPI Text on the focused entry: lines `<?php`, `const VALUE = 42;`, words `<?`, `php`, `const`, `VALUE`, `=`, `42`, `;`;
+  flat review reads the source lines.
+
+One earlier attempt failed the Appearance combo name/value steps and passed them on the next two runs (the known
+loaded-machine flake above).
