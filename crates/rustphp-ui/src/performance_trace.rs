@@ -244,9 +244,55 @@ pub(crate) fn completion_drawn(items: usize) {
         }
     }
 }
+thread_local! {
+    /// The phases of the current frame: when the last one ended, and each
+    /// phase's name and duration (see [`phase`]).
+    static PHASES: std::cell::RefCell<(Option<Instant>, Vec<(&'static str, f64)>)> =
+        const { std::cell::RefCell::new((None, Vec::new())) };
+}
+/// Frames at least this long get a `slow_frame` row with their phases.
+const SLOW_FRAME: Duration = Duration::from_millis(25);
+/// Marks the end of a part of the frame (the time since the previous mark, or
+/// since the first mark of the frame, is attributed to `name`). Slow frames
+/// are written with these durations, so a latency miss on a machine without
+/// a profiler (a hosted runner) still names the part of the frame that ran.
+pub(crate) fn phase(name: &'static str) {
+    if !enabled() {
+        return;
+    }
+    PHASES.with(|phases| {
+        let mut phases = phases.borrow_mut();
+        let now = Instant::now();
+        if let Some(last) = phases.0.replace(now) {
+            let ms = now.duration_since(last).as_secs_f64() * 1000.0;
+            phases.1.push((name, ms));
+        }
+    });
+}
 pub(crate) fn frame(duration: Duration, had_input: bool) {
+    let phases = PHASES.with(|phases| {
+        let mut phases = phases.borrow_mut();
+        if let Some(last) = phases.0.take() {
+            phases
+                .1
+                .push(("rest", last.elapsed().as_secs_f64() * 1000.0));
+        }
+        std::mem::take(&mut phases.1)
+    });
     if let Some(sink) = sink() {
         if let Ok(mut sink) = sink.lock() {
+            if duration >= SLOW_FRAME && !phases.is_empty() {
+                let mut by_name = serde_json::Map::new();
+                for (name, ms) in phases.iter().filter(|(_, ms)| *ms >= 1.0) {
+                    let total = by_name.get(*name).and_then(Value::as_f64).unwrap_or(0.0) + ms;
+                    by_name.insert((*name).to_string(), json!((total * 10.0).round() / 10.0));
+                }
+                write(
+                    &mut sink,
+                    "slow_frame",
+                    json!({"ms":duration.as_secs_f64()*1000.0,"input":had_input,"phases":by_name}),
+                );
+            }
             sink.frames += 1;
             if !sink.first_frame {
                 sink.first_frame = true;

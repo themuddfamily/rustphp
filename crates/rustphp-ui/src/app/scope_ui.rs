@@ -686,7 +686,12 @@ mod tests {
             old_path: None,
         };
         app.git_panel.entries = (0..1000)
-            .map(|i| entry(&format!("/p/new/{i}.php"), rustphp_vcs::FileStatus::Untracked))
+            .map(|i| {
+                entry(
+                    &format!("/p/new/{i}.php"),
+                    rustphp_vcs::FileStatus::Untracked,
+                )
+            })
             .chain([entry("/p/ignored.php", rustphp_vcs::FileStatus::Ignored)])
             .collect();
         let rebuilds = |app: &IdeApp| app.scope_changed.lock().unwrap().rebuilds;
