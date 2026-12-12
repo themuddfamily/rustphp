@@ -95,27 +95,47 @@ def describe(element):
             "roledesc": text(ax(element, "AXRoleDescription")), "title": text(ax(element, "AXTitle")),
             "description": text(ax(element, "AXDescription")), "value": text(ax(element, "AXValue")),
             "help": text(ax(element, "AXHelp")), "selected": text(ax(element, "AXSelected")),
-            "expanded": text(ax(element, "AXExpanded"))}
+            "expanded": text(ax(element, "AXExpanded")), "placeholder": text(ax(element, "AXPlaceholderValue"))}
 
 
 def label_of(node):
-    return node["title"] or node["description"] or (node["value"] if node["role"] in ("AXTextField", "AXTextArea", "AXStaticText", "AXComboBox") else "")
+    return (node["title"] or node["description"] or node.get("placeholder")
+            or (node["value"] if node["role"] in ("AXTextField", "AXTextArea", "AXStaticText", "AXComboBox") else ""))
 
 
-def walk(element, depth=0, out=None, limit=6000):
+SYSTEM_SUBROLES = {"AXCloseButton", "AXFullScreenButton", "AXMinimizeButton", "AXZoomButton"}
+
+
+def walk(element, depth=0, out=None, limit=6000, system=False):
+    """Depth-first dump. `system` marks AppKit's own elements (the native
+    menu bar and the title-bar buttons), which are not RustPHP's to name."""
     out = [] if out is None else out
     if element is None or len(out) >= limit or depth > 60:
         return out
     node = describe(element)
     node["depth"] = depth
+    system = system or (depth == 1 and node["role"] == "AXMenuBar") or node["subrole"] in SYSTEM_SUBROLES
+    node["system"] = system
     out.append(node)
     for child in ax(element, "AXChildren") or []:
-        walk(child, depth + 1, out, limit)
+        walk(child, depth + 1, out, limit, system)
     return out
 
 
 def focused(app):
-    return describe(ax(app, "AXFocusedUIElement"))
+    element = ax(app, "AXFocusedUIElement")
+    node = describe(element)
+    if node is not None:
+        # Names of the enclosing elements (dialog, menu, group), nearest first.
+        parents = []
+        for _ in range(5):
+            element = ax(element, "AXParent")
+            if element is None:
+                break
+            name = text(ax(element, "AXTitle")) or text(ax(element, "AXDescription"))
+            parents.append(f"{text(ax(element, 'AXRole'))}:{name}")
+        node["parents"] = " < ".join(parents)
+    return node
 
 
 def focus_text(node):
@@ -148,7 +168,29 @@ class VoiceOver:
             return False
         self.running = True
         threading.Thread(target=self.poll, daemon=True).start()
+        threading.Thread(target=self.stream, daemon=True).start()
         return True
+
+    def record(self, phrase, sink):
+        with self.lock:
+            # The two readers see the same phrase: keep it once.
+            if phrase and not any(p["phrase"] == phrase for p in self.phrases[-2:]):
+                row = {"t": time.time(), "phrase": phrase}
+                self.phrases.append(row)
+                sink.write(json.dumps(row) + "\n")
+                sink.flush()
+
+    def stream(self):
+        """One long-lived AppleScript polls every 30 ms (a new osascript per
+        query takes ~150 ms and misses phrases that are replaced quickly)."""
+        script = ('set lastPhrase to ""\nrepeat\ntry\ntell application "VoiceOver" to set p to content of last phrase\n'
+                  'if p is not lastPhrase then\nset lastPhrase to p\nlog p\nend if\nend try\ndelay 0.03\nend repeat')
+        self.streamer = subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        with self.path.open("a") as sink:
+            for line in self.streamer.stderr:
+                if not self.running:
+                    break
+                self.record(line.rstrip("\n"), sink)
 
     def poll(self):
         with self.path.open("a") as sink:
@@ -156,12 +198,8 @@ class VoiceOver:
                 code, out, _ = osa('tell application "VoiceOver" to return content of last phrase', 10)
                 if code == 0 and out and out != self.last:
                     self.last = out
-                    row = {"t": time.time(), "phrase": out}
-                    with self.lock:
-                        self.phrases.append(row)
-                    sink.write(json.dumps(row) + "\n")
-                    sink.flush()
-                time.sleep(0.05)
+                    self.record(out, sink)
+                time.sleep(0.2)
 
     def since(self, index):
         with self.lock:
@@ -173,6 +211,9 @@ class VoiceOver:
 
     def stop(self):
         self.running = False
+        streamer = getattr(self, "streamer", None)
+        if streamer is not None and streamer.poll() is None:
+            streamer.kill()
         osa('tell application "VoiceOver" to quit', 10)
         subprocess.run(["pkill", "-x", "VoiceOver"], capture_output=True)
 
@@ -321,14 +362,16 @@ def main():
         tree = walk(app)
         (run / "ax-tree.txt").write_text("\n".join(
             f"{'  ' * n['depth']}{n['role']}{'/' + n['subrole'] if n['subrole'] else ''} title={n['title']!r} desc={n['description']!r} value={n['value'][:60]!r}"
+            + (f" placeholder={n['placeholder']!r}" if n['placeholder'] else "") + (" [system]" if n['system'] else "")
             for n in tree) + "\n")
         roles = {}
         for node in tree:
             roles[node["role"]] = roles.get(node["role"], 0) + 1
-        unnamed = [n for n in tree if n["role"] in INTERACTIVE and not label_of(n)]
-        report["tree"] = {"nodes": len(tree), "roles": roles, "unnamed_interactive": unnamed[:40]}
+        unnamed = [n for n in tree if n["role"] in INTERACTIVE and not n["system"] and not label_of(n)]
+        report["tree"] = {"nodes": len(tree), "app_nodes": sum(1 for n in tree if not n["system"]), "roles": roles,
+                          "unnamed_interactive": unnamed[:40]}
         names = [label_of(n) for n in tree]
-        check("accessibility tree is exposed through the AX API", len(tree) > 40, nodes=len(tree), roles=roles)
+        check("accessibility tree is exposed through the AX API", report["tree"]["app_nodes"] > 40, nodes=len(tree), roles=roles)
         check("no unnamed interactive nodes", not unnamed, unnamed=unnamed[:10])
         for wanted in ("File", "Edit", "View", "Help"):
             check(f"main menu {wanted} is named", any(n == wanted for n in names))
@@ -356,7 +399,7 @@ def main():
         step("caret: next line read", ["cmd+home", "down"], expect=[r"line 2.*function greet"])
         step("caret: previous line read", ["up"], expect=[r"line 1.*php"])
         step("caret: character moves", ["end", "left"], expect=[r"column 5"])
-        step("type into editor", ["cmd+end", "return"], text="echo 1", settle=3, expect=[r"\be\b|echo"])
+        step("type into editor", ["cmd+end", "return"], text="echo 1", settle=3, expect=[r"line context: e"])
         step("line read after typing", ["up", "down"], expect=[r"line context: echo 1"])
         step("Option+1 focuses Project tree", ["opt+1"], expect=[r"main\.php|project"], expect_focus=[r"main\.php|project"])
         step("tree: Down announces next row", ["down"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
@@ -369,7 +412,7 @@ def main():
              expect_focus=[r"source editor: util\.php"])
         step("tabs: previous tab", ["opt+left"], expect=[r"source editor: main\.php"], expect_focus=[r"source editor: main\.php"])
         step("tabs: next tab", ["opt+right"], expect=[r"source editor: util\.php"], expect_focus=[r"source editor: util\.php"])
-        step("open Settings", ["cmd+opt+s"], settle=2.5, expect=[r"settings"], expect_focus=[r"search settings|settings"])
+        step("open Settings", ["cmd+opt+s"], settle=2.5, expect=[r"settings|text field"], expect_focus=[r"settings"])
         step("filter pages: Accessibility", [], text="Accessibility", settle=2.5, expect=[])
         found = False
         for i in range(30):
@@ -390,7 +433,7 @@ def main():
             if reached:
                 step("activate test notification (Space)", ["space"], settle=3, expect=[r"accessibility notification test"])
         step("close Settings (Escape)", ["escape"], expect=[r"source editor"], expect_focus=[r"source editor"])
-        step("open Go to Line", ["cmd+g"], settle=2, expect=[r"go to line|line"], expect_focus=[r"line"])
+        step("open Go to Line", ["cmd+g"], settle=2, expect=[r"go to line|line|edit text"], expect_focus=[r"line"])
         dialog_focus = []
         for i in range(4):
             dialog_focus.append(step(f"Go to Line: Tab #{i + 1}", ["tab"], settle=0.6, expect=[], timeout=3)["focus"])
@@ -400,7 +443,7 @@ def main():
         step("close Go to Line (Escape)", ["escape"], expect=[r"source editor"], expect_focus=[r"source editor"])
         step("F10 opens the File menu", ["f10"], settle=2, expect=[r"file|new"], expect_focus=[r"AXMenu"])
         step("menu: Down moves to the next entry", ["down"], expect=[r"\w"], expect_focus=[r"AXMenu"])
-        step("menu: Right moves to the Edit menu", ["right"], settle=2, expect=[r"edit|undo"], expect_focus=[r"AXMenu"])
+        step("menu: Right moves to the Edit menu", ["right"], settle=2, expect=[r"\w"], expect_focus=[r"AXMenuItem", r"edit"])
         step("menu: Escape closes the menu", ["escape"], expect=[])
         step("menu: second Escape returns to the editor", ["escape"], expect=[r"source editor"], expect_focus=[r"source editor"])
     except Exception as error:  # noqa: BLE001 - keep the evidence

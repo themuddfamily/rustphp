@@ -91,7 +91,7 @@ impl egui::plugin::Plugin for AccessibilityPlugin {
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Status);
-            node.set_label(announcement.text.as_str());
+            crate::a11y::set_live_text(node, announcement.text.as_str());
             node.set_live(if announcement.urgent {
                 egui::accesskit::Live::Assertive
             } else {

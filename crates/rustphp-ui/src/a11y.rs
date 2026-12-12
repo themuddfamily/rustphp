@@ -390,6 +390,17 @@ pub fn adopt(ctx: &egui::Context, owner: egui::Id, children: &[egui::Id]) {
     });
 }
 
+/// The text of a live region. The AT-SPI adapter announces a live node when
+/// its name changes; AccessKit's macOS adapter announces the node's *value*
+/// (and nothing for a name-only node), so VoiceOver stayed silent for every
+/// caret, status and notification announcement. macOS gets both.
+pub(crate) fn set_live_text(node: &mut egui::accesskit::Node, text: &str) {
+    node.set_label(text);
+    if cfg!(target_os = "macos") {
+        node.set_value(text);
+    }
+}
+
 /// A stable non-focusable polite live region, linked to its actual owner.
 ///
 /// egui attaches a node it has not seen this pass to its nearest registered
@@ -404,7 +415,7 @@ pub fn announce(ctx: &egui::Context, owner: egui::Id, text: &str) {
     ctx.accesskit_node_builder(owner, |_| ());
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(Role::Status);
-        node.set_label(text);
+        set_live_text(node, text);
         node.set_live(egui::accesskit::Live::Polite);
         node.set_live_atomic();
     });
@@ -550,6 +561,15 @@ fn context_menu_with_key<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_text_carries_a_value_where_the_adapter_announces_values() {
+        let mut node = egui::accesskit::Node::new(Role::Status);
+        set_live_text(&mut node, "Line 2, column 1");
+        assert_eq!(node.label(), Some("Line 2, column 1"));
+        // macOS (VoiceOver) announces the value of a live node, not its name.
+        assert_eq!(node.value().is_some(), cfg!(target_os = "macos"));
+    }
 
     /// Every node has one parent, as the platform adapter requires: a live
     /// region listed under its owner and also under the root made
