@@ -137,6 +137,9 @@ impl Host {
                         || url::Url::parse(&url).is_ok_and(|u| {
                             u.origin() == origin && matches!(u.scheme(), "http" | "https")
                         });
+                    if !allowed {
+                        log::info!("web preview: refused navigation to another origin: {url}");
+                    }
                     let _ = navigation.try_send(if allowed {
                         Event::Navigated(url)
                     } else {

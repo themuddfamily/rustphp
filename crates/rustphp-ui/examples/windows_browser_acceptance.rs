@@ -286,6 +286,14 @@ fn open_and_stop(
         .iter()
         .find(|(path, _)| path.starts_with("/blocked"))
         .map(|(_, head)| head.clone()));
+    out["refusals_logged"] = json!(out["log"]
+        .as_array()
+        .map(|lines| lines
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| line.contains("refused navigation"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);
@@ -387,7 +395,7 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
         "user_data_in_system_dir": data.is_dir(),
         "user_data_beside_exe": beside_exe.exists(),
         "log": std::fs::read_to_string(system.join("log").join("rustphp.log"))
-            .map(|t| t.lines().rev().take(15).map(str::to_string).collect::<Vec<_>>())
+            .map(|t| t.lines().rev().take(40).map(str::to_string).collect::<Vec<_>>())
             .unwrap_or_default(),
     });
     // The page then follows a same-origin link (allowed) and its second page
@@ -409,6 +417,14 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
         .iter()
         .find(|(path, _)| path.starts_with("/blocked"))
         .map(|(_, head)| head.clone()));
+    out["refusals_logged"] = json!(out["log"]
+        .as_array()
+        .map(|lines| lines
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|line| line.contains("refused navigation"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);

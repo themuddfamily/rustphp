@@ -423,7 +423,7 @@ if ($br) {
         Check ($w.loaded -and $w.javascript -and $w.stylesheet) "WebView2 built-in preview in the RustPHP window loaded the page, ran JavaScript, applied CSS ($($w.load_ms) ms, UA: $($w.user_agent)) $($w.error)"
         Check ("$($w.user_agent)" -match 'Edg/') "the built-in preview is the Edge WebView2 engine"
         Check ($w.navigated_same_origin) "WebView2 built-in preview followed a same-origin link to the second page"
-        Check ($w.stayed_after_cross_origin_attempt -and -not $w.cross_origin_requested) "WebView2 built-in preview refused the page's cross-origin navigation (other origin requested: $($w.cross_origin_requested); second page still alive: $($w.stayed_after_cross_origin_attempt)) $($w.cross_origin_request_head)"
+        Check ($w.stayed_after_cross_origin_attempt -and -not $w.cross_origin_requested) "WebView2 built-in preview refused the page's cross-origin navigation (other origin requested: $($w.cross_origin_requested); second page still alive: $($w.stayed_after_cross_origin_attempt)) $($w.cross_origin_request_head) IDE log: $(@($w.refusals_logged) -join ' ; ')"
         Check ($w.user_data_in_system_dir -and -not $w.user_data_beside_exe) "WebView2 keeps its data in RustPHP's system folder, not beside rustphp.exe"
         Check (-not $w.killed_after_timeout) "the RustPHP window closed itself after the check (exit $($w.exit))"
         if (-not $w.loaded) { foreach ($l in @($w.log)) { Note "  log: $l" } }
