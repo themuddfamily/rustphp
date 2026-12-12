@@ -422,7 +422,7 @@ files in this folder.
    writes their `SHA256SUMS`. The updater needs `SHA256SUMS` attached to the release.
    Its `msix-bundle` job produces the unsigned `.msixbundle` for the Store submission
    (see *MSIX (Microsoft Store)*), which is not attached to the GitHub release.
-3. Write the release notes from `packaging/release-notes-template.md` into `CHANGELOG.md`
+3. Write the release notes from `packaging/release-notes-template.md` into `packaging/release-notes.md`
    (`scripts/release-notes.sh X.Y.Z` prints the section for the GitHub release body) and add a
    `<release>` entry to `linux/dev.rustphp.RustPHP.metainfo.xml`.
 4. Build the packages on each platform with the scripts above and upload them, for example

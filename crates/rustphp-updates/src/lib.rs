@@ -5,7 +5,7 @@
 //! API ([`fetch_releases`]), keeps the releases of the chosen [`Channel`], offers the newest
 //! one when it is newer than the running [`Version`] and not ignored ([`update_for`]), and
 //! picks the download for this platform ([`asset_for`]). The automatic check runs at most
-//! once a day ([`schedule`]). What's New shows the CHANGELOG.md section of the running
+//! once a day ([`schedule`]). What's New shows the release notes for the running
 //! version ([`changelog`]). Everything but [`fetch_releases`] is pure and unit-tested.
 
 pub mod changelog;

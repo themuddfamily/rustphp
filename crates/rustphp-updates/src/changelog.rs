@@ -1,4 +1,4 @@
-//! CHANGELOG.md sections ("Keep a Changelog" layout): What's New shows the section of the
+//! Release notes sections ("Keep a Changelog" layout): What's New shows the section of the
 //! running version, and the release workflow attaches the same text to the GitHub release
 //! (`scripts/release-notes.sh` implements the same lookup for CI).
 
@@ -139,14 +139,14 @@ mod tests {
         assert_eq!(notes_for("# Changelog\n", "0.1.0"), None);
     }
 
-    /// Every `## ` heading of CHANGELOG.md must name `Unreleased` or a version, or What's New
+    /// Every `## ` heading in the release notes must name `Unreleased` or a version, or What's New
     /// and the GitHub release notes cannot find its section.
     #[test]
     fn repository_changelog_headings_are_versions() {
-        let log = include_str!("../../../CHANGELOG.md");
+        let log = include_str!("../../../packaging/release-notes.md");
         assert!(
-            log.starts_with("# Changelog"),
-            "CHANGELOG.md starts with '# Changelog'"
+            log.starts_with("# Release notes"),
+            "release-notes.md starts with '# Release notes'"
         );
         let mut in_fence = false;
         for line in log.lines() {
@@ -159,7 +159,7 @@ mod tests {
             let label = heading_label(line).unwrap_or_default();
             assert!(
                 label.eq_ignore_ascii_case("unreleased") || Version::parse(label).is_some(),
-                "CHANGELOG.md heading {line:?} is neither [Unreleased] nor a version"
+                "release-notes.md heading {line:?} is neither [Unreleased] nor a version"
             );
         }
     }

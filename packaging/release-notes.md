@@ -1,4 +1,4 @@
-# Changelog
+# Release notes
 
 All notable changes to RustPHP are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
@@ -8,17 +8,9 @@ All notable changes to RustPHP are listed here. The format follows
 The section of a version becomes the notes of its GitHub release and the *What's New* page
 that the IDE opens once after an update, so write the entries for users. When you release,
 rename `[Unreleased]` to the new version and date, and start a new empty `[Unreleased]`
-section above it (see [packaging/README.md](packaging/README.md#release-checklist)).
+section above it (see the [release checklist](README.md#release-checklist)).
 
 ## [Unreleased]
-
-### Changed
-
-- RustPHP is forked from RustPy (a PyCharm-like Python IDE) at 52d68af3 and renamed: the
-  `rustphp` binary, the `rustphp` configuration directory and `.rustphp` project folders.
-  RustPy's configuration directory is never read; to bring RustPy settings over, export them
-  in RustPy (File › Manage IDE Settings › Export Settings) and import that file in RustPHP.
-  The entries below were written for RustPy and still describe its Python features.
 
 ### Added
 

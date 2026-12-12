@@ -1,5 +1,5 @@
 <!--
-  RustPHP release notes template. Copy the section below into CHANGELOG.md under a
+  RustPHP release notes template. Copy the section below into packaging/release-notes.md under a
   "## [X.Y.Z] - YYYY-MM-DD" heading (or "## [X.Y.Z-eap.N]" for an Early Access build), fill it
   in and delete empty headings. `scripts/release-notes.sh X.Y.Z` prints that section for the
   GitHub release body, and the IDE's Help › What's New shows the same text. Also add a

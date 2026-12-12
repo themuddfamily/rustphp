@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the release notes of a version from CHANGELOG.md: the Markdown under its
+# Prints the release notes of a version from the Markdown under its
 # "## [X.Y.Z]" heading (also "## X.Y.Z" or "## vX.Y.Z", with or without " - date") up to the
 # next "## " heading, without trailing link definitions. Falls back to the section of the
 # release a pre-release leads to (0.3.0 for 0.3.0-eap.1), then to "## [Unreleased]". The IDE's
@@ -7,7 +7,7 @@
 #
 # Usage: scripts/release-notes.sh VERSION [CHANGELOG]
 #   VERSION    e.g. 0.2.0, v0.2.0 or 0.3.0-eap.1
-#   CHANGELOG  default: CHANGELOG.md in the repository root
+#   CHANGELOG  default: packaging/release-notes.md
 # Exits with status 1 (printing a pointer to the changelog) when no section has notes.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ fi
 (($# >= 1 && $# <= 2)) || { usage >&2; exit 2; }
 VERSION="${1#v}"
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-CHANGELOG="${2:-$ROOT/CHANGELOG.md}"
+CHANGELOG="${2:-$ROOT/packaging/release-notes.md}"
 [[ -f $CHANGELOG ]] || { echo "release-notes: $CHANGELOG not found" >&2; exit 2; }
 
 # section LABEL: prints the section whose heading label is LABEL (case-insensitive for
@@ -73,5 +73,5 @@ for c in "${candidates[@]}"; do
     exit 0
   fi
 done
-echo "See CHANGELOG.md for the changes in this release."
+echo "See the release notes in $CHANGELOG for the changes in this release."
 exit 1

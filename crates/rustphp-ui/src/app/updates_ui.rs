@@ -28,8 +28,8 @@ fn store_managed_updates() -> bool {
     })
 }
 
-/// CHANGELOG.md of this build: What's New shows the section of the running version.
-const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
+/// What's New shows the release notes for the running version.
+const CHANGELOG: &str = include_str!("../../../../packaging/release-notes.md");
 
 /// State of update checks, their windows and What's New.
 #[derive(Default)]
@@ -148,7 +148,7 @@ fn calm_message(e: &FetchError) -> String {
     m
 }
 
-/// Release notes of the running version for What's New, from the CHANGELOG.md of this build.
+/// Release notes of the running version for What's New.
 fn whats_new_markdown(changelog: &str, version: &str, releases_page: &str) -> String {
     match rustphp_updates::changelog::notes_for(changelog, version) {
         Some((label, notes)) if label.eq_ignore_ascii_case("unreleased") => format!("*This is a development build. These are the changes since the last release.*\n\n{notes}"),
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(whats_new_markdown(log, "0.2.0", "https://r"), "- Updates");
         assert!(whats_new_markdown(log, "0.3.0", "https://r").ends_with("\n\n- Next"));
         assert!(whats_new_markdown("# Changelog\n", "0.3.0", "https://r").contains("https://r"));
-        // The CHANGELOG.md embedded in this build has notes for this version.
+        // The release notes embedded in this build cover this version.
         assert!(
             rustphp_updates::changelog::notes_for(CHANGELOG, rustphp_updates::CURRENT_VERSION)
                 .is_some()
