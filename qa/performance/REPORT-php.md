@@ -22,6 +22,14 @@ Functional checks (watcher, Power Save, Invalidate Caches, indexing, virtualizat
 A per-frame clone and sort of every changed file (375–425 ms frames with 10,000 untracked files on Windows) was found
 and fixed. Not measured: real Windows hardware, hardware GPU, macOS.
 
+Follow-up (branch `fix/win-index-publish-hitch`, run 49007549389): the index was republished ~10 times per `memory100k`
+run for the IDE's own settings writes and a re-index of one file took 10–14 s. Watcher paths are now refreshed
+directly, unchanged refreshes publish nothing, snapshots share their file entries and the cache is saved by a separate
+task: 3 publications per run, one changed file re-indexed in 0.44–0.67 s (100k) / 40–87 ms (10k), `memory100k` popup p95
+67–68 ms (was up to 108), typing p95 8.3 ms in one run and 21.5 ms in the other (was 23.5–42.7), peak working set
+528–539 MB. `native10k`: typing 5.6–7.9 ms in two runs, 16.2 ms in the third. The remaining slow typing frames are
+spent drawing the editor area and are not diagnosed yet.
+
 ## macOS 2026-12-12 (GitHub-hosted macos-15 VM, software GL — indicative)
 
 `scripts/qa/macos-perf-a11y/perf_macos.py` runs the same workload, input script and evaluator on

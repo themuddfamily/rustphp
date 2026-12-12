@@ -70,6 +70,47 @@ snapshot / set of modified buffers. With the workload still inside the checkout 
 number of changed files (scope context, Git panel), so a repository with 10,000 untracked files remains over the
 typing target on Windows. The evidence runs above keep the workload outside any repository, as on Linux.
 
+### Finding 3 (fixed, branch `fix/win-index-publish-hitch`): index republished ~10 times per run, re-index of one file 10–14 s
+
+Run 48992491973 (`memory100k`) rebuilt the PHP index about ten times. The triggers were the IDE's own writes
+(`config\settings.json`, `.rustphp\workspace.json`, `.rustphp\tasks.json`): every watcher burst started a full walk of
+the roots (2.5 s with nothing scanned; 10–14 s with one file scanned, 8–11 s of it the synchronous cache save) and
+every result was published as a new generation, after which the UI thread dropped and rebuilt its derived state.
+
+Fixes (unit tests in `rustphp-index`, `rustphp-ui::php_index`, `rustphp-vcs`):
+
+- Watcher paths are refreshed directly (`PhpIndex::update_paths`); paths no root lists start no job; a walk that
+  finds nothing changed publishes nothing; the cache is saved by a separate hidden task (`3c6b6f56d`, `8328980c7`).
+- Index snapshots share their file entries (`Arc<PhpFile>`), so a refresh copies pointers, not 100,000 files
+  (`a5bd01c8b`); the subtype graph is built in the refresh job, the active editor's parse survives a new generation
+  and the old semantic database is freed off the UI thread (`d4602454f`, `f13d7248c`).
+- VCS status: an unchanged refresh keeps the previous map (built outside the lock the UI reads every frame); the Git
+  panel, the changed-files lists and the scope context are not re-derived for it (`d4602454f`, `b5e4869d5`).
+- The automatic PHP language-server start resolved its command line (a `PATH` walk) on the UI thread, again every
+  30 s while no server is installed: 50–300 ms of a frame on Linux. Now resolved on a background thread (`28a56cefc`).
+- `slow_frame` trace rows name the part of the frame that ran (`adb2575bd` and later trace commits).
+
+Run 49007549389 (commit `28a56cefc`, same runner type, AMD EPYC 9V74, standard plan + cancellation runs):
+
+| Check | Before (48989054584 / 48992491973) | After (49007549389) |
+|---|---|---|
+| Index publications per `memory100k` run | ~10 | 3 (initial, 2 × one changed file) |
+| Re-index after one changed file, 100k | 10–14 s | 0.44–0.67 s (2.4 s once, while the initial save ran) |
+| Re-index after one changed file, 10k | – | 40–87 ms |
+| `memory100k` typing p95 | 23.5–42.7 ms | 8.3 ms ✔, 21.5 ms ✘ (cancellation run 7.9 ms ✔) |
+| `memory100k` popup p95 | 68–108 ms | 67.1 / 68.0 ms ✔ |
+| `memory100k` peak working set | – | 528–539 MB |
+| `native10k` typing p95 | – | 7.9, 5.6 ms ✔, 16.2 ms ✘ |
+| `native10k` popup p95 | – | 55–62 ms ✔ |
+
+Still missing: one of two `memory100k` runs and one of three `native10k` runs are over the typing target. The slow
+typing frames there (3 of 56–57, 16–39 ms; 64 and 38 ms in the passing run) no longer coincide with an index
+publication: their `slow_frame` rows attribute the time to drawing the editor area (`editor_area` 22–93 ms), not yet
+diagnosed. Not measured on Windows after these fixes: the workload inside the checkout (10,000 untracked files).
+On Linux (2 pinned CPUs, llvmpipe) `native10k` inside a Git repository went from 24 to 5 slow frames per run (the
+13–20 ms `git` / `sync_search` frames on every status refresh are gone), typing p95 5.3–12.5 ms; `memory100k`
+typing p95 6.6 ms, popup p95 74 ms, peak 625 MB (793–850 MB before).
+
 ### Not covered
 Hardware GPU, real hardware, the `million` stage (not a GUI stage; unchanged code), shared indexes, freeze-detector
 fixture.
