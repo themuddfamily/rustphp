@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Generate declaration-only supplemental stubs from official PHP extension docs.
+
+Usage: php-manual-stubs.py DOC_EXTENSIONS_CHECKOUT OUTPUT_DIRECTORY
+No network access or third-party Python modules are required. Existing extension
+folders are skipped so higher-fidelity runtime stubs take precedence. Documentation
+is incomplete: overloads use the first documented signature; unresolved entities,
+non-native types and defaults are deliberately conservative. These are indexer
+inputs, not executable implementations or promises of complete extension coverage.
+"""
+import argparse
+import collections
+import json
+import re
+import subprocess
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+SOURCE = 'https://github.com/php/doc-extensions'
+PIN = 'ee9166267b0e0313b1ccddc97f50065f26f44136'
+IDENT = re.compile(r'^[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]*$')
+NAME = re.compile(r'^\\?[A-Za-z_][A-Za-z_0-9\\]*$')
+
+
+def text(node):
+    return ''.join(node.itertext()).strip() if node is not None else ''
+
+
+def xml(path):
+    raw = path.read_text(encoding='utf-8')
+    # Keep predefined/numeric XML entities, remove documentation cross references.
+    raw = re.sub(r'&([A-Za-z_][\w.:-]*);', lambda m: m[0] if m[1] in
+                 {'amp', 'lt', 'gt', 'apos', 'quot'} else '', raw)
+    root = ET.fromstring(raw)
+    for node in root.iter():
+        node.tag = node.tag.rsplit('}', 1)[-1]
+    return root
+
+
+def typename(node):
+    if node is None:
+        return ''
+    nested = node.findall('type')
+    value = '|'.join(typename(n) for n in nested) if nested else text(node)
+    value = {'integer': 'int', 'boolean': 'bool', 'double': 'float'}.get(value, value)
+    parts = value.split('|')
+    if not all(NAME.fullmatch(p) for p in parts) or any(p in
+            {'resource', 'number', 'numeric', 'scalar', 'callback'} for p in parts):
+        return ''
+    if 'mixed' in parts:
+        return 'mixed'
+    return '|'.join(p if p in {'int', 'float', 'string', 'bool', 'array', 'object',
+                   'mixed', 'void', 'never', 'null', 'false', 'true', 'callable',
+                   'iterable', 'self', 'static', 'parent'} else '\\' + p.lstrip('\\')
+                   for p in parts)
+
+
+def signature(node):
+    name = text(node.find('methodname')).replace('->', '::')
+    if not name or not all(NAME.fullmatch(p) for p in name.split('::')):
+        return None
+    params = []
+    seen = set()
+    for index, param in enumerate(node.findall('methodparam')):
+        parameter = param.find('parameter')
+        raw = text(parameter).lstrip('$')
+        variadic = '...' in raw or (parameter is not None and parameter.get('role') == 'variadic')
+        raw = raw.replace('...', '')
+        if not IDENT.fullmatch(raw):
+            raw = 'arg' + str(index + 1)
+        if raw in seen:
+            raw += str(index + 1)
+        seen.add(raw)
+        typ = typename(param.find('type'))
+        ref = '&' if parameter is not None and parameter.get('role') == 'reference' else ''
+        default = text(param.find('initializer'))
+        optional = param.get('choice') == 'opt' or bool(default)
+        # A documented optional default may be symbolic or prose. Null is a safe
+        # indexing placeholder; retain the exact documented value in PHPDoc.
+        if optional and not variadic:
+            if typ and typ not in {'mixed', 'null'} and 'null' not in typ.split('|'):
+                typ += '|null'
+        rendered = (typ + ' ' if typ else '') + ref + ('...' if variadic else '') + '$' + raw
+        if optional and not variadic:
+            rendered += ' = null'
+        params.append(rendered)
+    modifiers = [text(n) for n in node.findall('modifier')]
+    ret = typename(node.find('type'))
+    if name.split('::')[-1].lower() in {'__construct', '__destruct'}:
+        ret = ''
+    prefix = ('public ' + ('static ' if 'static' in modifiers else '')) if '::' in name else ''
+    return name, prefix + 'function ' + name.split('::')[-1] + '(' + ', '.join(params) + ')' + (': ' + ret if ret else '') + ' {}'
+
+
+def generate(source, output):
+    revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+    if revision != PIN:
+        raise SystemExit(f'Expected php/doc-extensions {PIN}, got {revision}; update the reviewed pin explicitly')
+    counts = {}
+    errors = []
+    for extension in sorted((source / 'reference').iterdir()):
+        if not extension.is_dir() or (output / extension.name).exists():
+            continue
+        functions, classes = {}, collections.defaultdict(dict)
+        for path in sorted(extension.rglob('*.xml')):
+            try:
+                root = xml(path)
+            except ET.ParseError as exc:
+                errors.append({'file': str(path.relative_to(source)), 'error': str(exc)})
+                continue
+            for synopsis in root.iter('classsynopsis'):
+                cls = text(synopsis.find('./ooclass/classname'))
+                if NAME.fullmatch(cls):
+                    classes[cls]
+            for synopsis in root.iter('methodsynopsis'):
+                result = signature(synopsis)
+                if result is None:
+                    continue
+                name, declaration = result
+                item = (declaration, path.relative_to(source).as_posix())
+                if '::' in name:
+                    cls, method = name.rsplit('::', 1)
+                    classes[cls].setdefault(method.lower(), item)
+                else:
+                    functions.setdefault(name.lower(), item)
+        if not functions and not classes:
+            continue
+        lines = ['<?php', '// Derived from PHP Documentation Group documentation (CC-BY-3.0-or-later).',
+                 '// See PHP_MANUAL_PROVENANCE.json and LICENSE-PHP-MANUAL.']
+        namespaces = collections.defaultdict(list)
+        for cls, methods in sorted(classes.items()):
+            namespace, _, short = cls.lstrip('\\').rpartition('\\')
+            body = ['class ' + short + ' {']
+            for declaration, path in methods.values():
+                body.extend(['    /** @see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */', '    ' + declaration])
+            body.append('}')
+            namespaces[namespace].extend(body)
+        for name, (declaration, path) in sorted(functions.items()):
+            namespace, _, short = name.rpartition('\\')
+            namespaces[namespace].extend(['/** @see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */', declaration.replace('function ' + name + '(', 'function ' + short + '(')])
+        for namespace, body in sorted(namespaces.items()):
+            lines.extend(['namespace ' + namespace + ' {' if namespace else 'namespace {', *body, '}'])
+        target = output / extension.name / (extension.name + '.php')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        counts[extension.name] = {'functions': len(functions), 'classes': len(classes),
+                                  'methods': sum(map(len, classes.values()))}
+    output.mkdir(parents=True, exist_ok=True)
+    provenance = {'source': SOURCE, 'commit': revision, 'license': 'CC-BY-3.0-or-later',
+                  'attribution': 'PHP Documentation Group', 'generator': 'scripts/php-manual-stubs.py',
+                  'changes': 'DocBook API synopses transformed into declaration-only PHP; first overload retained; optional defaults normalized to null; prose and unresolved entities omitted.',
+                  'limitations': 'Documented APIs only; constants, aliases without synopses, inheritance, interface kinds, and undocumented APIs are not reconstructed.',
+                  'extensions': counts, 'unparsed_files': errors}
+    (output / 'PHP_MANUAL_PROVENANCE.json').write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n')
+    (output / 'LICENSE-PHP-MANUAL').write_text('PHP extension documentation-derived declarations\nCopyright PHP Documentation Group.\nLicensed under Creative Commons Attribution 3.0 or later.\nhttps://creativecommons.org/licenses/by/3.0/\nSource: ' + SOURCE + '/tree/' + PIN + '\n\nOriginal legal notice (bookinfo.xml):\n' + (source / 'bookinfo.xml').read_text() + '\n')
+    print(json.dumps({'extensions': len(counts), 'counts': counts, 'unparsed_files': len(errors)}, sort_keys=True))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    generate(args.source, args.output)
