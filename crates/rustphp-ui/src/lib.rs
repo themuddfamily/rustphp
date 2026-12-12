@@ -112,7 +112,9 @@ mod ui_snapshot;
 // Public for the Windows acceptance helper (examples/windows_browser_acceptance.rs).
 #[doc(hidden)]
 pub mod web_browser_workspace;
-mod web_preview_host;
+// Public for the macOS acceptance helper (examples/macos_browser_acceptance.rs).
+#[doc(hidden)]
+pub mod web_preview_host;
 #[doc(hidden)]
 pub mod web_preview_server;
 

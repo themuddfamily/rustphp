@@ -33,3 +33,9 @@ tempfile.workspace = true
 [[test]]
 name = "vcs"
 path = "tests/vcs/main.rs"
+
+# macOS has no system OpenSSL (libssh2 needs one; HTTPS uses Secure Transport). Linking
+# Homebrew's would make RustPHP.app start only on Macs with Homebrew's openssl@3, and
+# cannot produce the universal binary: build it into the binary instead.
+[target.'cfg(target_os = "macos")'.dependencies]
+git2 = { workspace = true, features = ["vendored-openssl"] }

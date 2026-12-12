@@ -16,6 +16,8 @@
 # Contents/PkgInfo, Contents/Info.plist (bundle id, version from Cargo.toml,
 # CFBundleIconFile=rustphp, document types for .php, .phtml, .blade.php, .twig and
 # composer.json so that Finder's "Open With" lists RustPHP) and
+# Contents/Frameworks (every non-system library the binary loads, such as the unixODBC
+# driver manager, so the app starts on a Mac without Homebrew) and
 # Contents/Resources/rustphp.icns: the committed packaging/macos/rustphp.icns (rendered by
 # packaging/generate-icons.py), or else rendered from the SVG with rsvg-convert, magick or
 # qlmanage plus sips and iconutil.
@@ -28,6 +30,9 @@
 #   BUNDLE_ID          CFBundleIdentifier (default: dev.rustphp.RustPHP)
 #   CODESIGN_IDENTITY  "Developer ID Application: ..." signs the app (hardened runtime) and
 #                      the .dmg; without it the app is ad-hoc signed
+#   RUSTPHP_MACOS_DYLIB_DIR  output of packaging/macos/build-unixodbc.sh: its libraries are
+#                      bundled in Contents/Frameworks (with their licences) instead of the
+#                      ones at the paths recorded by the linker (Homebrew)
 #   NOTARY_PROFILE     `xcrun notarytool store-credentials` profile; notarizes and staples
 #                      the .dmg (needs CODESIGN_IDENTITY)
 set -euo pipefail
@@ -95,7 +100,7 @@ if ((UNIVERSAL)); then
   lipo -create -output "$BIN" \
     "$TARGET_DIR/aarch64-apple-darwin/release/rustphp" \
     "$TARGET_DIR/x86_64-apple-darwin/release/rustphp"
-  lipo -verify_arch arm64 x86_64 "$BIN" || die "lipo did not produce an arm64 + x86_64 binary"
+  lipo "$BIN" -verify_arch arm64 x86_64 || die "lipo did not produce an arm64 + x86_64 binary"
   echo "Universal binary: $(lipo -archs "$BIN")"
   ARCH=universal
 else
@@ -136,6 +141,75 @@ exec "$contents/MacOS/rustphp" "$@"
 LAUNCHER
 chmod 755 "$APP/Contents/bin/rustphp"
 cp "$APP/Contents/bin/rustphp" "$APP/Contents/bin/pstorm"
+
+# --- 2b. bundled dynamic libraries -------------------------------------------
+# Every library outside macOS itself that the binary (or a bundled library) loads is copied
+# into Contents/Frameworks and loaded from there, so the app does not need Homebrew on the
+# user's Mac. Libraries are searched in RUSTPHP_MACOS_DYLIB_DIR/lib (the output of
+# build-unixodbc.sh, whose licenses folder is bundled too), then at their recorded path.
+external_dylibs() { # $1: Mach-O file; prints the non-system libraries it loads
+  otool -L "$1" | awk '/^[[:space:]]/ { print $1 }' | sort -u | while IFS= read -r dep; do
+    case "$dep" in
+      /usr/lib/*|/System/*|@executable_path/*) ;;
+      *) [[ $(basename -- "$dep") == "$(basename -- "$1")" ]] || echo "$dep" ;;
+    esac
+  done
+}
+bundle_dylibs() {
+  local frameworks="$APP/Contents/Frameworks" queue=("$APP/Contents/MacOS/rustphp") file dep name source want
+  want="$(lipo -archs "$APP/Contents/MacOS/rustphp")"
+  while ((${#queue[@]})); do
+    file="${queue[0]}"; queue=("${queue[@]:1}")
+    while IFS= read -r dep; do
+      [[ -n $dep ]] || continue
+      name="$(basename -- "$dep")"
+      if [[ ! -f $frameworks/$name ]]; then
+        source=""
+        if [[ -n ${RUSTPHP_MACOS_DYLIB_DIR:-} && -f $RUSTPHP_MACOS_DYLIB_DIR/lib/$name ]]; then
+          source="$RUSTPHP_MACOS_DYLIB_DIR/lib/$name"
+        elif [[ $dep == /* && -f $dep ]]; then
+          source="$dep"
+          echo "build-app: note: bundling $dep (not from RUSTPHP_MACOS_DYLIB_DIR; add its licence yourself)" >&2
+        else
+          die "cannot find $dep (loaded by $(basename -- "$file")); set RUSTPHP_MACOS_DYLIB_DIR"
+        fi
+        for arch in $want; do
+          lipo "$source" -verify_arch "$arch" 2>/dev/null \
+            || die "$source has no $arch code (the binary is: $want); build it with packaging/macos/build-unixodbc.sh --universal"
+        done
+        mkdir -p "$frameworks"
+        cp -L "$source" "$frameworks/$name"
+        chmod 644 "$frameworks/$name"
+        install_name_tool -id "@executable_path/../Frameworks/$name" "$frameworks/$name"
+        queue+=("$frameworks/$name")
+      fi
+      install_name_tool -change "$dep" "@executable_path/../Frameworks/$name" "$file"
+    done < <(external_dylibs "$file")
+  done
+  if [[ -d $frameworks ]]; then
+    echo "Bundled libraries: $(ls "$frameworks" | tr '\n' ' ')"
+    if [[ -n ${RUSTPHP_MACOS_DYLIB_DIR:-} && -d $RUSTPHP_MACOS_DYLIB_DIR/licenses ]]; then
+      mkdir -p "$APP/Contents/Resources/licenses"
+      cp "$RUSTPHP_MACOS_DYLIB_DIR"/licenses/* "$APP/Contents/Resources/licenses/"
+    fi
+  fi
+}
+if command -v otool >/dev/null 2>&1 && command -v install_name_tool >/dev/null 2>&1; then
+  bundle_dylibs
+  # OpenSSL is built into the macOS binary (git2's vendored-openssl): ship its licence.
+  if [[ ! -f $APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt ]]; then
+    for licence in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/openssl-src-*/openssl/LICENSE.txt; do
+      if [[ -f $licence ]]; then
+        mkdir -p "$APP/Contents/Resources/licenses"
+        cp "$licence" "$APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt"
+      fi
+    done
+  fi
+  [[ -f $APP/Contents/Resources/licenses/OpenSSL-LICENSE.txt ]] \
+    || echo "build-app: note: OpenSSL licence not found in the cargo registry; add Contents/Resources/licenses/OpenSSL-LICENSE.txt" >&2
+else
+  echo "build-app: note: otool/install_name_tool not found (not macOS?); libraries are not bundled" >&2
+fi
 
 # --- 3. icon ----------------------------------------------------------------
 make_icns() { # $1: output .icns
@@ -296,10 +370,21 @@ fi
 
 # --- 5. signing -------------------------------------------------------------
 if command -v codesign >/dev/null 2>&1; then
+  # Nested code first: the bundled libraries were changed by install_name_tool.
+  NESTED=()
+  if [[ -d $APP/Contents/Frameworks ]]; then
+    while IFS= read -r nested; do NESTED+=("$nested"); done < <(find "$APP/Contents/Frameworks" -type f -name '*.dylib')
+  fi
   if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
+    for nested in ${NESTED[@]+"${NESTED[@]}"}; do
+      codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$nested"
+    done
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
   else
     # Ad-hoc signature: Apple Silicon refuses to run unsigned code.
+    for nested in ${NESTED[@]+"${NESTED[@]}"}; do
+      codesign --force --sign - "$nested"
+    done
     codesign --force --sign - "$APP"
   fi
 else
