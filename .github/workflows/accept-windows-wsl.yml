@@ -39,7 +39,10 @@ jobs:
       - name: Provision PHP and Xdebug in the distribution
         shell: wsl-bash {0}
         run: |
-          bash "$(wslpath -u '${{ github.workspace }}')/scripts/qa/windows-wsl/provision-distribution.sh" 2>&1 | tee /tmp/provision.log
+          # The Windows checkout may carry CRLF line endings.
+          tr -d '\r' < "$(wslpath -u '${{ github.workspace }}')/scripts/qa/windows-wsl/provision-distribution.sh" > /tmp/provision.sh
+          bash /tmp/provision.sh > /tmp/provision.log 2>&1 || { cat /tmp/provision.log; exit 1; }
+          cat /tmp/provision.log
       # Build before opening the listener so compile time is not part of the session.
       - name: Build the gated test executable
         run: cargo test --locked -p rustphp-ui --lib --no-run
