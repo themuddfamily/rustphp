@@ -42,7 +42,9 @@ def apply(source, members):
             text = prefix + "#[\\Since('8.0')]\n" + text[declaration.start():]
             changed.append(name)
         if symbol in ('utf8_encode', 'utf8_decode'):
-            annotation = "#[\\RustPHP\\Stub\\Deprecated(reason: 'Use mb_convert_encoding instead', replacement: 'mb_convert_encoding', since: '8.2')]\n"
+            target, origin = ('UTF-8', 'ISO-8859-1') if symbol == 'utf8_encode' else ('ISO-8859-1', 'UTF-8')
+            replacement = f"mb_convert_encoding(%parameter0%, '{target}', '{origin}')"
+            annotation = f'#[\\RustPHP\\Stub\\Deprecated(replacement: "{replacement}", since: \'8.2\')]\n' 
             text = re.sub(r'(?m)^function ' + symbol + r'\(', lambda match: annotation + match[0], text)
             changed.append(name)
         members[name] = text.encode()
