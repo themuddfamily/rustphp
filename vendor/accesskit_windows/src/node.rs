@@ -558,7 +558,22 @@ impl NodeWrapper<'_> {
 
     // RustPHP patch: keyboard shortcuts and expand/collapse state (see RUSTPHP-PATCH.md).
     fn accelerator_key(&self) -> Option<&str> {
-        self.0.data().keyboard_shortcut()
+        // UIA's accelerator key activates the element: commands only. A
+        // shortcut on a container or a row (such as the key that opens its
+        // context menu) would be spoken on every focus move.
+        match self.0.role() {
+            Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::Button
+            | Role::DefaultButton
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Tab
+            | Role::Link => self.0.data().keyboard_shortcut(),
+            _ => None,
+        }
     }
 
     fn access_key(&self) -> Option<&str> {
