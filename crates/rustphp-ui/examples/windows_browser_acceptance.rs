@@ -286,14 +286,12 @@ fn open_and_stop(
         .iter()
         .find(|(path, _)| path.starts_with("/blocked"))
         .map(|(_, head)| head.clone()));
-    out["refusals_logged"] = json!(out["log"]
-        .as_array()
-        .map(|lines| lines
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|line| line.contains("refused navigation"))
-            .map(str::to_string)
-            .collect::<Vec<_>>()));
+    out["refusals_logged"] = json!(out["log"].as_array().map(|lines| lines
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| line.contains("refused navigation"))
+        .map(str::to_string)
+        .collect::<Vec<_>>()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);
@@ -417,14 +415,12 @@ fn webview2(exe: &Path, work: &Path, beacon: u16, seen: &Seen) -> Value {
         .iter()
         .find(|(path, _)| path.starts_with("/blocked"))
         .map(|(_, head)| head.clone()));
-    out["refusals_logged"] = json!(out["log"]
-        .as_array()
-        .map(|lines| lines
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|line| line.contains("refused navigation"))
-            .map(str::to_string)
-            .collect::<Vec<_>>()));
+    out["refusals_logged"] = json!(out["log"].as_array().map(|lines| lines
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| line.contains("refused navigation"))
+        .map(str::to_string)
+        .collect::<Vec<_>>()));
     if let Some((path, agent)) = &hit {
         out["request"] = json!(path);
         out["user_agent"] = json!(agent);

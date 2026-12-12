@@ -104,8 +104,8 @@ pub fn attach_parent_console() {
                     && GetFileType(handle) != FILE_TYPE_UNKNOWN;
                 valid.then_some(handle)
             };
-            let saved = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
-                .map(|id| (id, usable(id)));
+            let saved =
+                [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|id| (id, usable(id)));
             if saved[1].1.is_some() && saved[2].1.is_some() {
                 return;
             }

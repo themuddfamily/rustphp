@@ -113,6 +113,7 @@ mod bookmark_shortcuts_connected_tests;
 mod bottom_dock;
 mod branch_workspace;
 mod breadcrumbs_ui;
+mod changed_files;
 mod choice_popup;
 mod chrome_ui;
 mod cli_requests;
@@ -131,7 +132,6 @@ mod console_exec;
 mod conversion_ui;
 mod copy_reference_paths;
 mod copyright_ui;
-mod changed_files;
 mod coverage_ui;
 mod csv_table;
 #[cfg(test)]

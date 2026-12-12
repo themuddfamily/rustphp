@@ -86,7 +86,10 @@ impl IdeApp {
             .filter(|tab| tab.state.doc.is_modified())
             .filter_map(|tab| tab.state.path.clone())
             .collect();
-        let status = self.project.as_ref().map(|project| &project.tree.vcs_status);
+        let status = self
+            .project
+            .as_ref()
+            .map(|project| &project.tree.vcs_status);
         self.changed_files.refresh(status, modified);
     }
 
