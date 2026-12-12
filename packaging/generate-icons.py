@@ -72,6 +72,30 @@ def save_png(image: Image.Image, path: Path) -> None:
     print(f"{path.relative_to(ROOT)}: {image.width}x{image.height}")
 
 
+def add_small_icns_entries() -> None:
+    """Adds the 16 px and 32 px entries (icp4, icp5) that Pillow's ICNS writer leaves out.
+
+    Pillow stores those pixel sizes only as the Retina variants of 16 pt and 32 pt
+    (ic11, ic12 are written from 32 px and 64 px images), so `iconutil` finds no
+    16x16 image. The PNG bytes are the hicolor icons of the same size.
+    """
+    data = ICNS.read_bytes()
+    entries, at = [], 8
+    while at < len(data):
+        kind = data[at:at + 4]
+        size = int.from_bytes(data[at + 4:at + 8], "big")
+        if kind not in (b"TOC ", b"icp4", b"icp5"):
+            entries.append((kind, data[at + 8:at + size]))
+        at += size
+    small = [(kind, (HICOLOR / f"{n}x{n}/apps/rustphp.png").read_bytes())
+             for kind, n in ((b"icp4", 16), (b"icp5", 32))]
+    entries = small + entries
+    toc = b"".join(kind + (len(body) + 8).to_bytes(4, "big") for kind, body in entries)
+    body = b"TOC " + (len(toc) + 8).to_bytes(4, "big") + toc
+    body += b"".join(kind + (len(b) + 8).to_bytes(4, "big") + b for kind, b in entries)
+    ICNS.write_bytes(b"icns" + (len(body) + 8).to_bytes(4, "big") + body)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="only verify the icons exist")
@@ -91,6 +115,7 @@ def main() -> int:
     print(f"{ICO.relative_to(ROOT)}: {', '.join(map(str, ICO_SIZES))}")
     ICNS.parent.mkdir(parents=True, exist_ok=True)
     logo.save(ICNS, append_images=[sized(logo, n) for n in ICNS_SIZES[:-1]])
+    add_small_icns_entries()
     print(f"{ICNS.relative_to(ROOT)}: {', '.join(map(str, ICNS_SIZES))}")
 
     spec = importlib.util.spec_from_file_location("msix_assets", MSIX)

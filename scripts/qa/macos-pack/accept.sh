@@ -194,8 +194,15 @@ echo "$windows" > "$OUT/launch-windows.txt"
 open -a "$APP" "$DOCS/second.php" >>"$OUT/commands.log" 2>&1 && pass "open document: open -a RustPHP second.php" || fail "open document: open -a RustPHP second.php"
 sleep 10
 shot "open-document-screen.png"
-count="$(pgrep -f "$APP/Contents/MacOS/rustphp" | wc -l | tr -d ' ')"
-expect_eq "open document: handled by the running instance" "$count" "1"
+# The running instance takes the document: the first process is still there and no second
+# window appeared (helper processes of the IDE share its executable path, so they are
+# listed for the record, not counted). The opened tab is checked on the screenshot.
+ps -axo pid,ppid,command | grep "[C]ontents/MacOS/rustphp" > "$OUT/open-document-processes.txt"
+kill -0 "${PID:-0}" 2>/dev/null && pass "open document: the first instance is still running" || fail "open document: the first instance is still running"
+others="$(awk -v pid="${PID:-0}" '$1 != pid && $2 != pid { n++ } END { print n + 0 }' "$OUT/open-document-processes.txt")"
+expect_eq "open document: no second instance (processes that are not the first one or its children)" "$others" "0"
+windows="$(osascript -l JavaScript "$HERE/windows_of.js" "${PID:-0}" 2>>"$OUT/commands.log")"
+expect_eq "open document: still one window" "$(echo "$windows" | wc -w | tr -d ' ')" "1"
 if [[ -n $PID ]]; then
   kill -TERM "$PID" 2>/dev/null
   for _ in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
@@ -205,6 +212,12 @@ ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i rustphp > "$OUT/
 expect_eq "launch: no crash report" "$(wc -l < "$OUT/crash-reports.txt" | tr -d ' ')" "0"
 
 # --- 10. Web Browsers and Preview --------------------------------------------------
+# The runner's Chrome, Firefox and Edge come from Homebrew casks and still carry the
+# download quarantine: their first start waits in Gatekeeper's "downloaded from the
+# Internet" dialog. Confirm it once, as a user would (Safari is part of macOS).
+for app in "Google Chrome" Firefox "Microsoft Edge"; do
+  [[ -d /Applications/$app.app ]] && sudo -n xattr -dr com.apple.quarantine "/Applications/$app.app" >>"$OUT/commands.log" 2>&1
+done
 "$PROBE" --work "$OUT/host-probe" --host-probe > "$OUT/host-probe.json" 2> "$OUT/host-probe.log"
 cp "$OUT/host-probe/host-probe-screen.png" "$OUT/host-probe-screen.png" 2>/dev/null
 "$PROBE" --work "$OUT/browsers" --gui "$BIN" > "$OUT/browsers.json" 2> "$OUT/browsers.log"
