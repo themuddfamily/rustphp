@@ -84,7 +84,8 @@ FONT_SUFFIXES = ('.ttf', '.otf', '.ttc', '.woff', '.woff2')
 # provenance members are the stubs' notices.
 STUBS_PARENT = 'crates/rustphp-index'
 ARCHIVE_NOTICE_PREFIXES = ('LICENSE', 'LICENCE', 'NOTICE', 'COPYING', 'THIRD_PARTY_REVISION',
-                           'PHP_MANUAL_PROVENANCE', 'PHP_FIRST_PARTY_PROVENANCE')
+                           'PHP_MANUAL_PROVENANCE', 'PHP_FIRST_PARTY_PROVENANCE',
+                           'PHP_HISTORICAL_PROVENANCE', 'RUSTPHP_CORE_DOCS_PROVENANCE')
 
 HEADER = """RustPHP — bundled third-party resource notices
 ============================================
