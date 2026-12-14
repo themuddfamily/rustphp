@@ -270,8 +270,8 @@ Partner Center › the app › *Product management › Product identity*:
 Each can also be set without editing the file through `RUSTPHP_MSIX_IDENTITY_NAME`,
 `RUSTPHP_MSIX_PUBLISHER`, `RUSTPHP_MSIX_PUBLISHER_DISPLAY_NAME` and
 `RUSTPHP_MSIX_DISPLAY_NAME` (for example as CI variables). The package version is the
-`Cargo.toml` version as four parts with the last one 0 (`0.1.0` → `0.1.0.0`), which the
-Store requires; every submission needs a higher version than the last one.
+`Cargo.toml` version as four parts with the last one 0 and the major raised by one,
+because the Store rejects a leading 0 (`0.1.0` → `1.1.0.0`); every submission needs a higher version than the last one.
 
 **Building on Linux/WSL** from the cargo-xwin cross builds:
 

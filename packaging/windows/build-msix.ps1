@@ -57,6 +57,9 @@ foreach ($l in Get-Content (Join-Path $Root "Cargo.toml")) {
 }
 if (-not $Version) { throw "No [workspace.package] version in Cargo.toml" }
 $parts = @((($Version -split '[-+]')[0] -split '\.') + @('0', '0', '0'))[0..2]
+# The Store does not accept a package version whose first part is 0, so the package
+# major is the Cargo major + 1 (0.1.0 -> 1.1.0.0, 1.0.0 -> 2.0.0.0): always increasing.
+$parts[0] = [string]([int]$parts[0] + 1)
 $MsixVersion = "$($parts -join '.').0"
 
 $Identity = @{}

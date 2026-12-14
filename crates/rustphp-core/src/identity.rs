@@ -347,6 +347,6 @@ mod tests {
         assert!(wxs.contains("UPGRADECODE=\"F1F533A1-AFA3-4A00-9383-6475058107D9\""));
         assert!(iss.contains("APPID={{51BF4178-916E-4112-97A6-4F82CB481F92}"));
         let msix = repo("packaging/windows/msix/identity.env");
-        assert!(msix.contains("IDENTITY_NAME=RustPHP.") && !msix.contains("RustPy"));
+        assert!(msix.contains("IDENTITY_NAME=themuddfamily.RustPHP\n") && !msix.contains("RustPy"));
     }
 }

@@ -64,7 +64,8 @@ fi
 cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' "$root/Cargo.toml" | head -n1)"
 base="${cargo_version%%[-+]*}"
 IFS=. read -r v1 v2 v3 <<<"$base"
-msix_version="${v1:-0}.${v2:-0}.${v3:-0}.0"
+# Store packages may not start with 0: package major = Cargo major + 1 (0.1.0 -> 1.1.0.0).
+msix_version="$(( ${v1:-0} + 1 )).${v2:-0}.${v3:-0}.0"
 
 # --- identity (placeholders until Partner Center) ---
 declare -A id=()
