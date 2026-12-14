@@ -549,7 +549,7 @@ if ($msix) {
         $types = @($m.SelectNodes("//*[local-name()='FileType']") | ForEach-Object InnerText)
         $id = $m.Package.Identity
         $ok = -not $signed -and ($types -contains '.php') -and ($types -contains '.phtml') -and ($types -contains '.twig') -and ($types -contains '.json') -and -not ($types -contains '.py')
-        Add-Result 'msix-store-package' '93, 809' $ok "$($storeMsix.Name): unsigned for Store upload ($(-not $signed)); identity $($id.Name) / $($id.Publisher) $($id.Version) $($id.ProcessorArchitecture) (placeholders until the Partner Center identity exists); file types: $($types -join ' ')"
+        Add-Result 'msix-store-package' '93, 809' $ok "$($storeMsix.Name): unsigned for Store upload ($(-not $signed)); identity $($id.Name) / $($id.Publisher) $($id.Version) $($id.ProcessorArchitecture); file types: $($types -join ' ')"
     }
 } else { Add-Result 'msix-install' '93, 808, 809' $false 'no test-signed MSIX in the pack' }
 
