@@ -37,14 +37,24 @@ RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
 
 ## December 15 implementation awaiting verification
 
-The v2 runtime bundle includes extension summaries, constants and class relationships.
-Quick Documentation now combines member and class availability. Crash drafts use the
-existing GitHub issue endpoint with explicit user action. The editor borrows keymaps
-and blame lines while drawing, and macOS Settings announces page selections.
+The v3 PHP runtime bundle covers 175 groups including Brotli, Zstandard and
+OpenTelemetry. Manual-derived constants use placeholder values. Quick Documentation
+combines member and class availability and shows alternate signatures. The index
+uses the first signature. See [PHP help](docs/help/php.md) for coverage limits.
 
-The next platform checks include the manual Windows Arm64 MSIX workflow, Windows
-performance with `perf_only=native10k-untracked`, VoiceOver Settings selection and
-macOS signing with a Developer ID. These changes have no new platform results yet.
+The updater shares the product identity and default feed with the rest of the IDE.
+Crash drafts require user action. The editor borrows keymaps, blame lines and cache
+keys and reuses PHP test discovery. No new latency measurements are available.
+
+- Run Windows packaging acceptance before adding Mesa as described in
+  [WINDOWS.md](WINDOWS.md). Inspect `results/warp` for adapter traces and screenshots.
+  Forced mode exercises Direct3D 12 WARP. Automatic retry needs a machine on which
+  OpenGL startup fails. Also run the native Arm64 MSIX workflow and Windows
+  performance with `perf_only=native10k-untracked`.
+- Check VoiceOver Settings announcements and selection with the default editor.
+  Repeat with `native_editor_text=true` to probe caret tracking and typed echo.
+  The experimental editor is opt-in via `RUSTPHP_MACOS_NATIVE_EDITOR_TEXT=1`.
+  Keep the default until native speech and editing behavior are confirmed.
 
 ## Remaining work
 
@@ -53,7 +63,7 @@ macOS signing with a Developer ID. These changes have no new platform results ye
   Store package 1.1.0.0 was install-verified and submitted by the owner on December 14.
   Certification is pending; do not describe the Store identity as a placeholder.
 - Distribution: macOS Developer ID signing/notarization and real-hardware acceptance;
-  Windows Arm acceptance and software-rendering fallback without an OpenGL 2.0 driver.
+  Windows Arm acceptance and verification of software fallback without OpenGL 2.0.
 - Performance: Windows typing tails on the software renderer, the Windows 10k-untracked
   files case, macOS cancellation samples and popup misses, and real Windows/Mac hardware
   and GPU acceptance. See [qa/performance/REPORT-php.md](qa/performance/REPORT-php.md).
