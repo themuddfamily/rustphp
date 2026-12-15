@@ -761,10 +761,49 @@ pub fn availability(db: &PhpDb, location: &Location) -> Option<String> {
     let root = parse.syntax_node();
     let token = significant_token_at(&root, location.range.start())?;
     let decl = token.parent_ancestors().find(is_declaration)?;
-    declaration_availability(&decl)
+    let mut bounds = availability_bounds(&decl);
+    // A member cannot exist outside the lifetime of its declaring class,
+    // even when the member's own stub has no PHPDoc or version attributes.
+    if let Some(class) = decl.ancestors().skip(1).find_map(ClassLike::cast) {
+        let (from, to, until) = availability_bounds(class.syntax());
+        merge_version(&mut bounds.0, from, true);
+        merge_version(&mut bounds.1, to, false);
+        merge_version(&mut bounds.2, until, false);
+    }
+    render_availability(bounds)
 }
 
+fn merge_version(current: &mut Option<String>, incoming: Option<String>, latest: bool) {
+    let Some(incoming) = incoming else { return };
+    let parts = |version: &str| {
+        version
+            .split('.')
+            .map(|part| part.parse::<u32>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    let replace = current.as_ref().is_none_or(|value| {
+        let mut left = parts(&incoming);
+        let mut right = parts(value);
+        let len = left.len().max(right.len());
+        left.resize(len, 0);
+        right.resize(len, 0);
+        if latest {
+            left > right
+        } else {
+            left < right
+        }
+    });
+    if replace {
+        *current = Some(incoming);
+    }
+}
+
+#[cfg(test)]
 fn declaration_availability(decl: &PhpSyntaxNode) -> Option<String> {
+    render_availability(availability_bounds(decl))
+}
+
+fn availability_bounds(decl: &PhpSyntaxNode) -> (Option<String>, Option<String>, Option<String>) {
     let mut from = None;
     let mut to = None;
     let mut until = None;
@@ -825,7 +864,16 @@ fn declaration_availability(decl: &PhpSyntaxNode) -> Option<String> {
             }
         }
     }
-    if let Some(until) = until {
+    (from, to, until)
+}
+
+fn render_availability(
+    (from, to, until): (Option<String>, Option<String>, Option<String>),
+) -> Option<String> {
+    // Prefer an inclusive upper bound only when it precedes the exclusive one.
+    let mut earliest = until.clone();
+    merge_version(&mut earliest, to.clone(), false);
+    if let Some(until) = until.filter(|value| earliest.as_ref() == Some(value)) {
         return Some(match from {
             Some(from) => format!("**PHP:** {from} – before {until}"),
             None => format!("**PHP:** before {until}"),
@@ -985,6 +1033,53 @@ function doc_version() {}
             declaration_availability(&declarations[1]).as_deref(),
             Some("**PHP:** 7.4+")
         );
+    }
+
+    #[test]
+    fn members_intersect_their_declaring_class_availability() {
+        let db = PhpDb::new(Arc::new(MemorySource::new()));
+        let text = r"<?php
+#[\Since('8.1')]
+#[\Until('8.4')]
+class RuntimeFeature {
+    public function undocumented(): void {}
+    #[\Since('8.2')]
+    public function newer(): void {}
+    #[\Since('8.0')]
+    public int $older;
+    #[\Until('8.3')]
+    public const EARLIER = 1;
+    /** @since 8.0 */
+    public function legacy(): void {}
+}
+#[\Since('8.1')]
+class InclusiveFeature {
+    #[\Until('8.4')]
+    #[\RustPHP\Stub\PhpVersion(to: '8.2')]
+    public function inclusive(): void {}
+}
+function unrelated(): void {}
+";
+        let path = Path::new("/p/stubs/runtime.php");
+        db.set_overlay(path, text);
+        for (name, expected) in [
+            ("undocumented", Some("**PHP:** 8.1 – before 8.4")),
+            ("newer", Some("**PHP:** 8.2 – before 8.4")),
+            ("older", Some("**PHP:** 8.1 – before 8.4")),
+            ("EARLIER", Some("**PHP:** 8.1 – before 8.3")),
+            ("legacy", Some("**PHP:** 8.1 – before 8.4")),
+            ("inclusive", Some("**PHP:** 8.1 – 8.2")),
+            ("unrelated", None),
+        ] {
+            let location = Location {
+                path: path.into(),
+                range: rustphp_core::TextRange::at(
+                    TextSize::new(text.find(name).unwrap() as u32),
+                    TextSize::new(name.len() as u32),
+                ),
+            };
+            assert_eq!(availability(&db, &location).as_deref(), expected, "{name}");
+        }
     }
 
     #[test]
