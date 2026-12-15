@@ -411,21 +411,32 @@ pub fn php_gutter_targets(root: &Path, path: &Path, text: &str) -> Vec<(usize, G
     }
     if out.is_empty() {
         let tests = rustphp_test::php::discover_pest(text, &rel);
-        let mut groups: Vec<String> = Vec::new();
+        // Preserve the existing textual describe-line lookup, but scan the
+        // document once rather than once per distinct (possibly nested) group.
+        let grouped = tests
+            .iter()
+            .any(|test| test.id[rel.len() + 2..].contains("::"));
+        let describe_lines: Vec<_> = if grouped {
+            text.lines()
+                .enumerate()
+                .filter(|(_, line)| line.contains("describe("))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut groups = std::collections::HashSet::new();
         for test in &tests {
             // A `describe` group's ▶ runs everything inside it (first test's line - its own line is not known).
             let parts: Vec<&str> = test.id[rel.len() + 2..].split("::").collect();
             let mut prefix = rel.clone();
             for group in &parts[..parts.len().saturating_sub(1)] {
                 prefix = format!("{prefix}::{group}");
-                if !groups.contains(&prefix) {
-                    groups.push(prefix.clone());
-                    if let Some(line) = text
-                        .lines()
-                        .position(|line| line.contains("describe(") && line.contains(group))
+                if groups.insert(prefix.clone()) {
+                    if let Some((line, _)) =
+                        describe_lines.iter().find(|(_, line)| line.contains(group))
                     {
                         out.push((
-                            line,
+                            *line,
                             GutterTarget::Test {
                                 id: prefix.clone(),
                                 name: group.to_string(),
@@ -567,7 +578,13 @@ pub fn context_config(root: &Path, path: &Path, text: &str, caret_line0: usize) 
         if let Some((_, id)) = tests.iter().rev().find(|(line, _)| *line <= caret_line0) {
             return php_test_config(root, path, text, id);
         }
-        return file_config(root, path, text);
+        // Discovery already tells us whether this is a test file. Repeating
+        // file_config here lexed scripts and the area before the first test twice.
+        return if tests.is_empty() {
+            php_config(root, path)
+        } else {
+            php_test_config(root, path, text, &relative(root, path))
+        };
     }
     #[cfg(not(feature = "python"))]
     return file_config(root, path, text);
@@ -1454,5 +1471,54 @@ mod context_action_tests {
         let source = "text = '''\nif __name__ == '__main__':\n    not_python()\n'''\n\nif __name__ == '__main__':\n    print(1)\n";
         let targets = gutter_targets(root, &path, source);
         assert_eq!(targets, vec![(5, GutterTarget::Script)]);
+    }
+}
+
+#[cfg(test)]
+mod php_gutter_reuse_tests {
+    use super::*;
+
+    #[test]
+    fn nested_pest_groups_keep_ordered_unique_gutters_and_full_ids() {
+        let root = Path::new("/project");
+        let path = root.join("tests/Feature.php");
+        let source = "<?php\ndescribe('outer', function () {\n    describe('inner', function () {\n        it('first', fn () => true);\n        it('second', fn () => true);\n    });\n    describe('sibling', function () {\n        test('third', fn () => true);\n    });\n});\n";
+        let got: Vec<_> = php_gutter_targets(root, &path, source)
+            .into_iter()
+            .map(|(line, target)| match target {
+                GutterTarget::Test { id, .. } => (line, id),
+                other => panic!("unexpected target: {other:?}"),
+            })
+            .collect();
+        let rel = "tests/Feature.php";
+        assert_eq!(
+            got,
+            vec![
+                (1, format!("{rel}::outer")),
+                (2, format!("{rel}::outer::inner")),
+                (3, format!("{rel}::outer::inner::it first")),
+                (4, format!("{rel}::outer::inner::it second")),
+                (6, format!("{rel}::outer::sibling")),
+                (7, format!("{rel}::outer::sibling::third")),
+            ]
+        );
+    }
+
+    #[test]
+    fn caret_before_tests_runs_whole_file_and_script_uses_in_memory_source() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Feature.php");
+        // No file is written: context targets must follow unsaved document text.
+        let source = "<?php\n\nit('first', fn () => true);\n";
+        assert_eq!(
+            context_config(root.path(), &path, source, 0),
+            file_config(root.path(), &path, source)
+        );
+        assert_eq!(
+            context_config(root.path(), &path, "<?php echo 1;\n", 0),
+            php_config(root.path(), &path)
+        );
+        let target = context_config(root.path(), &path, source, 2);
+        assert_eq!(target.type_options.unwrap().target, "Feature.php::it first");
     }
 }

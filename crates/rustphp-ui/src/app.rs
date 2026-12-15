@@ -2734,26 +2734,35 @@ impl IdeApp {
             let root = self
                 .project
                 .as_ref()
-                .map(|p| p.root.clone())
-                .unwrap_or_default();
+                .map(|p| p.root.as_path())
+                .unwrap_or_else(|| Path::new(""));
             let state = &mut self.tabs[i].state;
-            let key = (
-                state.doc.identity(),
-                state.doc.version(),
-                state.path.clone(),
-            );
-            if let Some((document, version, path, cached_root, lines)) = &state.php_run_lines {
-                if (*document, *version, path) == (key.0, key.1, &key.2) && *cached_root == root {
+            let document = state.doc.identity();
+            let version = state.doc.version();
+            if let Some((cached_document, cached_version, path, cached_root, lines)) =
+                &state.php_run_lines
+            {
+                if *cached_document == document
+                    && *cached_version == version
+                    && *path == state.path
+                    && cached_root == root
+                {
                     return lines.clone();
                 }
             }
-            let path = state.path.clone().unwrap_or_default();
+            let path = state.path.as_deref().unwrap_or_else(|| Path::new(""));
             let lines: Vec<usize> =
-                crate::run_context::php_gutter_targets(&root, &path, &state.doc.text())
+                crate::run_context::php_gutter_targets(root, path, &state.doc.text())
                     .into_iter()
                     .map(|(line, _)| line)
                     .collect();
-            state.php_run_lines = Some((key.0, key.1, key.2, root, lines.clone()));
+            state.php_run_lines = Some((
+                document,
+                version,
+                state.path.clone(),
+                root.to_path_buf(),
+                lines.clone(),
+            ));
             return lines;
         }
         if tab.state.language != Language::Python
