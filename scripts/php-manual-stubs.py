@@ -92,6 +92,37 @@ def signature(node):
     return name, prefix + 'function ' + name.split('::')[-1] + '(' + ', '.join(params) + ')' + (': ' + ret if ret else '') + ' {}'
 
 
+def class_declaration(node):
+    """Read only direct DocBook relationships, never nested member synopses."""
+    kind = 'interface' if node.get('class') == 'interface' else 'class'
+    owners = node.findall('oointerface' if kind == 'interface' else 'ooclass')
+    if not owners:
+        return None
+    name = text(owners[0].find('classname' if kind == 'class' else 'interfacename'))
+    if not NAME.fullmatch(name):
+        return None
+    name = name.lstrip('\\')
+
+    def names(nodes, tag):
+        result = []
+        for owner in nodes:
+            value = text(owner.find(tag))
+            if NAME.fullmatch(value):
+                value = value.lstrip('\\')
+                if value.lower() != name.lower() and value.lower() not in {n.lower() for n in result}:
+                    result.append(value)
+        return result
+
+    parents = names(owners[1:], 'classname' if kind == 'class' else 'interfacename')
+    interfaces = names(node.findall('oointerface'), 'interfacename') if kind == 'class' else []
+    declaration = kind + ' ' + name.rsplit('\\', 1)[-1]
+    if parents:
+        declaration += ' extends ' + ', '.join('\\' + p for p in (parents[:1] if kind == 'class' else parents))
+    if interfaces:
+        declaration += ' implements ' + ', '.join('\\' + i for i in interfaces)
+    return name, kind, declaration
+
+
 def generate(source, output):
     revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if revision != PIN:
@@ -102,6 +133,7 @@ def generate(source, output):
         if not extension.is_dir() or (output / extension.name).exists():
             continue
         functions, classes = {}, collections.defaultdict(dict)
+        declarations = {}
         for path in sorted(extension.rglob('*.xml')):
             try:
                 root = xml(path)
@@ -109,9 +141,11 @@ def generate(source, output):
                 errors.append({'file': str(path.relative_to(source)), 'error': str(exc)})
                 continue
             for synopsis in root.iter('classsynopsis'):
-                cls = text(synopsis.find('./ooclass/classname'))
-                if NAME.fullmatch(cls):
+                declaration = class_declaration(synopsis)
+                if declaration is not None:
+                    cls, kind, header = declaration
                     classes[cls]
+                    declarations.setdefault(cls, (kind, header))
             for synopsis in root.iter('methodsynopsis'):
                 result = signature(synopsis)
                 if result is None:
@@ -120,6 +154,7 @@ def generate(source, output):
                 item = (declaration, path.relative_to(source).as_posix())
                 if '::' in name:
                     cls, method = name.rsplit('::', 1)
+                    cls = cls.lstrip('\\')
                     classes[cls].setdefault(method.lower(), item)
                 else:
                     functions.setdefault(name.lower(), item)
@@ -130,8 +165,11 @@ def generate(source, output):
         namespaces = collections.defaultdict(list)
         for cls, methods in sorted(classes.items()):
             namespace, _, short = cls.lstrip('\\').rpartition('\\')
-            body = ['class ' + short + ' {']
+            kind, header = declarations.get(cls, ('class', 'class ' + short))
+            body = [header + ' {']
             for declaration, path in methods.values():
+                if kind == 'interface':
+                    declaration = declaration.removesuffix(' {}') + ';'
                 body.extend(['    /** @see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */', '    ' + declaration])
             body.append('}')
             namespaces[namespace].extend(body)
@@ -148,8 +186,8 @@ def generate(source, output):
     output.mkdir(parents=True, exist_ok=True)
     provenance = {'source': SOURCE, 'commit': revision, 'license': 'CC-BY-3.0-or-later',
                   'attribution': 'PHP Documentation Group', 'generator': 'scripts/php-manual-stubs.py',
-                  'changes': 'DocBook API synopses transformed into declaration-only PHP; first overload retained; optional defaults normalized to null; prose and unresolved entities omitted.',
-                  'limitations': 'Documented APIs only; constants, aliases without synopses, inheritance, interface kinds, and undocumented APIs are not reconstructed.',
+                  'changes': 'DocBook API synopses transformed into declaration-only PHP; first overload retained; optional defaults normalized to null; documented class/interface inheritance retained; prose and unresolved entities omitted.',
+                  'limitations': 'Documented APIs only; constants, aliases without synopses, relationships expressed only through unresolved entities, and undocumented APIs are not reconstructed.',
                   'extensions': counts, 'unparsed_files': errors}
     (output / 'PHP_MANUAL_PROVENANCE.json').write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n')
     (output / 'LICENSE-PHP-MANUAL').write_text('PHP extension documentation-derived declarations\nCopyright PHP Documentation Group.\nLicensed under Creative Commons Attribution 3.0 or later.\nhttps://creativecommons.org/licenses/by/3.0/\nSource: ' + SOURCE + '/tree/' + PIN + '\n\nOriginal legal notice (bookinfo.xml):\n' + (source / 'bookinfo.xml').read_text() + '\n')
