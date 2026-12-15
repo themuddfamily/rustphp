@@ -14,7 +14,7 @@ on:
         required: false
         default: 'perf,nvda'
       perf_only:
-        description: Performance run labels or stages (empty runs the whole plan)
+        description: Run labels/stages; native10k-untracked runs three 10k-untracked Git cases (empty runs all)
         required: false
         default: ''
       perf_cpus:
@@ -121,9 +121,11 @@ jobs:
           # (inside it, every generated file is an untracked file of this repository).
           $work = Join-Path $env:RUNNER_TEMP 'rustphp-accept\perf'
           if ('${{ inputs.perf_in_checkout }}' -eq 'true') { $work = Join-Path (Get-Location) 'out\perf-work' }
-          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output $work --cpus '${{ inputs.perf_cpus }}' @extra
+          python scripts/qa/windows-perf-a11y/perf_windows.py --binary target/release/rustphp.exe --output $work --cpus '${{ inputs.perf_cpus }}' --strict @extra
+          $code = $LASTEXITCODE
           Copy-Item -Recurse $work out/perf
           if (Test-Path out/perf/summary.md) { Get-Content out/perf/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+          exit $code
       - name: NVDA portable copy
         if: always() && contains(inputs.suites, 'nvda')
         shell: pwsh
