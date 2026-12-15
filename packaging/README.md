@@ -1,8 +1,9 @@
 # Packaging and distribution
 
 How to turn the workspace into installable release artifacts (roadmap §8, "Cross-platform
-builds"). Every artifact takes its version from `[workspace.package] version` in the root
-`Cargo.toml`, so bump it there before tagging a release. Where the IDE keeps settings, logs
+builds"). Every artifact derives its version from `[workspace.package] version` in the root
+`Cargo.toml`, so bump it there before tagging a release. MSIX package versions raise
+the Cargo major by one and append a fourth component of zero (see below). Where the IDE keeps settings, logs
 and per-project files is described in
 [docs/configuration-directories.md](../docs/configuration-directories.md).
 
@@ -41,7 +42,7 @@ packaging/
 │   ├── build.ps1           release build, icon, portable zip and installer
 │   ├── rustphp.wxs          WiX v4/v5 MSI source (per user, feature tree)
 │   ├── build-msi.ps1       MSI build (needs WiX and WixToolset.UI.wixext)
-│   ├── msix/               MSIX manifest template, identity placeholders, logos (Assets/)
+│   ├── msix/               MSIX manifest template, Partner Center identity, logos (Assets/)
 │   ├── build-msix.sh       MSIX from cross-built exes with makemsix; test signing with osslsigncode
 │   └── build-msix.ps1      MSIX and .msixbundle with makeappx; test signing with signtool
 └── macos/
@@ -256,9 +257,11 @@ The Store build is a full-trust desktop package (`runFullTrust`, entry point
 `packaging/linux/rustphp.svg` by `msix/generate-assets.py` (only unqualified sizes; scale
 and `targetsize` variants would need a `resources.pri` from makepri.exe).
 
-**Identity placeholders.** `packaging/windows/msix/identity.env` holds placeholder values
-until the Partner Center account exists. After reserving the app name, copy them from
-Partner Center › the app › *Product management › Product identity*:
+**Store identity.** `packaging/windows/msix/identity.env` holds the Partner Center
+identity set on 2026-12-14: package name `themuddfamily.RustPHP`, publisher
+`CN=D6E05300-26F7-4142-ABF4-0B06050B88E5`, publisher display name `themuddfamily`
+and reserved app name `RustPHP`. These values come from Partner Center › the app ›
+*Product management › Product identity*:
 
 | identity.env | Manifest | Partner Center field |
 |---|---|---|
@@ -306,8 +309,12 @@ whose subject is exactly the manifest `Publisher`, sign a `*-test-signed.msix` c
 store) before `Add-AppxPackage`; `qa/windows/run-msix-acceptance.ps1` does this and removes
 it again.
 
-**Submission steps** (once the account exists): reserve the name; fill in
-`identity.env`; build the x64 and arm64 packages and the `.msixbundle` (or upload both
+**Submission status (2026-12-14).** Package `1.1.0.0` was built and install-verified
+with the Partner Center identity on windows-2025 (run `49273022260`). The owner
+submitted it for Store certification; the result is pending.
+
+**Submission steps for subsequent releases:** keep `identity.env` aligned with the
+reserved product; build the x64 and arm64 packages and the `.msixbundle` (or upload both
 `.msix` files); run the Windows App Certification Kit on a Windows PC
 (`appcert.exe test -appxpackagepath <bundle> -reportoutputpath report.xml`); create a
 submission, upload the bundle under *Packages*, declare the `runFullTrust` restricted
@@ -425,11 +432,11 @@ and file types.
 | Application id (Flatpak, AppStream, macOS bundle id, Snap `common-id`) | `dev.rustphp.RustPHP` |
 | Window class (X11 `WM_CLASS`, Wayland `app_id`, `StartupWMClass`) | `rustphp` (`$FLATPAK_ID` inside the Flatpak) |
 | Launchers | `rustphp`, plus `pstorm` (common PHP-IDE launcher name) in every package |
-| MSIX identity | placeholders in `windows/msix/identity.env` until the Partner Center reservation |
+| MSIX identity | Partner Center identity `themuddfamily.RustPHP` in `windows/msix/identity.env` (set 2026-12-14) |
 | MSI `UpgradeCode` / Inno `AppId` | new in RustPHP; never RustPy's (tested) |
 | Update feed | `https://api.github.com/repos/themuddfamily/rustphp/releases`, channels `release` (Stable Releases) and `eap` (Early Access Program) |
 | Feedback / crash reports | issue drafts at `https://github.com/themuddfamily/rustphp/issues/new` (crashes with the `crash` label); nothing is uploaded by the IDE |
-| Signing | placeholders: `CODESIGN_IDENTITY` / `NOTARY_PROFILE` (macOS), the MSIX publisher certificate (Windows); none are created yet |
+| Signing | macOS release credentials use `CODESIGN_IDENTITY` / `NOTARY_PROFILE`; the Store signs MSIX submissions, while local sideloading uses a temporary test certificate |
 
 `crates/rustphp-core/src/identity.rs` holds these values; its tests compare them with the
 files in this folder.

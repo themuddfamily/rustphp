@@ -6,8 +6,8 @@
 .DESCRIPTION
     powershell -ExecutionPolicy Bypass -File packaging\windows\build-msix.ps1 -Target x86_64-pc-windows-msvc -NoBuild
 
-    The package identity comes from packaging\windows\msix\identity.env (placeholders until
-    the Partner Center account exists), overridable with the RUSTPHP_MSIX_IDENTITY_NAME,
+    The package identity comes from packaging\windows\msix\identity.env (Partner Center
+    identity set 2026-12-14), overridable with the RUSTPHP_MSIX_IDENTITY_NAME,
     RUSTPHP_MSIX_PUBLISHER, RUSTPHP_MSIX_PUBLISHER_DISPLAY_NAME and RUSTPHP_MSIX_DISPLAY_NAME
     environment variables. Store submissions are uploaded unsigned: the Store signs them.
     -TestSign signs a copy with a throw-away self-signed certificate (subject = Publisher)
@@ -48,7 +48,7 @@ $TargetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARG
 if (-not $OutDir) { $OutDir = Join-Path $TargetDir "msix" }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
-# Workspace version, prerelease/build suffix dropped, four parts with the last one 0.
+# Workspace version, prerelease/build suffix dropped, major + 1, fourth part 0.
 $inWorkspace = $false; $Version = $null
 foreach ($l in Get-Content (Join-Path $Root "Cargo.toml")) {
     if ($l -match '^\[workspace\.package\]') { $inWorkspace = $true; continue }
