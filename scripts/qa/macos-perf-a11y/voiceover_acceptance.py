@@ -30,6 +30,8 @@ import time
 
 from ApplicationServices import (  # pyobjc-framework-ApplicationServices
     AXIsProcessTrusted,
+    AXValueGetValue,
+    kAXValueCFRangeType,
     AXUIElementCopyAttributeValue,
     AXUIElementCreateApplication,
 )
@@ -274,7 +276,11 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--no-voiceover", action="store_true", help="accessibility tree and keyboard focus only")
+    parser.add_argument("--native-editor-text-control", action="store_true",
+                        help="opt in to the native editor and require VoiceOver typed echo/caret probes")
     args = parser.parse_args()
+    if args.native_editor_text_control and args.no_voiceover:
+        parser.error("--native-editor-text-control requires scripted VoiceOver")
     run = args.output.resolve()
     run.mkdir(parents=True, exist_ok=True)
     (run / "config").mkdir()
@@ -290,7 +296,9 @@ def main():
     env = os.environ.copy()
     env.update(RUSTPHP_CONFIG_DIR=str(run / "config"), RUSTPHP_SYSTEM_DIR=str(run / "system"), RUSTPHP_LOG_DIR=str(run / "logs"),
                RUSTPHP_TRUST_ALL="1")
-    report = {"schema": 1, "ax_trusted": bool(AXIsProcessTrusted()), "os": subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip(),
+    # Make the default acceptance deterministic even if the parent opted in.
+    env["RUSTPHP_MACOS_NATIVE_EDITOR_TEXT"] = "1" if args.native_editor_text_control else "0"
+    report = {"native_editor_text_control": args.native_editor_text_control, "schema": 1, "ax_trusted": bool(AXIsProcessTrusted()), "os": subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip(),
               "steps": [], "checks": []}
     log("AX trusted:", report["ax_trusted"])
     ide = subprocess.Popen([str(args.binary.resolve()), str(proj), "--open-file", str(proj / "main.php")], env=env, cwd=str(proj),
@@ -399,13 +407,53 @@ def main():
 
         step("startup: window announced", settle=3, expect=[r"rustphp"], speech_required=False)
         step("focus editor", ["escape"], expect=[], expect_focus=[r"source editor: main\.php"])
-        step("caret: next line read", ["cmd+home", "down"], expect=[r"line 2.*function greet"])
-        step("caret: previous line read", ["up"], expect=[r"line 1.*php"])
-        step("caret: character moves", ["end", "left"], expect=[r"column 5"])
-        step("type into editor", ["cmd+end", "return"], text="echo 1", settle=3, expect=[r"line context: e"])
-        # The pause lets VoiceOver finish the line above: the phrase log only
-        # records changes, and the typed line was the last phrase already.
-        step("line read after typing", ["up", "sleep:1.5", "down"], expect=[r"line 8", r"line context: echo 1"])
+        if args.native_editor_text_control:
+            check("native probes have scripted VoiceOver", vo.running)
+            native = focused(app)
+            check("native editor is an AXTextArea", native and native["role"] == "AXTextArea", focus=native)
+            # VoiceOver must interact with the text area; focusing it alone on
+            # hosted runners did not enable native character/caret speech.
+            step("VoiceOver interacts with native editor", ["ctrl+opt+shift+down"],
+                 expect=[r"text|edit"], expect_focus=[r"source editor"])
+            step("native caret: next line read", ["cmd+home", "down"], expect=[r"function greet"])
+
+            def selected_range():
+                value = ax(ax(app, "AXFocusedUIElement"), "AXSelectedTextRange")
+                if value is None:
+                    return None
+                try:
+                    ok, span = AXValueGetValue(value, kAXValueCFRangeType, None)
+                    return [int(span.location), int(span.length)] if ok else None
+                except Exception:
+                    return None
+
+            before = selected_range()
+            step("native caret: Right reads a character", ["right"], expect=[r"\b[fu]\b"])
+            after = selected_range()
+            check("native AX caret advances one character", before is not None and after is not None
+                  and before[1] == after[1] == 0 and after[0] == before[0] + 1,
+                  before=before, after=after)
+            step("native caret: Left reads a character", ["left"], expect=[r"\b[fu]\b"])
+            restored = selected_range()
+            check("native AX caret returns to its original offset", before is not None and restored == before,
+                  before=before, restored=restored)
+            step("native typing: prepare empty line", ["cmd+end", "return"], expect=[])
+            before = selected_range()
+            step("native typing: VoiceOver echoes z", text="z", expect=[r"\b(z|zed|zee)\b"])
+            after = selected_range()
+            check("native typed echo updates the AX caret", before is not None and after is not None
+                  and before[1] == after[1] == 0 and after[0] == before[0] + 1,
+                  before=before, after=after)
+            step("native typing: remove probe", ["delete"], expect=[])
+            step("VoiceOver stops interacting with native editor", ["ctrl+opt+shift+up"], expect=[])
+        else:
+            step("caret: next line read", ["cmd+home", "down"], expect=[r"line 2.*function greet"])
+            step("caret: previous line read", ["up"], expect=[r"line 1.*php"])
+            step("caret: character moves", ["end", "left"], expect=[r"column 5"])
+            step("type into editor", ["cmd+end", "return"], text="echo 1", settle=3, expect=[r"line context: e"])
+            # The pause lets VoiceOver finish the line above: the phrase log only
+            # records changes, and the typed line was the last phrase already.
+            step("line read after typing", ["up", "sleep:1.5", "down"], expect=[r"line 8", r"line context: echo 1"])
         step("Option+1 focuses Project tree", ["opt+1"], expect=[r"main\.php|project"], expect_focus=[r"main\.php|project"])
         step("tree: Down announces next row", ["down"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
         step("tree: Up announces previous row", ["up"], expect=[r"\.php|pkg"], expect_focus=[r"\.php|pkg"])
