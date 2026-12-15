@@ -475,6 +475,27 @@ pub fn render_doc(doc: &str) -> String {
             .collect(),
         &mut out,
     );
+    let overloads: Vec<String> = pick("overload")
+        .into_iter()
+        .filter(|signature| !signature.trim().is_empty())
+        .collect();
+    if !overloads.is_empty() {
+        out.push_str("\n\n**Overloads:**");
+        for signature in overloads {
+            // Keep complete signatures together: parameter defaults, callable
+            // types and generic return types all contain meaningful whitespace.
+            let fence = "`".repeat(
+                signature
+                    .split(|ch| ch != '`')
+                    .map(str::len)
+                    .max()
+                    .unwrap_or(0)
+                    .max(2)
+                    + 1,
+            );
+            out.push_str(&format!("\n\n{fence}php\n{signature}\n{fence}"));
+        }
+    }
     section(
         "Parameters",
         pick("param").iter().map(|b| typed(b, true)).collect(),
@@ -1103,6 +1124,91 @@ function unrelated(): void {}
     use super::*;
     use crate::php::db::MemorySource;
     use std::sync::Arc;
+
+    #[test]
+    fn overload_tags_render_complete_signatures() {
+        let rendered = render_doc(
+            r"/**
+ * Finds extension data.
+ * @overload function extension_fetch(string $name): array<int, string>
+ * @overload public static function fetch(
+ *     string $name, array $options = []): string|false
+ * @overload
+ * @param string $name Requested name.
+ * @return string Primary result.
+ */",
+        );
+        assert!(rendered.starts_with("Finds extension data."), "{rendered}");
+        assert!(rendered.contains("**Overloads:**"), "{rendered}");
+        assert!(
+            rendered.contains(
+                "```php\nfunction extension_fetch(string $name): array<int, string>\n```"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("```php\npublic static function fetch( string $name, array $options = []): string|false\n```"),
+            "{rendered}"
+        );
+        assert_eq!(rendered.matches("```php").count(), 2, "{rendered}");
+        assert!(rendered.contains("`string $name` Requested name."));
+        assert!(rendered.contains("**Returns:**\n- `string` Primary result."));
+        assert!(!rendered.contains("@overload"));
+    }
+
+    #[test]
+    fn quick_documentation_shows_extension_function_and_method_overloads() {
+        let text = r"<?php
+/**
+ * Retrieves a value.
+ * @overload function extension_get(string $key, int $mode): string|false
+ */
+function extension_get(string $key): string {}
+class ExtensionStore {
+    /**
+     * Stores values.
+     * @overload public static function put(array $values): bool
+     */
+    public static function put(string $key, mixed $value): bool {}
+}
+extension_get('name');
+ExtensionStore::put([]);
+";
+        let path = Path::new("/p/stubs/extension.php");
+        let db = PhpDb::new(Arc::new(MemorySource::new()));
+        db.set_overlay(path, text);
+        for (needle, signature, overload) in [
+            (
+                "extension_get('name')",
+                "function extension_get(string $key): string",
+                "function extension_get(string $key, int $mode): string|false",
+            ),
+            (
+                "put([])",
+                "public static function put(string $key, mixed $value): bool",
+                "public static function put(array $values): bool",
+            ),
+        ] {
+            let docs = documentation(
+                &db,
+                path,
+                TextSize::new((text.find(needle).unwrap() + 1) as u32),
+            )
+            .unwrap();
+            assert!(
+                docs.contents
+                    .starts_with(&format!("```php\n{signature}\n```")),
+                "{}",
+                docs.contents
+            );
+            assert!(
+                docs.contents
+                    .contains(&format!("**Overloads:**\n\n```php\n{overload}\n```")),
+                "{}",
+                docs.contents
+            );
+        }
+    }
 
     #[test]
     fn tag_types_keep_their_generic_arguments() {
