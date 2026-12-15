@@ -4,7 +4,7 @@
 Usage: php-manual-stubs.py DOC_EXTENSIONS_CHECKOUT OUTPUT_DIRECTORY
 No network access or third-party Python modules are required. Existing extension
 folders are skipped so higher-fidelity runtime stubs take precedence. Documentation
-is incomplete: overloads use the first documented signature; unresolved entities,
+is incomplete: overloads retain one declaration and PHPDoc alternatives; unresolved entities,
 non-native types and defaults are deliberately conservative. These are indexer
 inputs, not executable implementations or promises of complete extension coverage.
 """
@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 SOURCE = 'https://github.com/php/doc-extensions'
 PIN = 'ee9166267b0e0313b1ccddc97f50065f26f44136'
 IDENT = re.compile(r'^[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]*$')
-NAME = re.compile(r'^\\?[A-Za-z_][A-Za-z_0-9\\]*$')
+NAME = re.compile(r'^\\?[A-Za-z_][A-Za-z_0-9]*(?:\\[A-Za-z_][A-Za-z_0-9]*)*$')
 
 
 def text(node):
@@ -57,7 +57,9 @@ def typename(node):
 
 def signature(node):
     name = text(node.find('methodname')).replace('->', '::')
-    if not name or not all(NAME.fullmatch(p) for p in name.split('::')):
+    if (not name or len(name.split('::')) > 2
+            or not all(NAME.fullmatch(p) for p in name.split('::'))
+            or ('::' in name and not IDENT.fullmatch(name.rsplit('::', 1)[-1]))):
         return None
     params = []
     seen = set()
@@ -135,6 +137,34 @@ def manual_constants(root):
                 yield name, typename(term.find('type'))
 
 
+def class_constants(synopsis):
+    """Extract constant fields only; properties and prose are not declarations."""
+    for field in synopsis.findall('fieldsynopsis'):
+        if 'const' not in [text(n) for n in field.findall('modifier')]:
+            continue
+        name = text(field.find('varname'))
+        name = name.rsplit('::', 1)[-1]
+        if IDENT.fullmatch(name):
+            yield name, typename(field.find('type'))
+
+
+def remember_signature(items, key, declaration, doc):
+    if key not in items:
+        items[key] = ([], doc)
+    signatures, _ = items[key]
+    if declaration not in signatures:
+        signatures.append(declaration)
+
+
+def overload_documentation(doc, signatures):
+    if len(signatures) < 2:
+        return doc
+    alternatives = [' * @overload ' + item.removesuffix(' {}') for item in signatures[1:]]
+    if doc.startswith('/**\n'):
+        return doc.removesuffix(' */') + '\n'.join(alternatives) + '\n */'
+    return '/**\n * ' + doc[4:-3] + '\n' + '\n'.join(alternatives) + '\n */'
+
+
 def documentation(path, summary):
     link = '@see ' + SOURCE + '/blob/' + PIN + '/' + path
     if not summary:
@@ -153,6 +183,7 @@ def generate(source, output):
             continue
         functions, classes = {}, collections.defaultdict(dict)
         declarations, constants = {}, {}
+        members = collections.defaultdict(dict)
         for path in sorted(extension.rglob('*.xml')):
             try:
                 root = xml(path)
@@ -174,18 +205,20 @@ def generate(source, output):
                     cls, kind, header = declaration
                     classes[cls]
                     declarations.setdefault(cls, (kind, header))
+                    for constant, typ in class_constants(synopsis):
+                        members[cls].setdefault(constant, (typ, relative))
             for synopsis in root.iter('methodsynopsis'):
                 result = signature(synopsis)
                 if result is None:
                     continue
                 name, declaration = result
-                item = (declaration, documentation(relative, purposes.get(name.lower())))
+                doc = documentation(relative, purposes.get(name.lower()))
                 if '::' in name:
                     cls, method = name.rsplit('::', 1)
                     cls = cls.lstrip('\\')
-                    classes[cls].setdefault(method.lower(), item)
+                    remember_signature(classes[cls], method.lower(), declaration, doc)
                 else:
-                    functions.setdefault(name.lower(), item)
+                    remember_signature(functions, name.lstrip('\\').lower(), declaration, doc)
         if not functions and not classes and not constants:
             continue
         lines = ['<?php', '// Derived from PHP Documentation Group documentation (CC-BY-3.0-or-later).',
@@ -200,14 +233,22 @@ def generate(source, output):
             namespace, _, short = cls.lstrip('\\').rpartition('\\')
             kind, header = declarations.get(cls, ('class', 'class ' + short))
             body = [header + ' {']
-            for declaration, doc in methods.values():
+            for constant, (typ, path) in sorted(members[cls].items()):
+                annotation = '@var ' + typ + ' ' if typ else ''
+                body.extend(['    /** ' + annotation + '@see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */',
+                             '    public const ' + constant + ' = null;'])
+            for signatures, doc in methods.values():
+                declaration = signatures[0]
+                doc = overload_documentation(doc, signatures)
                 if kind == 'interface':
                     declaration = declaration.removesuffix(' {}') + ';'
                 body.extend('    ' + line for line in doc.splitlines())
                 body.append('    ' + declaration)
             body.append('}')
             namespaces[namespace].extend(body)
-        for name, (declaration, doc) in sorted(functions.items()):
+        for name, (signatures, doc) in sorted(functions.items()):
+            declaration = signatures[0]
+            doc = overload_documentation(doc, signatures)
             namespace, _, short = name.lstrip('\\').rpartition('\\')
             namespaces[namespace].extend([doc, declaration])
         for namespace, body in sorted(namespaces.items()):
@@ -216,12 +257,12 @@ def generate(source, output):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         counts[extension.name] = {'functions': len(functions), 'classes': len(classes),
-                                  'constants': len(constants), 'methods': sum(map(len, classes.values()))}
+                                  'constants': len(constants), 'class_constants': sum(map(len, members.values())), 'methods': sum(map(len, classes.values()))}
     output.mkdir(parents=True, exist_ok=True)
     provenance = {'source': SOURCE, 'commit': revision, 'license': 'CC-BY-3.0-or-later',
                   'attribution': 'PHP Documentation Group', 'generator': 'scripts/php-manual-stubs.py',
-                  'changes': 'DocBook API synopses transformed into declaration-only PHP; first overload retained; optional defaults normalized to null; documented class/interface inheritance retained; refpurpose summaries retained, constant values normalized to null, unresolved entities omitted.',
-                  'limitations': 'Documented APIs only; class constants, aliases without synopses, relationships expressed only through unresolved entities, and undocumented APIs are not reconstructed.',
+                  'changes': 'DocBook API synopses transformed into declaration-only PHP; one declaration retained with alternate overloads in PHPDoc; optional defaults normalized to null; documented class/interface inheritance retained; refpurpose summaries and documented class constants retained, constant values normalized to null, unresolved entities omitted.',
+                  'limitations': 'Documented APIs only; aliases without synopses, relationships expressed only through unresolved entities, and undocumented APIs are not reconstructed.',
                   'extensions': counts, 'unparsed_files': errors}
     (output / 'PHP_MANUAL_PROVENANCE.json').write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n')
     (output / 'LICENSE-PHP-MANUAL').write_text('PHP extension documentation-derived declarations\nCopyright PHP Documentation Group.\nLicensed under Creative Commons Attribution 3.0 or later.\nhttps://creativecommons.org/licenses/by/3.0/\nSource: ' + SOURCE + '/tree/' + PIN + '\n\nOriginal legal notice (bookinfo.xml):\n' + (source / 'bookinfo.xml').read_text() + '\n')
