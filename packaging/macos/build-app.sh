@@ -78,6 +78,14 @@ BUNDLE_ID="${BUNDLE_ID:-dev.rustphp.RustPHP}"
 if [[ -n ${NOTARY_PROFILE:-} && -z ${CODESIGN_IDENTITY:-} ]]; then
   die "NOTARY_PROFILE needs CODESIGN_IDENTITY (notarization requires a Developer ID signature)"
 fi
+if [[ -n ${NOTARY_PROFILE:-} ]]; then
+  ((DMG)) || die "NOTARY_PROFILE requires a disk image; remove --no-dmg"
+  [[ $CODESIGN_IDENTITY != - ]] || die "notarization requires a Developer ID signature"
+  command -v xcrun >/dev/null || die "notarization requires xcrun"
+fi
+if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
+  command -v codesign >/dev/null || die "CODESIGN_IDENTITY requires codesign"
+fi
 VERSION="$(awk -F'"' '/^\[/ { section = $0 } section == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
 [[ -n $VERSION ]] || die "cannot read the [workspace.package] version from Cargo.toml"
 # Both Apple version fields use the numeric SemVer core, never "-beta.1" / "+build".
@@ -380,6 +388,7 @@ if command -v codesign >/dev/null 2>&1; then
       codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$nested"
     done
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+    codesign --verify --deep --strict --verbose=2 "$APP"
   else
     # Ad-hoc signature: Apple Silicon refuses to run unsigned code.
     for nested in ${NESTED[@]+"${NESTED[@]}"}; do
@@ -422,14 +431,17 @@ elif [[ $DMG_TOOL == hdiutil ]]; then
   ln -s /Applications "$STAGE/Applications"
   hdiutil create -volname RustPHP -srcfolder "$STAGE" -ov -format UDZO "$DMGFILE"
 else
+  [[ -z ${CODESIGN_IDENTITY:-} ]] || die "a signed disk image requires create-dmg or hdiutil"
   echo "build-app: note: neither create-dmg nor hdiutil found (not macOS?); skipping the .dmg" >&2
   exit 0
 fi
 if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
   codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMGFILE"
+  codesign --verify --strict --verbose=2 "$DMGFILE"
 fi
 if [[ -n ${NOTARY_PROFILE:-} ]]; then
   xcrun notarytool submit "$DMGFILE" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$DMGFILE"
+  xcrun stapler validate "$DMGFILE"
 fi
 echo "Disk image: $DMGFILE"

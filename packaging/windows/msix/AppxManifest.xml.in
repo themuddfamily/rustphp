@@ -9,7 +9,7 @@
     @PUBLISHER@               Package/Identity/Publisher ("CN=...")
     @PUBLISHER_DISPLAY_NAME@  Package/Properties/PublisherDisplayName
     @DISPLAY_NAME@            the reserved app name
-  @VERSION@ is the Cargo.toml version as four parts (0.1.0 -> 0.1.0.0; the Store requires
+  @VERSION@ is the Cargo.toml version with major + 1 (0.1.0 -> 1.1.0.0; the Store requires
   the fourth part to be 0) and @ARCH@ is x64 or arm64.
   Full-trust desktop app: rustphp.exe runs unmodified with the runFullTrust capability.
   No Explorer folder context menu: desktop4/desktop5 FileExplorerContextMenus require a COM

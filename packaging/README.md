@@ -397,6 +397,9 @@ Finder window with an *Applications* drop link; the Finder scripting is skipped 
 set, as on GitHub Actions). Otherwise it comes from `hdiutil create -format UDZO`, with an
 `Applications` symlink. With `NOTARY_PROFILE` (a profile saved by
 `xcrun notarytool store-credentials`), the disk image is also notarized and stapled.
+The script verifies the signed app and disk image and validates the stapled ticket.
+A notarization request requires a signing identity and a disk image. Omit
+`NOTARY_PROFILE` when building only the app with `--no-dmg`.
 
 Apps started from Finder or the Dock inherit launchd's minimal `PATH`, so a Homebrew PHP in
 `/opt/homebrew/bin` is not discovered. Select it in *Settings › PHP*, or start
