@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::release::{parse_releases, Release};
 
 /// The repository RustPHP releases are published in.
-pub const DEFAULT_REPOSITORY: &str = "themuddfamily/rustphp";
+pub const DEFAULT_REPOSITORY: &str = rustphp_core::identity::UPDATE_REPOSITORY;
 
 /// Why the release list could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +97,7 @@ pub fn releases_api_url(setting: &str) -> Result<String, FetchError> {
     let s = setting.trim();
     let bad = || FetchError::BadSetting(s.to_string());
     if s.is_empty() {
-        return releases_api_url(DEFAULT_REPOSITORY);
+        return Ok(rustphp_core::identity::UPDATE_FEED_URL.to_owned());
     }
     let Some((scheme, rest)) = s.split_once("://") else {
         let (owner, name) = owner_and_name(s, true).ok_or_else(bad)?;
@@ -174,10 +174,11 @@ fn agent(url: &str, timeout: Duration) -> ureq::Agent {
         .redirects(0)
         .timeout_connect(timeout.min(Duration::from_secs(5)))
         .timeout(timeout)
-        .user_agent(concat!(
-            "RustPHP/",
+        .user_agent(&format!(
+            "{}/{} (update check; +{})",
+            rustphp_core::identity::PRODUCT_NAME,
             env!("CARGO_PKG_VERSION"),
-            " (update check; +https://github.com/themuddfamily/rustphp)"
+            rustphp_core::identity::REPOSITORY_URL
         ))
         .build()
 }
@@ -708,6 +709,14 @@ mod tests {
     #[test]
     fn release_urls_from_the_setting() {
         let api = |s: &str| releases_api_url(s).unwrap_or_else(|e| panic!("{s:?}: {e:?}"));
+        for setting in [
+            "",
+            "  ",
+            DEFAULT_REPOSITORY,
+            rustphp_core::identity::REPOSITORY_URL,
+        ] {
+            assert_eq!(api(setting), rustphp_core::identity::UPDATE_FEED_URL);
+        }
         assert_eq!(
             api(""),
             "https://api.github.com/repos/themuddfamily/rustphp/releases"
