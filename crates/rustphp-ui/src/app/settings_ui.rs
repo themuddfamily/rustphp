@@ -19,6 +19,26 @@ use rustphp_highlight::{HighlightTag, TextStyle};
 #[path = "settings_accessibility_tests.rs"]
 mod accessibility_tests;
 
+// VoiceOver may announce only a generic toggle hint when AXValue changes.
+// Keep focus on the navigation entry and announce the activated page explicitly.
+#[cfg(target_os = "macos")]
+fn announce_settings_page_selection(ctx: &egui::Context, label: &str) {
+    let text = format!(
+        "{}: {}",
+        crate::i18n::tr_static("Settings"),
+        crate::i18n::tr(label)
+    );
+    ctx.with_plugin::<crate::accessibility_announcements::AccessibilityPlugin, _>(|plugin| {
+        plugin
+            .announcements
+            .push(crate::accessibility_announcements::Announcement::new(
+                "settings-page".into(),
+                &text,
+                false,
+            ));
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsPage {
     Frameworks,
@@ -1545,6 +1565,8 @@ impl IdeApp {
                         if pages.len() == 1 && pages[0].0 == *group {
                             if ui.selectable_label(self.settings_ui.page == pages[0].1, label(group, pages[0].1, true)).clicked() {
                                 self.settings_ui.page = pages[0].1;
+                                #[cfg(target_os = "macos")]
+                                announce_settings_page_selection(ui.ctx(), group);
                             }
                             continue;
                         }
@@ -1573,6 +1595,8 @@ impl IdeApp {
                                 ui.add_space(if node.is_some() { 28.0 } else { 14.0 });
                                 if ui.selectable_label(self.settings_ui.page == *page, label(leaf, *page, false)).clicked() {
                                     self.settings_ui.page = *page;
+                                    #[cfg(target_os = "macos")]
+                                    announce_settings_page_selection(ui.ctx(), leaf);
                                 }
                             });
                         }
