@@ -151,7 +151,7 @@ never open a window on your desktop:
 
 ```bash
 RUSTPHP_CONFIG_DIR=/path/to/isolated/config RUSTPHP_SMOKE_DELAY=5 \
-  scripts/smoke.sh <php-project-dir> --open-file index.php --input-script steps.txt --screenshot out.png
+  scripts/smoke.sh /path/to/php/project --open-file index.php --input-script steps.txt --screenshot out.png
 ```
 
 `--action <ActionId>` runs IDE actions and `--tool <name>` opens tool windows. `--input-script`

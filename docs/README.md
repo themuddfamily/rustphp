@@ -7,7 +7,7 @@ claim that every platform or optional integration has passed final verification.
 
 | Task | Guide |
 |---|---|
-| Open a project, choose Python, understand trust | [Getting started](help/getting-started.md) |
+| Open a project, select a PHP interpreter, understand trust | [Getting started](help/getting-started.md) |
 | PHP interpreters, Composer, debugging, testing, frameworks and front end | [PHP development](help/php.md) |
 | Edit, navigate, inspect, refactor and configure the editor | [Editor and code insight](help/editor.md) |
 | Run, debug, test and inspect live processes | [Run and tools](help/run-and-tools.md) |
@@ -16,7 +16,7 @@ claim that every platform or optional integration has passed final verification.
 | Keyboard reference and remapping | [Keymap reference](keymap.md) |
 | Headless commands, launcher and CI tests | [Command-line launcher](command-line.md) |
 | Configuration, caches and per-project files | [Configuration directories](configuration-directories.md) |
-| Scientific cells and tables | [Scientific mode](scientific-mode.md) |
+| Scientific cells and tables (optional Python build) | [Scientific mode](scientific-mode.md) |
 | Share interpreter-library indexes | [Shared indexes](shared-indexes.md) |
 | Use RustPHP analysis in another editor | [LSP](lsp.md) |
 | Understand crate boundaries and lifecycle authority | [Architecture](architecture.md) |

@@ -2,7 +2,7 @@
 <!--
   RustPHP MSIX manifest template (Microsoft Store and sideloaded .msix).
   build-msix.sh / build-msix.ps1 substitute the @...@ placeholders; the identity values come
-  from identity.env (or RUSTPHP_MSIX_* environment variables) and must be replaced with the
+  from identity.env (or RUSTPHP_MSIX_* environment variables) and must match the
   values Partner Center shows under Product management > Product identity before a Store
   submission:
     @IDENTITY_NAME@           Package/Identity/Name

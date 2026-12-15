@@ -64,10 +64,10 @@ Replace `YOUR_NAME` with your Windows account folder name. Keep any DLLs in
 the ZIP beside the executable. Windows system DLLs are supplied by Windows
 and are not included in the package.
 
-The IDE uses Windows paths and Windows interpreters when running on Windows.
-Install or configure a Windows Python interpreter to execute Python projects;
-the ZIP does not bundle Python. Features that invoke external tools, such as
-Git, need those tools available on Windows as well.
+For local PHP scripts, install PHP CLI on Windows and select `php.exe` in
+Settings › PHP. Configure Composer under Settings › PHP › Composer. The ZIP
+includes neither tool. Install Git on Windows if you use local Git integration.
+For projects running in WSL, choose a WSL interpreter instead.
 
 The executable can run without an installer, but settings and logs normally
 live under the user's configuration directory. Set `RUSTPHP_CONFIG_DIR` to a
@@ -75,13 +75,13 @@ writable directory before launching if you need a different settings location.
 The ZIP is a portable executable package; it does not create Start menu
 shortcuts or an uninstaller.
 
-## Automated release builds
+## Windows release packages
 
-The `.github/workflows/release.yml` workflow builds the Windows GNU target
-on an Ubuntu runner using the same script. Run **Actions → Release builds →
-Run workflow** to build a ZIP artifact. Pushing a `v*` tag also attaches the
-ZIP to a GitHub release. Commit and push the build script and workflow changes
-before running this workflow on GitHub.
+The [Windows packaging guide](packaging/README.md#windows) covers the MSVC
+builds for x64 and Arm64, including installers, portable ZIPs and Microsoft
+Store packages. The [release workflow](.github/workflows/release.yml) describes
+those builds. Its jobs are disabled and tags do not publish a release.
+Use the MinGW script above for a local x64 ZIP.
 
 ## Check the build
 
@@ -96,7 +96,7 @@ x86_64-w64-mingw32-objdump -p target/windows-portable/rustphp.exe |
 
 `file` should report a `PE32+` executable for Windows on x86-64. These checks
 verify the file format, archive integrity, and DLL imports. They do not test
-the Windows GUI, Python execution, or other runtime behavior. Test those on
+the Windows GUI, PHP execution, or other runtime behavior. Test those on
 Windows before distributing a release; Wine can also provide an initial
 runtime check inside Linux.
 

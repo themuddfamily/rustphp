@@ -8,10 +8,10 @@ files require `--force`. Ensure the reported launcher directory is on `PATH`.
 
 ```sh
 rustphp project/
-rustphp --line 42 --column 7 project/main.py
-rustphp --wait project/main.py
-rustphp diff before.py after.py
-rustphp merge theirs.py ours.py base.py resolved.py
+rustphp --line 42 --column 7 project/main.php
+rustphp --wait project/main.php
+rustphp diff before.php after.php
+rustphp merge theirs.php ours.php base.php resolved.php
 ```
 
 File requests go to the existing instance for the configuration directory.
@@ -23,7 +23,7 @@ The merge command returns 0 after Apply, 1 after Cancel, or 2 for invalid input.
 
 `--headless` is a global guard: it rejects IDE, diff and merge commands with
 status 2, including unrecognized command names that would otherwise open paths.
-It creates no window and forwards no GUI request. `format`, `inspect`, `test`,
+It creates no window and forwards no GUI request. `format`, `inspect`,
 `http`, `lsp`, help, version, diagnostics, completions and launcher installation
 already run without a window; the guard is optional for these commands.
 
@@ -31,8 +31,6 @@ already run without a window; the guard is optional for these commands.
 rustphp --headless format -r -s style.xml src tests
 rustphp --headless format -r -dry src
 rustphp --headless inspect . 'Project Default' reports -d src -v2 -format sarif
-rustphp --headless test --project . --framework pytest --json --junit results.xml -- -q
-rustphp --headless test --project . --framework unittest tests
 rustphp --headless http requests.http --env staging --json
 ```
 
@@ -43,6 +41,19 @@ Inspections accept XML, JSON, plain text and SARIF output, a profile name or fil
 for its report and exit-status policy.
 
 ### Tests
+
+For PHP projects, run the project's own test command in CI, such as
+`vendor/bin/phpunit` or `vendor/bin/pest`. For IDE integration, see
+[PHP testing](help/php.md#testing).
+
+### Python tests (optional build)
+
+The `rustphp test` subcommand requires the `python` Cargo feature.
+
+```sh
+rustphp --headless test --project . --framework pytest --json --junit results.xml -- -q
+rustphp --headless test --project . --framework unittest tests
+```
 
 `test` runs the same `rustphp-test` reporter and result protocol as the IDE.
 Targets use paths or node IDs such as `tests/test_math.py::TestMath::test_add`.

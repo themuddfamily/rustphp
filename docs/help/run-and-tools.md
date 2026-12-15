@@ -15,19 +15,25 @@ and stop have different meanings; Stop owns termination and retirement, while
 clearing the screen only changes retained display. Services links to owned work
 rather than inventing another process. Pinned output can outlive a finished run.
 
-The debugger uses debugpy and the Debug Adapter Protocol. Breakpoints, frames,
-variables, watches and evaluation depend on the selected Python and adapter.
-Attach targets a real process and may be restricted by OS permissions or Python
-injection support. Installing or configuring debugpy is an explicit operation.
-Tests use pytest or unittest and their result protocol; the headless `rustphp test`
-command supplies CI exit status and optional structured/JUnit results. Coverage,
-profiler, concurrency analysis and thread-dump tools have their own captured targets
-and cancellation lifecycles. None is evidence of performance until measured.
+## Debug and test PHP
 
-Python Console is an interpreter session; Terminal is a shell/PTY session. They
-have separate histories, state and command semantics. Terminal shell integration
-is shell/platform dependent. Closing or stopping a live session must retire its
-owned process tree. A rendered prompt or cancellation flag is not proof of exit.
+Configure Xdebug or Zend Debugger for the PHP interpreter that runs your code.
+Set a breakpoint in the gutter and press Shift+F9 to debug a script. For a web
+request, enable listening with the phone icon and start a debug session from
+the browser. If server paths differ from local paths, map them under
+Settings › PHP › Servers so the IDE can locate the source file.
+
+Install the project's test dependencies and configure the runner for the selected
+interpreter under Settings › PHP › Test Frameworks. Run PHPUnit, Pest, Codeception,
+Behat or PHPSpec from the gutter or a run configuration. In the Test Runner,
+select a failed assertion to open its source or rerun failed tests. See
+[PHP development](php.md) for Composer and framework setup.
+
+Use PHP Console for interactive PHP and Terminal for shell commands. Builds with
+the optional `python` feature also support Python Console, debugpy and Python
+test runners such as pytest and unittest.
+
+## External tools and services
 
 External Tools and File Watchers capture program, argv, macros, working directory,
 scope and environment before dispatch. Project/global watcher definitions merge

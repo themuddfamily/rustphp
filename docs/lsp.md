@@ -1,6 +1,6 @@
 # Language server (`rustphp lsp`)
 
-`rustphp lsp` runs RustPHP's Python intelligence as a [Language Server Protocol][lsp] server over
+`rustphp lsp` runs RustPHP's native PHP analysis as a [Language Server Protocol][lsp] server over
 stdin/stdout, so editors such as Neovim, Helix, VS Code or Emacs get the same inspections,
 completion, navigation, refactoring and formatting as the IDE. It opens no window.
 
@@ -15,7 +15,33 @@ Only protocol messages are written to stdout. Log lines go to stderr and to the 
 
 [lsp]: https://microsoft.github.io/language-server-protocol/
 
-## Features
+## PHP setup
+
+Configure your editor to start `rustphp lsp` over standard input and output for
+the `php` file type. Open the project root containing `composer.json` so the
+server can index the project and resolve autoloaded classes.
+
+For Neovim 0.11 or newer, put this in `init.lua` with `rustphp` on your PATH.
+
+```lua
+vim.lsp.config('rustphp', {
+  cmd = { 'rustphp', 'lsp' },
+  filetypes = { 'php' },
+  root_markers = { 'composer.json', '.git' },
+})
+vim.lsp.enable('rustphp')
+```
+
+Open a PHP file and try Go to Definition on a project class. The PHP server
+also provides diagnostics, completion, hover documentation, references,
+rename, formatting, quick fixes, import organization and inlay hints.
+
+## Optional Python support
+
+The remaining sections describe Python files in a build compiled with the
+`python` Cargo feature. PHP support remains available in that build.
+
+### Features
 
 | LSP request | What RustPHP does (IDE feature name) |
 |---|---|
@@ -53,7 +79,7 @@ parentheses are tagged *unnecessary*, so editors grey them out as IDEs do. As in
 IDE, a `# noqa` or `# noinspection` comment silences the inspections of its line (unresolved
 references and syntax errors are still reported).
 
-## The project
+### The project
 
 Each workspace folder is a content root, like a project opened in the IDE. When the editor
 opens a single file without a workspace, the file's folder becomes the project. From each
@@ -73,7 +99,7 @@ is searched. The editor's log (`window/logMessage`) says which interpreter is us
 Diagnostics wait up to four seconds for the interpreter at startup, so imports of installed
 packages are not reported as unresolved before the search paths are known.
 
-## Configuration
+### Configuration
 
 The server reads the IDE's `settings.json` (it never writes it), so the inspections switched on
 in *Settings › Editor › Inspections*, the code style, the right margin, completion and inlay hint
@@ -108,7 +134,7 @@ Editors can pass `initializationOptions`:
 `rustphp` key; it is merged over the initialization options. Changing `interpreter` searches
 again; any change re-checks the open files.
 
-## Formatting
+### Formatting
 
 Formatting uses the IDE's builtin formatter (*Settings › Editor › Code Style*: quote style,
 magic trailing comma, blank lines) with the file's indentation and right margin, decided as in
@@ -121,7 +147,7 @@ When the code style selects an external formatter (Black, Ruff, autopep8, yapf),
 formatting runs it with the project interpreter, as *Reformat Code* does, provided the project
 is trusted; otherwise, and for range formatting, the builtin formatter is used.
 
-## Stubs
+### Stubs
 
 Standard-library definitions live in typeshed stubs bundled into RustPHP. To let the editor open
 them, the server writes the stubs it navigates to into a cache directory: `rustphp/typeshed` in
@@ -131,11 +157,11 @@ set. Requests on
 an opened stub resolve inside the standard library, as in the IDE's read-only stub tabs. The
 directory is safe to delete.
 
-## Editor setup
+### Editor setup
 
 Put `rustphp` on your `PATH` (or use the full path to the binary) in the examples below.
 
-### Neovim
+#### Neovim
 
 Neovim 0.11 or newer:
 
@@ -167,7 +193,7 @@ vim.api.nvim_create_autocmd('FileType', {
 Semantic tokens use the standard types (`@lsp.type.parameter`, `@lsp.type.namespace`, …)
 plus `@lsp.type.selfParameter` for `self` and `cls`.
 
-### Helix
+#### Helix
 
 In `~/.config/helix/languages.toml`:
 
@@ -183,7 +209,7 @@ name = "python"
 language-servers = ["rustphp"]
 ```
 
-### VS Code
+#### VS Code
 
 VS Code needs a small extension to start a language server. With
 [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), the extension's
@@ -216,7 +242,7 @@ exports.deactivate = function () {
 Disable other Python language servers (Pylance, Jedi) in the same workspace to avoid duplicate
 diagnostics and completions.
 
-### Emacs (Eglot)
+#### Emacs (Eglot)
 
 ```elisp
 (with-eval-after-load 'eglot
@@ -227,7 +253,7 @@ diagnostics and completions.
 
 Then `M-x eglot` in a Python buffer (or add `eglot-ensure` to `python-mode-hook`).
 
-## Limitations
+### Limitations
 
 - Only Python files (`.py`, `.pyi`) are analysed; notebooks and `untitled:` buffers are not.
 - Diagnostics are pushed (`publishDiagnostics`) for open files; pull diagnostics are not

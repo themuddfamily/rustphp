@@ -34,12 +34,12 @@ can be disabled globally or per language and extended by file/prefix rules.
 Color Scheme has shared syntax attributes and context colors for editor, console,
 debugger, diff and VCS views. Import/export supports supported `.icls`, JSON and
 bounded scheme JAR content; importing a scheme does not execute the archive.
-Duplicate analysis uses the current Python analysis engine with configured minimum
+In Python-enabled builds, Python duplicate analysis uses the configured minimum
 size and anonymization policy. Shared language color categories do not imply a
 separate override map for every language grammar.
 
 Markdown has source/preview controls, navigation, fenced code and export workflows.
 reStructuredText uses its own source actions. HTML/CSS/JS tools and Emmet are separate
-from Python analysis. Data editors and archive views choose their available editor
+from PHP analysis. Data editors and archive views choose their available editor
 by file type. Notebook cells use the notebook's document/undo authority; editing
 JSON and cells is not two independent documents. See [scientific mode](../scientific-mode.md).
