@@ -13,6 +13,10 @@ on:
       runner:
         description: "macOS runner label"
         default: "macos-15"
+      native_editor_text:
+        description: "Require native VoiceOver text-area caret movement and typed echo"
+        type: boolean
+        default: false
       perf_runs:
         description: "standard runs per performance stage"
         default: "3"
@@ -121,7 +125,11 @@ jobs:
           ls -la /private/var/db/Accessibility/ || true
       - name: VoiceOver and accessibility-tree acceptance
         run: |
-          python3 scripts/qa/macos-perf-a11y/voiceover_acceptance.py --binary target/release/rustphp \
+          options=()
+          if [[ "${{ inputs.native_editor_text }}" == true ]]; then
+            options+=(--native-editor-text-control)
+          fi
+          python3 scripts/qa/macos-perf-a11y/voiceover_acceptance.py "${options[@]}" --binary target/release/rustphp \
             --output "$RUNNER_TEMP/a11y"
       - uses: actions/upload-artifact@v4
         if: always()

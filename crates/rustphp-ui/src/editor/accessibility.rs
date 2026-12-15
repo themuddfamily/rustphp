@@ -68,7 +68,9 @@ pub(crate) fn native_text_control(ctx: &egui::Context) -> bool {
         })
     }
     #[cfg(not(target_os = "macos"))]
-    true
+    {
+        true
+    }
 }
 
 /// The full caret announcement of the group-shaped editor: position, modes

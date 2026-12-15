@@ -30,8 +30,6 @@ import time
 
 from ApplicationServices import (  # pyobjc-framework-ApplicationServices
     AXIsProcessTrusted,
-    AXValueGetValue,
-    kAXValueCFRangeType,
     AXUIElementCopyAttributeValue,
     AXUIElementCreateApplication,
 )
@@ -408,6 +406,7 @@ def main():
         step("startup: window announced", settle=3, expect=[r"rustphp"], speech_required=False)
         step("focus editor", ["escape"], expect=[], expect_focus=[r"source editor: main\.php"])
         if args.native_editor_text_control:
+            from ApplicationServices import AXValueGetValue, kAXValueCFRangeType
             check("native probes have scripted VoiceOver", vo.running)
             native = focused(app)
             check("native editor is an AXTextArea", native and native["role"] == "AXTextArea", focus=native)
