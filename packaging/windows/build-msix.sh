@@ -24,7 +24,7 @@
 # Tools: makemsix ($MAKEMSIX, PATH, or $MSIX_TOOLS_DIR/msix-packaging/.vs/bin/makemsix;
 #        default MSIX_TOOLS_DIR=$CARGO_TARGET_DIR/msix-tools); --sign needs openssl and
 #        osslsigncode >= 2.6 (apt install osslsigncode).
-# Identity placeholders: packaging/windows/msix/identity.env, overridable per value with
+# Partner Center identity (set 2026-12-14): packaging/windows/msix/identity.env, overridable per value with
 # RUSTPHP_MSIX_IDENTITY_NAME, RUSTPHP_MSIX_PUBLISHER, RUSTPHP_MSIX_PUBLISHER_DISPLAY_NAME and
 # RUSTPHP_MSIX_DISPLAY_NAME.
 #
@@ -60,14 +60,14 @@ if [ ${#archs[@]} -eq 0 ]; then
 fi
 [ ${#archs[@]} -gt 0 ] || { echo "build-msix: no rustphp.exe found; cross-build it first or pass --exe" >&2; exit 1; }
 
-# --- version: workspace version, prerelease/build suffix dropped, four parts, last 0 ---
+# --- version: workspace version, prerelease/build suffix dropped, major + 1, last 0 ---
 cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' "$root/Cargo.toml" | head -n1)"
 base="${cargo_version%%[-+]*}"
 IFS=. read -r v1 v2 v3 <<<"$base"
 # Store packages may not start with 0: package major = Cargo major + 1 (0.1.0 -> 1.1.0.0).
 msix_version="$(( ${v1:-0} + 1 )).${v2:-0}.${v3:-0}.0"
 
-# --- identity (placeholders until Partner Center) ---
+# --- Partner Center identity ---
 declare -A id=()
 while IFS= read -r line; do
     line="${line%$'\r'}"
