@@ -89,7 +89,8 @@ def signature(node):
     if name.split('::')[-1].lower() in {'__construct', '__destruct'}:
         ret = ''
     prefix = ('public ' + ('static ' if 'static' in modifiers else '')) if '::' in name else ''
-    return name, prefix + 'function ' + name.split('::')[-1] + '(' + ', '.join(params) + ')' + (': ' + ret if ret else '') + ' {}'
+    short = name.split('::')[-1].rsplit('\\', 1)[-1]
+    return name, prefix + 'function ' + short + '(' + ', '.join(params) + ')' + (': ' + ret if ret else '') + ' {}'
 
 
 def class_declaration(node):
@@ -113,14 +114,32 @@ def class_declaration(node):
                     result.append(value)
         return result
 
+    # Some manuals repeat the owner and list its bases in classsynopsisinfo.
+    owners.extend(node.findall('classsynopsisinfo/' + ('oointerface' if kind == 'interface' else 'ooclass')))
     parents = names(owners[1:], 'classname' if kind == 'class' else 'interfacename')
-    interfaces = names(node.findall('oointerface'), 'interfacename') if kind == 'class' else []
+    interfaces = names(node.findall('oointerface') + node.findall('classsynopsisinfo/oointerface'), 'interfacename') if kind == 'class' else []
     declaration = kind + ' ' + name.rsplit('\\', 1)[-1]
     if parents:
         declaration += ' extends ' + ', '.join('\\' + p for p in (parents[:1] if kind == 'class' else parents))
     if interfaces:
         declaration += ' implements ' + ', '.join('\\' + i for i in interfaces)
     return name, kind, declaration
+
+
+def manual_constants(root):
+    """Only declaration terms in a constants appendix, never examples or references."""
+    for term in root.findall('.//varlistentry/term'):
+        for constant in term.findall('constant'):
+            name = text(constant).lstrip('\\')
+            if all(IDENT.fullmatch(part) for part in name.split('\\')):
+                yield name, typename(term.find('type'))
+
+
+def documentation(path, summary):
+    link = '@see ' + SOURCE + '/blob/' + PIN + '/' + path
+    if not summary:
+        return '/** ' + link + ' */'
+    return '/**\n * ' + summary.replace('*/', '* /') + '\n * ' + link + '\n */'
 
 
 def generate(source, output):
@@ -133,13 +152,22 @@ def generate(source, output):
         if not extension.is_dir() or (output / extension.name).exists():
             continue
         functions, classes = {}, collections.defaultdict(dict)
-        declarations = {}
+        declarations, constants = {}, {}
         for path in sorted(extension.rglob('*.xml')):
             try:
                 root = xml(path)
             except ET.ParseError as exc:
                 errors.append({'file': str(path.relative_to(source)), 'error': str(exc)})
                 continue
+            relative = path.relative_to(source).as_posix()
+            if path.name == 'constants.xml':
+                for name, typ in manual_constants(root):
+                    constants.setdefault(name, (typ, relative))
+            purposes = {}
+            for entry in root.iter('refnamediv'):
+                purpose = ' '.join(text(entry.find('refpurpose')).split())
+                for ref in entry.findall('refname'):
+                    purposes[text(ref).replace('->', '::').lower()] = purpose
             for synopsis in root.iter('classsynopsis'):
                 declaration = class_declaration(synopsis)
                 if declaration is not None:
@@ -151,43 +179,49 @@ def generate(source, output):
                 if result is None:
                     continue
                 name, declaration = result
-                item = (declaration, path.relative_to(source).as_posix())
+                item = (declaration, documentation(relative, purposes.get(name.lower())))
                 if '::' in name:
                     cls, method = name.rsplit('::', 1)
                     cls = cls.lstrip('\\')
                     classes[cls].setdefault(method.lower(), item)
                 else:
                     functions.setdefault(name.lower(), item)
-        if not functions and not classes:
+        if not functions and not classes and not constants:
             continue
         lines = ['<?php', '// Derived from PHP Documentation Group documentation (CC-BY-3.0-or-later).',
                  '// See PHP_MANUAL_PROVENANCE.json and LICENSE-PHP-MANUAL.']
         namespaces = collections.defaultdict(list)
+        for name, (typ, path) in sorted(constants.items()):
+            namespace, _, short = name.rpartition('\\')
+            annotation = '@var ' + typ + ' ' if typ else ''
+            namespaces[namespace].extend(['/** ' + annotation + '@see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */',
+                                          'const ' + short + ' = null;'])
         for cls, methods in sorted(classes.items()):
             namespace, _, short = cls.lstrip('\\').rpartition('\\')
             kind, header = declarations.get(cls, ('class', 'class ' + short))
             body = [header + ' {']
-            for declaration, path in methods.values():
+            for declaration, doc in methods.values():
                 if kind == 'interface':
                     declaration = declaration.removesuffix(' {}') + ';'
-                body.extend(['    /** @see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */', '    ' + declaration])
+                body.extend('    ' + line for line in doc.splitlines())
+                body.append('    ' + declaration)
             body.append('}')
             namespaces[namespace].extend(body)
-        for name, (declaration, path) in sorted(functions.items()):
-            namespace, _, short = name.rpartition('\\')
-            namespaces[namespace].extend(['/** @see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */', declaration.replace('function ' + name + '(', 'function ' + short + '(')])
+        for name, (declaration, doc) in sorted(functions.items()):
+            namespace, _, short = name.lstrip('\\').rpartition('\\')
+            namespaces[namespace].extend([doc, declaration])
         for namespace, body in sorted(namespaces.items()):
             lines.extend(['namespace ' + namespace + ' {' if namespace else 'namespace {', *body, '}'])
         target = output / extension.name / (extension.name + '.php')
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         counts[extension.name] = {'functions': len(functions), 'classes': len(classes),
-                                  'methods': sum(map(len, classes.values()))}
+                                  'constants': len(constants), 'methods': sum(map(len, classes.values()))}
     output.mkdir(parents=True, exist_ok=True)
     provenance = {'source': SOURCE, 'commit': revision, 'license': 'CC-BY-3.0-or-later',
                   'attribution': 'PHP Documentation Group', 'generator': 'scripts/php-manual-stubs.py',
-                  'changes': 'DocBook API synopses transformed into declaration-only PHP; first overload retained; optional defaults normalized to null; documented class/interface inheritance retained; prose and unresolved entities omitted.',
-                  'limitations': 'Documented APIs only; constants, aliases without synopses, relationships expressed only through unresolved entities, and undocumented APIs are not reconstructed.',
+                  'changes': 'DocBook API synopses transformed into declaration-only PHP; first overload retained; optional defaults normalized to null; documented class/interface inheritance retained; refpurpose summaries retained, constant values normalized to null, unresolved entities omitted.',
+                  'limitations': 'Documented APIs only; class constants, aliases without synopses, relationships expressed only through unresolved entities, and undocumented APIs are not reconstructed.',
                   'extensions': counts, 'unparsed_files': errors}
     (output / 'PHP_MANUAL_PROVENANCE.json').write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n')
     (output / 'LICENSE-PHP-MANUAL').write_text('PHP extension documentation-derived declarations\nCopyright PHP Documentation Group.\nLicensed under Creative Commons Attribution 3.0 or later.\nhttps://creativecommons.org/licenses/by/3.0/\nSource: ' + SOURCE + '/tree/' + PIN + '\n\nOriginal legal notice (bookinfo.xml):\n' + (source / 'bookinfo.xml').read_text() + '\n')

@@ -37,6 +37,16 @@ class ManualInheritance(unittest.TestCase):
         self.assertEqual(manual.class_declaration(node)[2],
                          r'interface Contract extends \Traversable, \Countable')
 
+    def test_synopsis_info_repeats_owner_and_lists_implemented_interfaces(self):
+        node = ET.fromstring(r"""<classsynopsis>
+          <ooclass><classname>Ds\Deque</classname></ooclass>
+          <classsynopsisinfo>
+            <ooclass><classname>Ds\Deque</classname></ooclass>
+            <oointerface><interfacename>Ds\Sequence</interfacename></oointerface>
+          </classsynopsisinfo>
+        </classsynopsis>""")
+        self.assertEqual(manual.class_declaration(node)[2], r'class Deque implements \Ds\Sequence')
+
     def test_invalid_and_nested_relationships_are_omitted(self):
         node = ET.fromstring('''<classsynopsis>
           <ooclass><classname>Child</classname></ooclass>
@@ -53,7 +63,15 @@ class ManualInheritance(unittest.TestCase):
             extension = source / 'reference' / 'example'
             extension.mkdir(parents=True)
             (source / 'bookinfo.xml').write_text('<bookinfo />')
+            (extension / 'constants.xml').write_text(r"""<appendix><varlistentry>
+              <term><constant>Vendor\Normal</constant><type>int</type></term>
+              <term><constant>Child::SKIP</constant></term>
+              <listitem><constant>MENTION_ONLY</constant></listitem>
+            </varlistentry></appendix>""")
             (extension / 'classes.xml').write_text(r'''<section>
+              <refnamediv><refname>Vendor\Child::size</refname>
+                <refpurpose>Count <literal>elements</literal> */ safely</refpurpose>
+              </refnamediv>
               <classsynopsis class="interface">
                 <oointerface><interfacename>Vendor\Contract</interfacename></oointerface>
               </classsynopsis>
@@ -69,6 +87,11 @@ class ManualInheritance(unittest.TestCase):
                 manual.generate(source, output)
             generated = (output / 'example' / 'example.php').read_text()
             self.assertIn('namespace Vendor {', generated)
+            self.assertIn('const Normal = null;', generated)
+            self.assertIn('@var int', generated)
+            self.assertNotIn('SKIP', generated)
+            self.assertNotIn('MENTION_ONLY', generated)
+            self.assertIn('Count elements * / safely', generated)
             self.assertIn(r'class Child extends \RuntimeException implements \Vendor\Contract {', generated)
             self.assertIn('public function size(): int {}', generated)
             self.assertIn('interface Contract {\n    /** @see ', generated)

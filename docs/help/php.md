@@ -36,8 +36,10 @@ groups from the old bundle have no dedicated group in the replacement.
 `zendutils`, and `zstd`.
 
 Declarations generated from manual synopses use the first documented overload
-and omit constants and inheritance. Completion and inspection coverage can
-therefore differ even for extension groups still bundled.
+and include short descriptions and class relationships where documented.
+Global constants from extension constant lists have placeholder values.
+Class constants, unresolved references and additional overloads can still be
+missing. Use custom stubs when a project requires more precise declarations.
 
 ## Composer
 

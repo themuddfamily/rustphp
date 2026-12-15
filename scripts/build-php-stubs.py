@@ -12,7 +12,7 @@ import tempfile
 
 PHPSTAN_PIN = 'd6bffbcc3afad4eb789240915e3690eefcc3e279'
 PHP_SRC_PIN = '685e99655ae97c667950f7f7d176985958718f56'
-GENERATOR_VERSION = '1'
+GENERATOR_VERSION = '2'
 
 
 def verify_checkout(path, revision):
@@ -166,7 +166,8 @@ conditional duplicate names collapse to the first declaration in each input file
 Supplemental PHP extension declarations: official PHP Documentation Group,
 https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f44136.
 DocBook API synopses transformed by scripts/php-manual-stubs.py; documented
-functions/classes/methods only, first overload; constants and inheritance omitted.
+first overload, refpurpose summaries, class and interface relationships and
+global constant terms from constants.xml (null placeholders for values).
 Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
 First-party extension declarations (unchanged source stubs):
 https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;

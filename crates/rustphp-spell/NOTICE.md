@@ -41,7 +41,7 @@ For more information, please refer to <https://unlicense.org/>
 
 PHP identifier parts are freshly generated from every PHP declaration file in
 `crates/rustphp-index/php-stubs/php-stubs.tar.gz`, bundle ID
-`php-src-v1-d1a8b0a40258c4c8139be082ad2491dd6bab0273082481012c408be442bde118`.
+`php-src-v2-353b4f496c31cd08a6ee2de0b805a07def22317797d303a483c2ad251a78337b`.
 No vocabulary harvested from the replaced declarations is an input.
 
 The bundle combines phpstan/php-8-stubs (`d6bffbcc3afad4eb789240915e3690eefcc3e279`)

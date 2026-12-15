@@ -20,7 +20,8 @@ conditional duplicate names collapse to the first declaration in each input file
 Supplemental PHP extension declarations: official PHP Documentation Group,
 https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f44136.
 DocBook API synopses transformed by scripts/php-manual-stubs.py; documented
-functions/classes/methods only, first overload; constants and inheritance omitted.
+first overload, refpurpose summaries, class and interface relationships and
+global constant terms from constants.xml (null placeholders for values).
 Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
 First-party extension declarations (unchanged source stubs):
 https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
@@ -37,5 +38,5 @@ Licenses: MIT (PHPStan), PHP-3.01 (PHP-derived declarations),
 CC-BY-3.0-or-later (PHP manual-derived declarations). Full notices and
 copyrights are retained in archive LICENSE. RustPHP authors metadata/superglobals.
 No declarations from the replaced reference-IDE stubs are inputs to this bundle.
-Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version 1.
-Bundle ID: php-src-v1-d1a8b0a40258c4c8139be082ad2491dd6bab0273082481012c408be442bde118
+Generator: scripts/update-php-stubs.sh + scripts/build-php-stubs.py, version 2.
+Bundle ID: php-src-v2-353b4f496c31cd08a6ee2de0b805a07def22317797d303a483c2ad251a78337b
