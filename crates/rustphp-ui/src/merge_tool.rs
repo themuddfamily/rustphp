@@ -245,6 +245,8 @@ fn file_title(path: &Path) -> String {
 
 fn native_options(title: &str) -> eframe::NativeOptions {
     eframe::NativeOptions {
+        // Keep standalone tools on their existing backend when Windows enables Wgpu.
+        renderer: eframe::Renderer::Glow,
         viewport: crate::branding::viewport()
             .with_title(title)
             .with_inner_size([1200.0, 800.0])

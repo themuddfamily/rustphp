@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
-$Out = (New-Item -ItemType Directory -Path $Out).FullName
+$Out = (New-Item -ItemType Directory -Path $Out -Force).FullName
 foreach ($mode in 'forced', 'automatic') {
     $run = (New-Item -ItemType Directory -Path (Join-Path $Out $mode)).FullName
     $trace = Join-Path $run 'trace.jsonl'
