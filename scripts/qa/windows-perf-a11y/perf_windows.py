@@ -26,6 +26,11 @@ Never run this on a developer machine through WSL interop; it is meant for
 the windows-2025 runner (see .github/workflows/accept-windows-perf-a11y.yml).
 
   python scripts/qa/windows-perf-a11y/perf_windows.py --binary target\\release\\rustphp.exe --output out\\perf
+
+To reproduce the 10k-untracked regression case alone, add
+--only native10k-untracked --strict. This runs three independent Git repositories
+with the same native10k input and unchanged evaluator/thresholds, recording
+pre/post untracked-file checks in inventory.json/run.json/acceptance.json.
 """
 import argparse
 import hashlib
@@ -51,6 +56,10 @@ PLAN = [
     ("native10k-1", "native10k", 90, 30),
     ("native10k-2", "native10k", 90, 30),
     ("native10k-3", "native10k", 90, 30),
+    # Independent repositories, not files accidentally untracked in the harness checkout.
+    ("native10k-untracked-1", "native10k", 90, 30),
+    ("native10k-untracked-2", "native10k", 90, 30),
+    ("native10k-untracked-3", "native10k", 90, 30),
     ("memory100k-1", "memory100k", 110, 30),
     ("memory100k-2", "memory100k", 110, 30),
     ("largefile-1", "largefile", 90, 30),
@@ -72,6 +81,32 @@ def prepare_lf(output, stage, scale, edits):
         return driver.prepare(output, stage, scale, edits)
     finally:
         Path.write_text = original
+
+
+def untracked_paths(project):
+    """Enumerate individual paths (not collapsed directory entries), ignoring global config."""
+    result = subprocess.run(
+        ["git", "-c", "core.excludesFile=", "-C", str(project),
+         "ls-files", "--others", "--exclude-standard", "-z"],
+        check=True, capture_output=True)
+    return sorted(path.decode("utf-8") for path in result.stdout.split(b"\0") if path)
+
+
+def prepare_untracked(project, inventory):
+    """Make exactly the generated PHP workload untracked in its own repository."""
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True, capture_output=True)
+    top = subprocess.run(["git", "-C", str(project), "rev-parse", "--show-toplevel"],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    if Path(top).resolve() != project.resolve():
+        raise ValueError("untracked workload must have an independent Git root")
+    expected = sorted(path.relative_to(project).as_posix() for path in project.rglob("*.php"))
+    actual = untracked_paths(project)
+    if len(expected) != 10_001 or actual != expected:
+        raise ValueError(f"expected all 10,001 generated PHP files untracked, found {len(actual)}")
+    inventory.update(vcs_case="native10k-untracked", git_root=str(project.resolve()),
+                     initial_untracked_files=len(actual),
+                     untracked_paths_sha256=hashlib.sha256("\n".join(actual).encode()).hexdigest())
+    return expected
 
 
 def sha256(path):
@@ -141,6 +176,10 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
     output.mkdir(parents=True)
     delay, deadline = driver.native_contract(seconds, "software")
     project, active, script, inventory, marks = prepare_lf(output, stage, args.step_scale, edits)
+    expected_untracked = None
+    if label.startswith("native10k-untracked-"):
+        expected_untracked = prepare_untracked(project, inventory)
+        (output / "inventory.json").write_text(json.dumps(inventory, indent=2))
     env = os.environ.copy()
     for key in ("RUSTPHP_TRUST_ALL",):
         env.pop(key, None)
@@ -269,6 +308,21 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
                     metadata["watcher_path"] = metadata["watcher_path_as_reported"]
                     break
     result = evaluate(rows, metadata)
+    if expected_untracked is not None:
+        # Input/save/watcher operations may add IDE metadata or a sentinel, but must
+        # not silently stage, ignore or remove any of the original 10,001 files.
+        try:
+            remaining = untracked_paths(project)
+            missing = sorted(set(expected_untracked) - set(remaining))
+            workload = dict(initial_files=len(expected_untracked), final_files=len(remaining), missing=missing)
+            passed = not missing
+        except (OSError, subprocess.CalledProcessError) as error:
+            workload = dict(initial_files=len(expected_untracked), error=str(error))
+            passed = False
+        metadata["untracked_workload"] = workload
+        result["checks"].append(dict(name="untracked_workload", passed=passed,
+                                     observed=metadata["untracked_workload"],
+                                     required="all 10,001 original PHP files remain untracked in their own repository"))
     # The evaluator's route check names the Linux wrapper; the Windows route
     # is the direct launch recorded above (identity is checked separately).
     for check in result["checks"]:
@@ -282,7 +336,8 @@ def run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary,
         "GitHub-hosted runner: virtual CPUs, no GPU; OpenGL is Mesa llvmpipe placed next to the executable",
     ]
     result.update(profile="release", applies_to_roadmap_target=True, renderer="software",
-                  adapter=driver.adapter(rows), platform=platform.platform())
+                  adapter=driver.adapter(rows), platform=platform.platform(),
+                  vcs_case=inventory.get("vcs_case", "baseline"))
     (output / "run.json").write_text(json.dumps(metadata, indent=2))
     (output / "acceptance.json").write_text(json.dumps(result, indent=2))
     if not args.keep_workload:
@@ -303,7 +358,8 @@ def row(label, metadata, result):
         value = observed(result, name).get("observed")
         return value if isinstance(value, dict) else {}
     failed = [check["name"] for check in result["checks"] if not check["passed"]]
-    return dict(label=label, stage=metadata["stage"], status=result["status"], failed=failed,
+    return dict(label=label, stage=metadata["stage"], vcs_case=result.get("vcs_case", "baseline"),
+                untracked_workload=metadata.get("untracked_workload"), status=result["status"], failed=failed,
                 cold_start_ms=observed(result, "cold_start_ms").get("observed"),
                 typing_p95_ms=stat("typing_p95_ms").get("p95"), typing_samples=stat("typing_p95_ms").get("samples"),
                 completion_p95_ms=stat("completion_p95_ms").get("p95"), completion_samples=stat("completion_p95_ms").get("samples"),
@@ -337,7 +393,7 @@ def main():
     parser.add_argument("--cores", type=int, default=2)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--cpus", help="comma-separated logical CPUs for the IDE (default: the first --cores allowed ones)")
-    parser.add_argument("--only", help="comma-separated run labels or stages (default: the whole plan)")
+    parser.add_argument("--only", help="comma-separated labels/stages; native10k-untracked selects three Git cases (default: whole plan)")
     parser.add_argument("--seconds-scale", type=float, default=1.0, help="multiplies each run budget (capped at 900 s)")
     parser.add_argument("--step-scale", type=float, default=1.0)
     parser.add_argument("--memory-limit-bytes", type=int, default=4_000_000_000,
@@ -368,7 +424,11 @@ def main():
     me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     binary_sha = sha256(binary)
     wanted = [name.strip() for name in (args.only or "").split(",") if name.strip()]
-    plan = [entry for entry in PLAN if not wanted or entry[0] in wanted or entry[1] in wanted]
+    choices = {entry[0] for entry in PLAN} | {entry[1] for entry in PLAN} | {"native10k-untracked"}
+    if set(wanted) - choices:
+        parser.error(f"unknown run labels or stages: {sorted(set(wanted) - choices)}")
+    plan = [entry for entry in PLAN if not wanted or entry[0] in wanted or entry[1] in wanted
+            or ("native10k-untracked" in wanted and entry[0].startswith("native10k-untracked-"))]
     system = dict(platform=platform.platform(), cpu=platform.processor(), logical_cpus=psutil.cpu_count(),
                   memory_gb=round(psutil.virtual_memory().total / 2**30, 1), affinity=cpus,
                   physical_cores=psutil.cpu_count(logical=False), supervisor_cpus=args.supervisor_cpus,
@@ -380,7 +440,7 @@ def main():
         print(f"[perf] {label}: {stage}, {seconds}s, {edits} cancellation edits", flush=True)
         try:
             metadata, result = run_stage(psutil, args, label, stage, seconds, edits, cpus, workers, binary, binary_sha)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"[perf] {label}: unavailable/error (not passed): {error}", flush=True)
             rows.append(dict(label=label, stage=stage, status="error", failed=[str(error)], cold_start_ms=None,
                              typing_p95_ms=None, typing_samples=None, completion_p95_ms=None, completion_samples=None,
