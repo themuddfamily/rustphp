@@ -1,0 +1,44 @@
+name: accept-windows-arm64-msix
+# Manual native package check. No publishing or production credentials.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: accept-windows-arm64-msix-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  install:
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    env:
+      TARGET: aarch64-pc-windows-msvc
+      CARGO_BUILD_JOBS: '2'
+      RAYON_NUM_THREADS: '2'
+      RUST_TEST_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and test-sign the native Arm64 package
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+            throw 'Expected native Windows on Arm'
+          }
+          packaging/windows/build-msix.ps1 -Target $env:TARGET -TestSign
+          Copy-Item qa/windows/run-msix-acceptance.ps1 target/msix/
+      - name: Install, check package identity and CLI, then remove
+        shell: powershell
+        run: |
+          & .\target\msix\run-msix-acceptance.ps1 -MachineCert -ExpectedArchitecture arm64
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-msix-acceptance
+          path: target/msix/msix-acceptance-*
+          if-no-files-found: error

@@ -309,6 +309,11 @@ whose subject is exactly the manifest `Publisher`, sign a `*-test-signed.msix` c
 store) before `Add-AppxPackage`; `qa/windows/run-msix-acceptance.ps1` does this and removes
 it again.
 
+The manual [Windows Arm64 MSIX check](../.github/workflows/accept-windows-arm64-msix.yml)
+builds a test-signed package on Windows on Arm, checks the executable and manifest
+architecture, installs it, checks its alias and Store update policy, then removes it.
+GUI startup and other installer formats still need separate Arm64 acceptance.
+
 **Submission status (2026-12-14).** Package `1.1.0.0` was built and install-verified
 with the Partner Center identity on windows-2025 (run `49273022260`). The owner
 submitted it for Store certification; the result is pending.

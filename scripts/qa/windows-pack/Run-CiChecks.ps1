@@ -539,7 +539,7 @@ if ($msix) {
     New-Item -ItemType Directory -Force $msixDir | Out-Null
     Copy-Item $msix.FullName, (Join-Path $Pack 'rustphp-msix-test.cer') $msixDir
     $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    $msixArgs = @('-Package', (Join-Path $msixDir $msix.Name), '-Gui')
+    $msixArgs = @('-Package', (Join-Path $msixDir $msix.Name), '-Gui', '-ExpectedArchitecture', 'x64')
     if ($elevated) { $msixArgs += '-MachineCert' }
     Run-SubScript 'msix-install' '93, 808, 809' $msixDir 'run-msix-acceptance.ps1' $msixArgs 'msix-acceptance-summary.txt'
     if ($storeMsix) {

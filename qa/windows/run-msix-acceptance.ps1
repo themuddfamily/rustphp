@@ -11,6 +11,7 @@
 #
 # Options:
 #   -Package <path>     the .msix to test (default: the newest *-test-signed.msix here)
+#   -ExpectedArchitecture x64|arm64  check both manifest and packaged executable
 #   -Gui                also open the real RustPHP window through the package for a few
 #                       seconds (it takes a screenshot and closes itself)
 #   -MachineCert        trust the certificate in LocalMachine\TrustedPeople instead of
@@ -33,7 +34,8 @@ param(
     [string]$Package = '',
     [switch]$Gui,
     [switch]$MachineCert,
-    [switch]$KeepInstalled
+    [switch]$KeepInstalled,
+    [ValidateSet('x64','arm64')][string]$ExpectedArchitecture
 )
 
 $ErrorActionPreference = 'Continue'
@@ -127,6 +129,21 @@ try {
     [xml]$manifest = $reader.ReadToEnd()
     $reader.Close()
     $hasSignature = [bool]$zip.GetEntry('AppxSignature.p7x')
+    if ($ExpectedArchitecture) {
+        # Inspect the packaged executable itself. Windows on Arm can also run x64 binaries.
+        $reader = [IO.BinaryReader]::new($zip.GetEntry('rustphp.exe').Open())
+        try {
+            $null = $reader.ReadBytes(60)
+            $offset = $reader.ReadInt32()
+            if ($offset -lt 64 -or $offset -gt 1048576) { throw "Invalid PE offset" }
+            $null = $reader.ReadBytes($offset - 64)
+            if ($reader.ReadUInt32() -ne 0x4550) { throw "Missing PE signature" }
+            $machine = $reader.ReadUInt16()
+            $expected = if ($ExpectedArchitecture -eq 'arm64') { 0xAA64 } else { 0x8664 }
+            Check ($machine -eq $expected) "rustphp.exe machine type matches $ExpectedArchitecture"
+            Check ($manifest.Package.Identity.ProcessorArchitecture -eq $ExpectedArchitecture) "manifest targets $ExpectedArchitecture"
+        } finally { $reader.Dispose() }
+    }
 } finally { $zip.Dispose() }
 $identity = $manifest.Package.Identity
 Note "identity: $($identity.Name) $($identity.Version) $($identity.ProcessorArchitecture), publisher $($identity.Publisher)"
