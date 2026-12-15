@@ -1,7 +1,7 @@
 # RustPHP handoff
 
 RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
-2026-10-22. This handoff reflects the roadmap through 2026-12-14; consult
+2026-10-22. This handoff reflects the roadmap through 2026-12-15. Consult
 [roadmap.md](roadmap.md) for feature scope and the latest evidence.
 
 ## Current implementation
@@ -35,10 +35,21 @@ RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
 - Seven roadmap rows remain partial. Preserve existing evidence and keep `[~]` until
   the remaining implementation and required acceptance checks are complete.
 
+## December 15 implementation awaiting verification
+
+The v2 runtime bundle includes extension summaries, constants and class relationships.
+Quick Documentation now combines member and class availability. Crash drafts use the
+existing GitHub issue endpoint with explicit user action. The editor borrows keymaps
+and blame lines while drawing, and macOS Settings announces page selections.
+
+The next platform checks include the manual Windows Arm64 MSIX workflow, Windows
+performance with `perf_only=native10k-untracked`, VoiceOver Settings selection and
+macOS signing with a Developer ID. These changes have no new platform results yet.
+
 ## Remaining work
 
-- Release services and identity: production update/crash/feedback endpoints and release
-  signing remain. The Partner Center identity is configured as `themuddfamily.RustPHP`;
+- Release services and identity: live acceptance of GitHub update, feedback and crash
+  links and production release signing remain. The Partner Center identity is configured as `themuddfamily.RustPHP`;
   Store package 1.1.0.0 was install-verified and submitted by the owner on December 14.
   Certification is pending; do not describe the Store identity as a placeholder.
 - Distribution: macOS Developer ID signing/notarization and real-hardware acceptance;
