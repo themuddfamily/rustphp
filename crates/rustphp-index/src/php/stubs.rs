@@ -335,6 +335,17 @@ mod tests {
             language_level: Some((8, 3)),
         };
         assert_eq!(index.functions("mb_strlen", &with_mbstring).len(), 1);
+        let manual = PhpIndexFilter {
+            extensions: Some(["apcu".to_string(), "ds".to_string()].into()),
+            language_level: Some((8, 3)),
+        };
+        assert_eq!(index.constants("APC_ITER_ALL", &manual).len(), 1);
+        assert!(index.constants("APC_ITER_ALL", &core_only).is_empty());
+        assert!(index.class(r"Ds\Collection", &manual).is_some());
+        let apcu = std::fs::read_to_string(dir.join("apcu/apcu.php")).unwrap();
+        assert!(apcu.contains("Fetch a stored value from the cache"));
+        let ds = std::fs::read_to_string(dir.join("ds/ds.php")).unwrap();
+        assert!(ds.contains(r"class Deque implements \Ds\Sequence, \ArrayAccess"));
         // Version-specific declarations: str_contains is PHP 8.0+.
         let php74 = PhpIndexFilter {
             extensions: None,
