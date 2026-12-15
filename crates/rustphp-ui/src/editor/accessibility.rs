@@ -18,7 +18,10 @@
 //! is a group that announces every caret move with its line context, and the
 //! text runs hang off a read-only Document child. On a hosted runner VoiceOver
 //! read a focused editor text area's contents but not its caret moves, so the
-//! text control would have taken the spoken caret away there.
+//! text control would have taken the spoken caret away there. Native macOS
+//! acceptance can opt in with `RUSTPHP_MACOS_NATIVE_EDITOR_TEXT=1`; this uses
+//! the editable text shape, selection actions and native-only caret/typing
+//! speech so the probes cannot pass through the group's live-region fallback.
 use super::EditorState;
 use egui::accesskit::{Node, Role, TextPosition, TextSelection};
 use std::sync::Arc;
@@ -55,7 +58,17 @@ pub(crate) fn native_text_control(ctx: &egui::Context) -> bool {
         return native;
     }
     let _ = ctx;
-    !cfg!(target_os = "macos")
+    #[cfg(target_os = "macos")]
+    {
+        // Explicit native acceptance mode: leave the proven group fallback as
+        // the default until VoiceOver caret and typed-echo probes pass on a Mac.
+        static NATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *NATIVE.get_or_init(|| {
+            std::env::var("RUSTPHP_MACOS_NATIVE_EDITOR_TEXT").is_ok_and(|value| value == "1")
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    true
 }
 
 /// The full caret announcement of the group-shaped editor: position, modes
