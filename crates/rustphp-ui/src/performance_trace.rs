@@ -270,6 +270,11 @@ pub(crate) fn phase(name: &'static str) {
         }
     });
 }
+fn trace_frame_phases(duration: Duration, typing: bool) -> bool {
+    // A typing frame can miss the 16 ms budget without reaching the general slow-frame cutoff.
+    duration >= SLOW_FRAME || (typing && duration >= Duration::from_millis(16))
+}
+
 pub(crate) fn frame(duration: Duration, had_input: bool) {
     let phases = PHASES.with(|phases| {
         let mut phases = phases.borrow_mut();
@@ -282,7 +287,7 @@ pub(crate) fn frame(duration: Duration, had_input: bool) {
     });
     if let Some(sink) = sink() {
         if let Ok(mut sink) = sink.lock() {
-            if duration >= SLOW_FRAME && !phases.is_empty() {
+            if trace_frame_phases(duration, sink.typing.is_some()) && !phases.is_empty() {
                 let mut by_name = serde_json::Map::new();
                 for (name, ms) in phases.iter().filter(|(_, ms)| *ms >= 1.0) {
                     let total = by_name.get(*name).and_then(Value::as_f64).unwrap_or(0.0) + ms;
@@ -377,6 +382,14 @@ pub(crate) fn mode(power_save: bool, indexing: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_misses_have_phase_data_even_below_general_cutoff() {
+        assert!(!trace_frame_phases(Duration::from_millis(15), true));
+        assert!(trace_frame_phases(Duration::from_millis(16), true));
+        assert!(!trace_frame_phases(Duration::from_millis(16), false));
+        assert!(trace_frame_phases(SLOW_FRAME, false));
+    }
 
     fn limits(max_rows: usize, count_only: &[&str]) -> RowLimits {
         RowLimits {

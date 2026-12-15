@@ -10012,6 +10012,7 @@ impl IdeApp {
         {
             self.refresh_file_permissions(i);
         }
+        crate::performance_trace::phase("editor_tabs_and_permissions");
         if self.detached == Some(i) {
             // A detached tab has one rendering owner. Rendering its EditorView
             // here as well would overwrite viewport state from the OS window.
@@ -10099,7 +10100,6 @@ impl IdeApp {
             // Inactive group: draw its editor without keyboard focus; clicking it activates the group.
             let opts = self.edit_options_for(i);
             let font_size = self.font_size();
-            let keymap = self.keymap.clone();
             let tab_path = self.tabs[i].state.path.clone();
             let bp_lines = self.breakpoint_lines(tab_path.as_deref());
             let inline_vals = self.debug_inline_values(i);
@@ -10139,7 +10139,7 @@ impl IdeApp {
                     theme: &theme,
                     settings,
                     opts: &opts,
-                    keymap: &keymap,
+                    keymap: &self.keymap,
                     font_size,
                     search_highlights: &search_highlights,
                     request_focus: false,
@@ -10188,9 +10188,9 @@ impl IdeApp {
         self.editor_breadcrumbs(ui, i);
         // An in-place rename in another editor ends (its keys are handled in global_shortcuts).
         self.inplace_rename_check_editor(i);
+        crate::performance_trace::phase("editor_controls");
         let opts = self.edit_options();
         let font_size = self.font_size();
-        let keymap = self.keymap.clone();
         // Also with the find bar open: opening a file or jumping to a declaration
         // focuses the editor (the bar's query field cancels this when it takes focus).
         let request_focus = self.active == Some(i)
@@ -10202,11 +10202,6 @@ impl IdeApp {
         let inline_vals = self.debug_inline_values(i);
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
-        let annotations: Option<Vec<(String, u8, String)>> = self
-            .blame
-            .as_ref()
-            .filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path()))
-            .map(|(_, _, l)| l.clone());
         let coverage: Vec<(usize, u8)> = tab_path
             .as_deref()
             .map(|p| self.coverage_panel.lines_for(p))
@@ -10257,13 +10252,12 @@ impl IdeApp {
                     )
                 })
                 .unwrap_or_default();
-            let bp_lines = bp_lines.clone();
             let cfg = ViewConfig {
                 scheme,
                 theme: &theme,
                 settings,
                 opts: &opts,
-                keymap: &keymap,
+                keymap: &self.keymap,
                 font_size,
                 search_highlights: &search_highlights,
                 request_focus,
@@ -10276,11 +10270,17 @@ impl IdeApp {
                 gutter_markers: &gutter_markers,
                 gutter_quick_fixes: &gutter_quick_fixes,
                 code_vision: self.code_vision.display_for(&tab.state),
-                annotations: annotations.as_deref(),
+                annotations: self
+                    .blame
+                    .as_ref()
+                    .filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path()))
+                    .map(|(_, _, lines)| lines.as_slice()),
                 coverage: &coverage,
                 keyboard,
             };
+            crate::performance_trace::phase("editor_view_inputs");
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+            crate::performance_trace::phase("editor_view");
         }
         self.reconcile_document_markers();
         let ctx = ui.ctx().clone();
@@ -10377,6 +10377,7 @@ impl IdeApp {
         }
         self.change_popup_ui(ui, i);
         self.inplace_rename_follow(i);
+        crate::performance_trace::phase("editor_events");
         self.after_editor(ui, i);
     }
 
