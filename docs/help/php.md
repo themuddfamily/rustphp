@@ -20,26 +20,28 @@ For an API missing from the bundle, add a declaration directory under **Custom
 stub directories**. See the [bundle provenance](../../crates/rustphp-index/php-stubs/REVISION)
 for the source pins and licenses.
 
-The replacement bundle has 172 extension and runtime groups, down from 199.
+The bundle has 175 extension and runtime groups. It includes first-party stubs
+for Brotli, Zstandard and OpenTelemetry instrumentation.
 The old labels `interbase`, `libsodium`, and `zend opcache` correspond to
 `ibase`, `sodium`, and `opcache` in the new bundle. The following other
 groups from the old bundle have no dedicated group in the replacement.
 
-`aerospike`, `blackfire`, `brotli`, `cassandra`, `couchbase`, `couchbase_v2`,
+`aerospike`, `blackfire`, `cassandra`, `couchbase`, `couchbase_v2`,
 `crypto`, `ddtrace`, `decimal`, `ds_v2`, `elastic_apm`, `excimer`, `ffmpeg`,
 `frankenphp`, `geos`, `grpc`, `http`, `io`, `jsonpath`, `judy`, `leveldb`,
 `libevent`, `libvirt-php`, `mapscript`, `maxminddb`, `meminfo`, `ming`, `mongo`,
-`mosquitto-php`, `mssql`, `ncurses`, `newrelic`, `opentelemetry`, `pam`, `pcov`,
+`mosquitto-php`, `mssql`, `ncurses`, `newrelic`, `pam`, `pcov`,
 `pdflib`, `pq`, `proctitle`, `regex`, `relay`, `saxonc`, `simple_kafka_client`,
 `snappy`, `spltype`, `sqlite`, `suhosin`, `sybase`, `uploadprogress`, `uuid`,
 `uv`, `winbinder`, `xcache`, `xxtea`, `zend`, `zendcache`, `zenddebugger`,
-`zendutils`, and `zstd`.
+and `zendutils`.
 
-Declarations generated from manual synopses use the first documented overload
-and include short descriptions and class relationships where documented.
-Global constants from extension constant lists have placeholder values.
-Class constants, unresolved references and additional overloads can still be
-missing. Use custom stubs when a project requires more precise declarations.
+For manual-derived APIs, the index uses the first documented signature.
+Quick Documentation shows alternate signatures under **Overloads**. The
+bundle includes documented class relationships, constructors, properties and
+constants. Manual-derived constants use placeholder values. Missing references
+and differences between extension versions can still affect completion and
+inspections. Use custom stubs for project-specific declarations.
 
 ## Composer
 

@@ -32,6 +32,15 @@ SOURCES = (
     ('rdkafka', 'https://github.com/arnaud-lb/php-rdkafka',
      '1686d4b78657fb678488afa6d27c92e1a73a186b', 'MIT',
      'LICENSE-RDKAFKA', ('*.stub.php',)),
+    ('brotli', 'https://github.com/kjdev/php-ext-brotli',
+     '6d7ab948d8847e519f0234f96c25340b922457c5', 'MIT',
+     'LICENSE-BROTLI', ('brotli.stub.php',)),
+    ('zstd', 'https://github.com/kjdev/php-ext-zstd',
+     '76542b4551a7d97a44924390b7a3b0bc56f8812d', 'MIT',
+     'LICENSE-ZSTD', ('zstd.stub.php',)),
+    ('opentelemetry', 'https://github.com/open-telemetry/opentelemetry-php-instrumentation',
+     '55f23a9b4bb19cb8b6fdea02842ae92b547e4640', 'Apache-2.0',
+     'LICENSE-OPENTELEMETRY', ('ext/opentelemetry.stub.php',)),
 )
 
 
@@ -72,7 +81,7 @@ if __name__ == '__main__':
     parser.add_argument('phpredis', type=Path)
     parser.add_argument('xdebug', type=Path)
     parser.add_argument('output', type=Path)
-    for extension in ('amqp', 'ast', 'msgpack', 'rdkafka'):
+    for extension, *_ in SOURCES[2:]:
         parser.add_argument('--' + extension, type=Path)
     args = parser.parse_args()
-    generate((args.phpredis, args.xdebug, args.amqp, args.ast, args.msgpack, args.rdkafka), args.output)
+    generate([args.phpredis, args.xdebug, *(getattr(args, row[0]) for row in SOURCES[2:])], args.output)

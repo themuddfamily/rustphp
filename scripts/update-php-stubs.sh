@@ -58,9 +58,24 @@ if [[ ! -d "$rdkafka" ]]; then
     mkdir -p "$rdkafka"
     fetch https://github.com/arnaud-lb/php-rdkafka.git 1686d4b78657fb678488afa6d27c92e1a73a186b "$rdkafka"
 fi
+brotli="${BROTLI_SOURCE:-$work/brotli}"
+if [[ ! -d "$brotli" ]]; then
+    mkdir -p "$brotli"
+    fetch https://github.com/kjdev/php-ext-brotli.git 6d7ab948d8847e519f0234f96c25340b922457c5 "$brotli"
+fi
+zstd="${ZSTD_SOURCE:-$work/zstd}"
+if [[ ! -d "$zstd" ]]; then
+    mkdir -p "$zstd"
+    fetch https://github.com/kjdev/php-ext-zstd.git 76542b4551a7d97a44924390b7a3b0bc56f8812d "$zstd"
+fi
+opentelemetry="${OPENTELEMETRY_SOURCE:-$work/opentelemetry}"
+if [[ ! -d "$opentelemetry" ]]; then
+    mkdir -p "$opentelemetry"
+    fetch https://github.com/open-telemetry/opentelemetry-php-instrumentation.git 55f23a9b4bb19cb8b6fdea02842ae92b547e4640 "$opentelemetry"
+fi
 php74="${PHP74_SOURCE:-$work/php74}"
 if [[ ! -d "$php74" ]]; then
     mkdir -p "$php74"
     fetch https://github.com/php/php-src.git dca8d5565b947270a29f232bc54efd9df3b92b94 "$php74"
 fi
-python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$amqp" "$ast" "$msgpack" "$rdkafka" "$php74" "$here/crates/rustphp-index/php-stubs"
+python3 "$here/scripts/build-php-stubs.py" "$phpstan" "$php_src" "$manual" "$redis" "$xdebug" "$amqp" "$ast" "$msgpack" "$rdkafka" "$brotli" "$zstd" "$opentelemetry" "$php74" "$here/crates/rustphp-index/php-stubs"

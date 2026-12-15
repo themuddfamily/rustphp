@@ -28,6 +28,9 @@ def text(node):
 
 def xml(path):
     raw = path.read_text(encoding='utf-8')
+    # Preserve common inline type names in summaries without resolving external entities.
+    raw = re.sub(r'&(array|string|bool|int|float|object|resource|mixed|null|true|false);',
+                 lambda m: m[1], raw)
     # Keep predefined/numeric XML entities, remove documentation cross references.
     raw = re.sub(r'&([A-Za-z_][\w.:-]*);', lambda m: m[0] if m[1] in
                  {'amp', 'lt', 'gt', 'apos', 'quot'} else '', raw)
@@ -56,6 +59,8 @@ def typename(node):
 
 
 def signature(node):
+    if node.find('methodname/replaceable') is not None:
+        return None
     name = text(node.find('methodname')).replace('->', '::')
     if (not name or len(name.split('::')) > 2
             or not all(NAME.fullmatch(p) for p in name.split('::'))
@@ -78,7 +83,7 @@ def signature(node):
         default = text(param.find('initializer'))
         optional = param.get('choice') == 'opt' or bool(default)
         # A documented optional default may be symbolic or prose. Null is a safe
-        # indexing placeholder; retain the exact documented value in PHPDoc.
+        # indexing placeholder when no executable default is available.
         if optional and not variadic:
             if typ and typ not in {'mixed', 'null'} and 'null' not in typ.split('|'):
                 typ += '|null'
@@ -90,7 +95,8 @@ def signature(node):
     ret = typename(node.find('type'))
     if name.split('::')[-1].lower() in {'__construct', '__destruct'}:
         ret = ''
-    prefix = ('public ' + ('static ' if 'static' in modifiers else '')) if '::' in name else ''
+    visibility = next((m for m in modifiers if m in ('private', 'protected', 'public')), 'public')
+    prefix = (visibility + ' ' + ('static ' if 'static' in modifiers else '')) if '::' in name else ''
     short = name.split('::')[-1].rsplit('\\', 1)[-1]
     return name, prefix + 'function ' + short + '(' + ', '.join(params) + ')' + (': ' + ret if ret else '') + ' {}'
 
@@ -148,6 +154,42 @@ def class_constants(synopsis):
             yield name, typename(field.find('type'))
 
 
+def class_properties(synopsis):
+    for field in synopsis.findall('fieldsynopsis'):
+        modifiers = [text(n) for n in field.findall('modifier')]
+        visibility = next((m for m in modifiers if m in ('private', 'protected', 'public')), None)
+        if 'const' in modifiers or not visibility:
+            continue
+        name = text(field.find('varname')).rsplit('::', 1)[-1].lstrip('$')
+        if not IDENT.fullmatch(name):
+            continue
+        typ = typename(field.find('type'))
+        if set(typ.split('|')) & {'callable', 'void', 'never', 'static'}:
+            typ = ''
+        parts = [visibility]
+        if 'static' in modifiers:
+            parts.append('static')
+        if typ:
+            parts.append(typ)
+        yield name, ' '.join([*parts, '$' + name + ';'])
+
+
+def api_synopses(node):
+    # Parameter sections describe callback prototypes which are not global APIs.
+    if node.tag == 'chapter':
+        # Tutorial chapters contain illustrative prototypes (e.g. ev and event).
+        for entry in node.iter('refentry'):
+            yield from api_synopses(entry)
+        return
+    if node.tag in ('methodsynopsis', 'constructorsynopsis', 'destructorsynopsis'):
+        yield node
+        return
+    if node.tag == 'refsect1' and node.get('role') not in (None, 'description'):
+        return
+    for child in node:
+        yield from api_synopses(child)
+
+
 def remember_signature(items, key, declaration, doc):
     if key not in items:
         items[key] = ([], doc)
@@ -184,6 +226,7 @@ def generate(source, output):
         functions, classes = {}, collections.defaultdict(dict)
         declarations, constants = {}, {}
         members = collections.defaultdict(dict)
+        properties = collections.defaultdict(dict)
         for path in sorted(extension.rglob('*.xml')):
             try:
                 root = xml(path)
@@ -207,7 +250,10 @@ def generate(source, output):
                     declarations.setdefault(cls, (kind, header))
                     for constant, typ in class_constants(synopsis):
                         members[cls].setdefault(constant, (typ, relative))
-            for synopsis in root.iter('methodsynopsis'):
+                    if kind == 'class':
+                        for prop, declaration in class_properties(synopsis):
+                            properties[cls].setdefault(prop, (declaration, relative))
+            for synopsis in api_synopses(root):
                 result = signature(synopsis)
                 if result is None:
                     continue
@@ -237,6 +283,8 @@ def generate(source, output):
                 annotation = '@var ' + typ + ' ' if typ else ''
                 body.extend(['    /** ' + annotation + '@see ' + SOURCE + '/blob/' + PIN + '/' + path + ' */',
                              '    public const ' + constant + ' = null;'])
+            for declaration, path in properties[cls].values():
+                body.extend(['    ' + documentation(path, None), '    ' + declaration])
             for signatures, doc in methods.values():
                 declaration = signatures[0]
                 doc = overload_documentation(doc, signatures)
@@ -257,11 +305,12 @@ def generate(source, output):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         counts[extension.name] = {'functions': len(functions), 'classes': len(classes),
+                                  'properties': sum(map(len, properties.values())),
                                   'constants': len(constants), 'class_constants': sum(map(len, members.values())), 'methods': sum(map(len, classes.values()))}
     output.mkdir(parents=True, exist_ok=True)
     provenance = {'source': SOURCE, 'commit': revision, 'license': 'CC-BY-3.0-or-later',
                   'attribution': 'PHP Documentation Group', 'generator': 'scripts/php-manual-stubs.py',
-                  'changes': 'DocBook API synopses transformed into declaration-only PHP; one declaration retained with alternate overloads in PHPDoc; optional defaults normalized to null; documented class/interface inheritance retained; refpurpose summaries and documented class constants retained, constant values normalized to null, unresolved entities omitted.',
+                  'changes': 'DocBook API synopses transformed into declaration-only PHP; one declaration retained with alternate overloads in PHPDoc; optional defaults normalized to null; documented class/interface inheritance retained; refpurpose summaries and documented class constants, properties, constructors and destructors retained, constant values normalized to null, unresolved entities omitted.',
                   'limitations': 'Documented APIs only; aliases without synopses, relationships expressed only through unresolved entities, and undocumented APIs are not reconstructed.',
                   'extensions': counts, 'unparsed_files': errors}
     (output / 'PHP_MANUAL_PROVENANCE.json').write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n')

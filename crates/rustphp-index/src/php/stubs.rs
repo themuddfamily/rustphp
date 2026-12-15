@@ -346,6 +346,22 @@ mod tests {
         assert!(apcu.contains("Fetch a stored value from the cache"));
         let ds = std::fs::read_to_string(dir.join("ds/ds.php")).unwrap();
         assert!(ds.contains(r"class Deque implements \Ds\Sequence, \ArrayAccess"));
+        assert!(ds.contains("public const MIN_CAPACITY = null;"));
+        assert!(index.functions("callback", &manual).is_empty());
+        for (extension, function) in [
+            ("brotli", "brotli_compress"),
+            ("zstd", "zstd_uncompress"),
+            ("opentelemetry", r"OpenTelemetry\Instrumentation\hook"),
+        ] {
+            let filter = PhpIndexFilter {
+                extensions: Some([extension.to_owned()].into()),
+                language_level: Some((8, 3)),
+            };
+            assert_eq!(index.functions(function, &filter).len(), 1, "{extension}");
+            assert!(index.functions(function, &core_only).is_empty());
+        }
+        let yac = std::fs::read_to_string(dir.join("yac/yac.php")).unwrap();
+        assert!(yac.contains("@overload public function add(array $values"));
         // Version-specific declarations: str_contains is PHP 8.0+.
         let php74 = PhpIndexFilter {
             extensions: None,

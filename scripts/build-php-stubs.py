@@ -12,7 +12,7 @@ import tempfile
 
 PHPSTAN_PIN = 'd6bffbcc3afad4eb789240915e3690eefcc3e279'
 PHP_SRC_PIN = '685e99655ae97c667950f7f7d176985958718f56'
-GENERATOR_VERSION = '2'
+GENERATOR_VERSION = '3'
 
 
 def verify_checkout(path, revision):
@@ -42,7 +42,7 @@ def destination(relative):
     raise ValueError(f'Unexpected upstream stub directory: {relative}')
 
 
-def build(phpstan, php_src, manual, redis, xdebug, amqp, ast, msgpack, rdkafka, php74, out):
+def build(phpstan, php_src, manual, redis, xdebug, amqp, ast, msgpack, rdkafka, brotli, zstd, opentelemetry, php74, out):
     verify_checkout(phpstan, PHPSTAN_PIN)
     verify_checkout(php_src, PHP_SRC_PIN)
     members = {}
@@ -116,6 +116,9 @@ namespace RustPHP\\Stub\\Internal;
             ('ast', ast, '208c2942859bc6f4e9a4dcb9ed82b4c1154447f2'),
             ('msgpack', msgpack, '4a6890850a9065f9a211951df4fc39c5a4c498ab'),
             ('rdkafka', rdkafka, '1686d4b78657fb678488afa6d27c92e1a73a186b'),
+            ('brotli', brotli, '6d7ab948d8847e519f0234f96c25340b922457c5'),
+            ('zstd', zstd, '76542b4551a7d97a44924390b7a3b0bc56f8812d'),
+            ('opentelemetry', opentelemetry, '55f23a9b4bb19cb8b6fdea02842ae92b547e4640'),
         ]
         command = ['python3', str(Path(__file__).with_name('php-first-party-stubs.py')), str(redis), str(xdebug), str(stage)]
         for name, checkout, pin in extra:
@@ -138,7 +141,7 @@ namespace RustPHP\\Stub\\Internal;
     historical = SourceFileLoader('php_historical_stubs', str(Path(__file__).with_name('php-historical-stubs.py'))).load_module()
     historical.apply(php74, members)
     members['LICENSE'] += b'\n\n' + members['LICENSE-PHP74']
-    for license_name in ('LICENSE-AMQP', 'LICENSE-AST', 'LICENSE-MSGPACK', 'LICENSE-RDKAFKA'):
+    for license_name in ('LICENSE-AMQP', 'LICENSE-AST', 'LICENSE-MSGPACK', 'LICENSE-BROTLI', 'LICENSE-ZSTD', 'LICENSE-OPENTELEMETRY', 'LICENSE-RDKAFKA'):
         members['LICENSE'] += b'\n\n' + members[license_name]
     digest = hashlib.sha256()
     for name, content in sorted(members.items()):
@@ -165,9 +168,10 @@ Global constants: {constants}, extracted from top-level .stub.php declarations;
 conditional duplicate names collapse to the first declaration in each input file.
 Supplemental PHP extension declarations: official PHP Documentation Group,
 https://github.com/php/doc-extensions at ee9166267b0e0313b1ccddc97f50065f26f44136.
-DocBook API synopses transformed by scripts/php-manual-stubs.py; documented
-first overload, refpurpose summaries, class and interface relationships and
-global constant terms from constants.xml (null placeholders for values).
+DocBook API synopses transformed by scripts/php-manual-stubs.py with
+one declaration per function or method with alternate signatures in @overload,
+refpurpose summaries, class relationships, properties, and class and global
+constant declarations (null placeholders for values).
 Coverage and attribution: archive PHP_MANUAL_PROVENANCE.json.
 First-party extension declarations (unchanged source stubs):
 https://github.com/phpredis/phpredis at 4b2f460a81916fcca2323c10296f73eaff7e90e3;
@@ -177,6 +181,9 @@ https://github.com/php-amqp/php-amqp at 45ffedcc3103930bca56ff4fc6fecab8786c5860
 https://github.com/nikic/php-ast at 208c2942859bc6f4e9a4dcb9ed82b4c1154447f2;
 https://github.com/msgpack/msgpack-php at 4a6890850a9065f9a211951df4fc39c5a4c498ab;
 https://github.com/arnaud-lb/php-rdkafka at 1686d4b78657fb678488afa6d27c92e1a73a186b.
+https://github.com/kjdev/php-ext-brotli at 6d7ab948d8847e519f0234f96c25340b922457c5 (MIT).
+https://github.com/kjdev/php-ext-zstd at 76542b4551a7d97a44924390b7a3b0bc56f8812d (MIT).
+https://github.com/open-telemetry/opentelemetry-php-instrumentation at 55f23a9b4bb19cb8b6fdea02842ae92b547e4640 (Apache-2.0).
 Licenses: PHP-3.01 (AMQP), BSD-3-Clause (ast, msgpack), MIT (rdkafka).
 First-party provenance: archive PHP_FIRST_PARTY_PROVENANCE.json.
 Additional licenses: PHP-3.01 (phpredis), Xdebug License 1.03 (Xdebug).

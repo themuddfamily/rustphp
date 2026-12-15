@@ -23,6 +23,32 @@ class ManualOverloads(unittest.TestCase):
         </classsynopsis>''')
         self.assertEqual(list(manual.class_constants(node)), [('FLAG', 'int')])
 
+    def test_property_and_constructor_visibility_and_callback_filtering(self):
+        root = ET.fromstring("""<refentry>
+          <classsynopsis>
+            <fieldsynopsis><modifier>public</modifier><modifier>static</modifier>
+              <type>int</type><varname>count</varname></fieldsynopsis>
+            <fieldsynopsis><modifier>public</modifier><modifier>const</modifier>
+              <varname>FLAG</varname></fieldsynopsis>
+          </classsynopsis>
+          <refsect1 role="description"><constructorsynopsis><modifier>private</modifier>
+            <methodname>Box::__construct</methodname></constructorsynopsis></refsect1>
+          <refsect1 role="parameters"><methodsynopsis>
+            <methodname>callback</methodname></methodsynopsis></refsect1>
+        </refentry>""")
+        self.assertEqual(list(manual.class_properties(root.find('classsynopsis'))),
+                         [('count', 'public static int $count;')])
+        self.assertEqual([manual.signature(node) for node in manual.api_synopses(root)],
+                         [('Box::__construct', 'private function __construct() {}')])
+
+    def test_tutorial_prototypes_are_not_extension_functions(self):
+        node = ET.fromstring("""<chapter>
+          <methodsynopsis><methodname>callback</methodname></methodsynopsis>
+          <refentry><refsect1 role="description">
+            <methodsynopsis><methodname>event_init</methodname></methodsynopsis>
+          </refsect1></refentry></chapter>""")
+        self.assertEqual([manual.signature(n)[0] for n in manual.api_synopses(node)], ['event_init'])
+
     def test_invalid_qualified_names_are_rejected(self):
         for name in ['Vendor\\', 'Vendor\\\\name', 'Class::bad\\method', 'Class::method::other']:
             with self.subTest(name=name):
