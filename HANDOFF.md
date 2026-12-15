@@ -1,28 +1,70 @@
 # RustPHP handoff
 
-RustPHP is a full-featured PHP IDE in Rust, forked from RustPy (a PyCharm-like Python IDE)
-at RustPy commit 52d68af3 on 2026-10-22.
+RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
+2026-10-22. This handoff reflects the roadmap through 2026-12-14; consult
+[roadmap.md](roadmap.md) for feature scope and the latest evidence.
 
-## Fork state
+## Current implementation
 
-- 22c6ce1d renamed crates (`rustphp-*`), the `rustphp` binary, configuration and project
-  directories (`rustphp`, `.rustphp`), `RUSTPHP_*` environment variables, product strings
-  and installer GUIDs. Follow-up commits fixed fixtures broken by the rename and re-ran
-  `cargo fmt`.
-- Most code is still Python-flavoured: the parser, semantic model, inspections, debugger,
-  test runners and package tools target Python. Gating that code and adding PHP support are
-  open roadmap items.
+- The rename and PHP retargeting are implemented. The default product is PHP-only;
+  Python support is an explicit opt-in feature. Shared language-neutral infrastructure
+  remains shared. See [docs/php-retargeting.md](docs/php-retargeting.md).
+- Native PHP support includes parsing, Composer/autoload indexing, semantic analysis,
+  completion, inspections, navigation, refactoring, formatting, generation and PHPDoc.
+  External Intelephense/Phpactor support remains an optional backend.
+- PHP interpreters and run configurations, Composer, Xdebug/DBGp and Zend debugging,
+  profiling, PHPUnit/Pest and other PHP test tools, frameworks, template languages,
+  quality tools and web-stack integrations are implemented; individual acceptance
+  evidence and limitations are recorded in the roadmap.
 - RustPHP never reads RustPy's configuration directory. RustPy settings come over only
-  through an explicit Import Settings of a RustPy export
-  (see [docs/configuration-directories.md](docs/configuration-directories.md)).
-- RustPy's own handoff, verification evidence and history stay in RustPy
-  (`git show 52d68af3:HANDOFF.md`, `git show 52d68af3:roadmap.md`). Items marked "inherited
-  from RustPy" in the roadmap were verified there and still need re-verification here.
+  through an explicit Import Settings of a RustPy export; see
+  [docs/configuration-directories.md](docs/configuration-directories.md).
 
-## Where to look
+## Verification state
 
-- [roadmap.md](roadmap.md) is the source of truth for scope, priorities and status.
-- [AGENTS.md](AGENTS.md) holds the working rules (worktrees, resource limits, verification
-  stages, temporary directories).
-- [docs/architecture.md](docs/architecture.md) and [docs/contributing.md](docs/contributing.md)
-  describe the workspace and how to change it.
+- All 141 inherited completed rows were re-verified in RustPHP in November 2026;
+  evidence lives in [qa/reverify/](qa/reverify/). RustPy's historical evidence remains
+  available through `git show 52d68af3:HANDOFF.md` and `git show 52d68af3:roadmap.md`.
+- The latest recorded three-OS CI matrix is green on Linux, Windows and macOS at
+  17964ba18 (run 49017475947), following the December 12 performance and accessibility
+  changes. This covers formatting, strict Clippy, full suites, PHP-only gating and
+  binary builds. These are recorded results, not a fresh verification of later commits.
+- Linux performance targets pass, including the quiet-machine GPU runs. Windows and
+  macOS have hosted-runner measurements with remaining misses and acceptance gaps.
+  Platform packaging and screen-reader evidence is linked from the roadmap.
+- Seven roadmap rows remain partial. Preserve existing evidence and keep `[~]` until
+  the remaining implementation and required acceptance checks are complete.
+
+## Remaining work
+
+- Release services and identity: production update/crash/feedback endpoints and release
+  signing remain. The Partner Center identity is configured as `themuddfamily.RustPHP`;
+  Store package 1.1.0.0 was install-verified and submitted by the owner on December 14.
+  Certification is pending; do not describe the Store identity as a placeholder.
+- Distribution: macOS Developer ID signing/notarization and real-hardware acceptance;
+  Windows Arm acceptance and software-rendering fallback without an OpenGL 2.0 driver.
+- Performance: Windows typing tails on the software renderer, the Windows 10k-untracked
+  files case, macOS cancellation samples and popup misses, and real Windows/Mac hardware
+  and GPU acceptance. See [qa/performance/REPORT-php.md](qa/performance/REPORT-php.md).
+- Accessibility: VoiceOver typed echo/caret tracking, its failing Settings Accessibility
+  page selection step, and by-ear checks on real machines. Linux Orca and Windows NVDA
+  already have passing automated acceptance evidence.
+- Runtime stubs and bundled documentation: the independent bundle has narrower coverage
+  for some third-party extensions and varying documentation/return-type precision;
+  bundled-documentation GUI verification remains deferred.
+
+## Continuing work
+
+- Follow [AGENTS.md](AGENTS.md): bounded feature worktrees, explicit owned-file commits,
+  integration by the orchestrator, and final verification before an agent-initiated push.
+  Defer suites, GUI checks and benchmarks during feature implementation.
+- Coordinate builds centrally. Local verification must use at most two CPU cores,
+  two Cargo jobs, two Rayon workers and two Rust test threads at reduced priority,
+  with inherited CPU affinity. Follow [docs/build-footprint.md](docs/build-footprint.md)
+  to avoid stale worktree artifacts and unnecessary duplicate builds.
+- Keep at most ten top-level RustPHP temporary folders and place isolated smoke/test
+  `TMPDIR`s inside an existing RustPHP temporary root.
+- [docs/architecture.md](docs/architecture.md) and
+  [docs/contributing.md](docs/contributing.md) describe the workspace and change workflow.
+  Read the latest progress within each roadmap row: older chronological notes may
+  describe gaps subsequently closed.
