@@ -427,7 +427,16 @@ def main():
                 break
         check("Tab reaches the Accessibility settings page entry", found)
         if found:
-            step("select Accessibility page (Space)", ["space"], settle=2, expect=[r"accessibility"])
+            rec = step("select Accessibility page (Space)", ["space"], settle=2,
+                       expect=[r"accessibility"], expect_focus=[r"accessibility"])
+            # Speech must name the page, and Space must really select it rather
+            # than merely leave focus on an unselected navigation toggle.
+            selected = rec["focus"] or {}
+            check("Accessibility page entry is selected after Space",
+                  bool(selected) and label_of(selected).strip().lower() == "accessibility"
+                  and (selected.get("value") in ("1", "True", "true")
+                       or selected.get("selected") in ("1", "True", "true")),
+                  focus=selected)
             reached = False
             for i in range(60):
                 rec = step(f"Accessibility page: Tab #{i + 1}", ["tab"], settle=0.6, expect=[], timeout=3)
