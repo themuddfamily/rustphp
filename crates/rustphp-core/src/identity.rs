@@ -48,8 +48,8 @@ pub const HELP_URL: &str = "https://github.com/themuddfamily/rustphp#readme";
 /// Help › Submit Feedback / Contact Support: a pre-filled issue draft the user reviews in
 /// the browser. Nothing is sent by the IDE.
 pub const FEEDBACK_URL: &str = "https://github.com/themuddfamily/rustphp/issues/new";
-/// Crash reports: a pre-filled issue draft with the `crash` label. A placeholder until a
-/// real crash-report service exists; RustPHP never uploads crash data by itself.
+/// Crash reports: the issue dialog requests the `crash` label when the user selects it.
+/// The browser opens a draft without automatically attaching any local crash data.
 pub const CRASH_REPORT_URL: &str =
     "https://github.com/themuddfamily/rustphp/issues/new?labels=crash";
 

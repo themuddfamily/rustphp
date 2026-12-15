@@ -13,6 +13,7 @@ pub(super) struct State {
     title: String,
     description: String,
     include_system: bool,
+    crash: bool,
     job: Option<(Kind, TaskHandle<Artifact>)>,
     artifact: Option<Artifact>,
     message: String,
@@ -20,7 +21,12 @@ pub(super) struct State {
     process_cpu_percent: Option<f64>,
 }
 
-fn issue_url(title: &str, description: &str, system: Option<&str>) -> Result<String, String> {
+fn issue_url(
+    title: &str,
+    description: &str,
+    system: Option<&str>,
+    crash: bool,
+) -> Result<String, String> {
     let title = title.trim();
     if title.is_empty() || description.trim().is_empty() {
         return Err("Enter a title and steps to reproduce".into());
@@ -33,8 +39,12 @@ fn issue_url(title: &str, description: &str, system: Option<&str>) -> Result<Str
         body.push_str("\n\nSystem information:\n");
         body.push_str(system);
     }
-    let mut url =
-        url::Url::parse(rustphp_core::identity::FEEDBACK_URL).map_err(|error| error.to_string())?;
+    let endpoint = if crash {
+        rustphp_core::identity::CRASH_REPORT_URL
+    } else {
+        rustphp_core::identity::FEEDBACK_URL
+    };
+    let mut url = url::Url::parse(endpoint).map_err(|error| error.to_string())?;
     url.query_pairs_mut()
         .append_pair("title", title)
         .append_pair("body", &body);
@@ -327,12 +337,13 @@ impl IdeApp {
                 ui.label(crate::i18n::tr_static("Title")); ui.text_edit_singleline(&mut state.title);
                 ui.label(crate::i18n::tr_static("Steps to reproduce, expected behavior, and actual behavior"));
                 ui.add(egui::TextEdit::multiline(&mut state.description).desired_rows(12).desired_width(f32::INFINITY));
+                ui.checkbox(&mut state.crash, crate::i18n::tr_static("Report a RustPHP crash"));
                 ui.checkbox(&mut state.include_system, crate::i18n::tr_static("Include build / runtime / OS information"));
                 let system = help_workspace::about_info();
                 if state.include_system { ui.collapsing(crate::i18n::tr_static("Preview system information"), |ui| {ui.monospace(&system);}); }
-                ui.label(crate::i18n::tr_static("Opens a browser draft for your review. Logs, diagnostic captures and project files are not attached."));
+                ui.label(crate::i18n::tr_static("Opening the draft sends the text above to GitHub in the browser URL. Remove sensitive details first. No files or logs are attached."));
                 if ui.button(crate::i18n::tr_static("Open issue draft in browser")).clicked() {
-                    match issue_url(&state.title, &state.description, state.include_system.then_some(system.as_str())) {
+                    match issue_url(&state.title, &state.description, state.include_system.then_some(system.as_str()), state.crash) {
                         Ok(url) => draft = Some(url),
                         Err(error) => state.message = error,
                     }
@@ -357,17 +368,35 @@ impl IdeApp {
 mod tests {
     use super::*;
     #[test]
+    fn crash_draft_preserves_label_and_keeps_diagnostics_opt_in() {
+        let raw = "after save &labels=other";
+        let draft = issue_url("Editor crashed", raw, None, true).unwrap();
+        let url = url::Url::parse(&draft).unwrap();
+        assert_eq!(url.path(), "/themuddfamily/rustphp/issues/new");
+        let pairs: Vec<_> = url.query_pairs().collect();
+        assert_eq!(pairs.len(), 3);
+        assert!(pairs.iter().any(|(k, v)| k == "labels" && v == "crash"));
+        assert!(pairs.iter().any(|(k, v)| k == "body" && v == raw));
+        let general = issue_url("Problem", raw, None, false).unwrap();
+        assert!(!url::Url::parse(&general)
+            .unwrap()
+            .query_pairs()
+            .any(|(k, _)| k == "labels"));
+    }
+
+    #[test]
     fn issue_draft_encodes_user_text_and_only_includes_system_with_consent() {
         let raw = "expected & actual? unicode π\nsecond line";
-        let url = url::Url::parse(&issue_url("A # bug", raw, None).unwrap()).unwrap();
+        let url = url::Url::parse(&issue_url("A # bug", raw, None, false).unwrap()).unwrap();
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(pairs["title"], "A # bug");
         assert_eq!(pairs["body"], raw);
-        let url = url::Url::parse(&issue_url("Title", raw, Some("explicit system data")).unwrap())
-            .unwrap();
+        let url =
+            url::Url::parse(&issue_url("Title", raw, Some("explicit system data"), false).unwrap())
+                .unwrap();
         assert!(url
             .query_pairs()
             .any(|(key, value)| key == "body" && value.contains("explicit system data")));
-        assert!(issue_url(" ", raw, None).is_err());
+        assert!(issue_url(" ", raw, None, false).is_err());
     }
 }

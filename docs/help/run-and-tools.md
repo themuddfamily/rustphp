@@ -49,3 +49,11 @@ before executing these tools. Docker, SSH, remote gateways, Jupyter, package
 managers and provider-specific database/VCS drivers require their configured
 binaries, credentials or server components. Trust and cancellation checks remain
 in force for delayed/background actions.
+
+## Reporting an IDE crash
+
+Choose **Report a RustPHP Issue** and select **Report a RustPHP crash** for
+a crash in the IDE itself. Describe the steps that triggered it and remove
+private information. You can preview and include build and OS details.
+Opening the browser draft sends the entered text to GitHub in the URL.
+Review it there before submitting. RustPHP attaches no logs or crash files.
