@@ -103,7 +103,16 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.UI.wixext/5.0.2
-      # Hosted runners have no GPU driver: Windows' own OpenGL is 1.1 and the IDE needs 2.0.
+      - name: Windows software renderer without Mesa
+        shell: pwsh
+        run: |
+          Get-Content pack/SHA256SUMS | ForEach-Object { $h, $n = $_ -split '\s+', 2; if ((Get-FileHash "pack/$n" -Algorithm SHA256).Hash.ToLower() -ne $h) { throw "$n does not match SHA256SUMS" } }
+          $zip = @(Get-ChildItem pack/*-portable.zip)
+          if ($zip.Count -ne 1) { throw 'Expected a single portable ZIP' }
+          $dir = Join-Path $env:RUNNER_TEMP 'rustphp-warp'
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $dir
+          scripts/qa/windows-pack/Test-SoftwareRenderer.ps1 -Exe (Join-Path $dir 'rustphp.exe') -Out results/warp
+      # Retain the historical Mesa route for the other installer checks.
       # Mesa's llvmpipe is registered as the system OpenGL driver (what its
       # systemwidedeploy.cmd does for "core desktop OpenGL drivers") for the installed
       # packages; the script also puts it beside the unpacked portable executable.
@@ -130,7 +139,6 @@ jobs:
       - name: Acceptance
         shell: powershell
         run: |
-          Get-Content pack/SHA256SUMS | ForEach-Object { $h, $n = $_ -split '\s+', 2; if ((Get-FileHash "pack/$n" -Algorithm SHA256).Hash.ToLower() -ne $h) { throw "$n does not match SHA256SUMS" } }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/windows-pack/Run-CiChecks.ps1 -Pack pack -Out results -MesaDir mesa/x/x64
           exit $LASTEXITCODE
       - name: Results

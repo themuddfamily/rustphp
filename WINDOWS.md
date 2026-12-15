@@ -75,6 +75,17 @@ writable directory before launching if you need a different settings location.
 The ZIP is a portable executable package; it does not create Start menu
 shortcuts or an uninstaller.
 
+## Starting without a working OpenGL driver
+
+If the IDE cannot initialize OpenGL, it retries once using the Direct3D 12
+CPU adapter (WARP). To select this path directly, run
+`rustphp.exe --software-rendering` or enable **Use software rendering** under
+Settings › Appearance and restart. This requires an available Direct3D 12
+software adapter. If the retry fails, the IDE reports the error and stops.
+
+The Windows packaging workflow checks both startup modes before adding Mesa.
+Native acceptance of this fallback is pending.
+
 ## Windows release packages
 
 The [Windows packaging guide](packaging/README.md#windows) covers the MSVC

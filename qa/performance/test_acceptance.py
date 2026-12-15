@@ -67,6 +67,15 @@ class NativeAcceptanceContracts(unittest.TestCase):
         next(r for r in rows if r["kind"] == "first_frame")["epoch_ns"]=3_000_000_000
         self.assertEqual(evaluate(rows,run)["status"],"fail")
 
+    def test_dx12_cpu_is_software_even_with_a_localized_adapter_name(self):
+        rows, run = native_trace()
+        renderer = next(r for r in rows if r["kind"] == "renderer")["data"]
+        renderer.update(backend="Dx12", renderer="Adaptateur", device_type="Cpu")
+        for mode, expected in (("software", True), ("gpu", False)):
+            run["renderer"] = mode
+            check = next(c for c in evaluate(rows, run)["checks"] if c["name"] == "actual_renderer")
+            self.assertEqual(check["passed"], expected)
+
     def test_gpu_run_requires_a_hardware_adapter(self):
         rows,run=native_trace();run["renderer"]="gpu"
         next(r for r in rows if r["kind"] == "renderer")["data"]["renderer"]="D3D12 (NVIDIA GeForce RTX 5070 Ti)"

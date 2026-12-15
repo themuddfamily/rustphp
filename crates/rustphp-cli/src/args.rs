@@ -132,7 +132,7 @@ pub struct OpenArgs {
     pub dont_reopen_projects: bool,
     /// Internal checkpoint/runtime-generation marker. Never initiates fan-out.
     pub restore_child: Option<String>,
-    /// `--software-rendering`: draw with the CPU OpenGL implementation instead of
+    /// `--software-rendering`: draw with the platform software renderer instead of
     /// the GPU driver (also Settings › Appearance › Use software rendering).
     pub software_rendering: bool,
     // ----- headless UI testing (scripts/smoke.sh) -----------------------------

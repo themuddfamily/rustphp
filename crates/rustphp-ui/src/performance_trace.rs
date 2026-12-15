@@ -335,10 +335,21 @@ pub(crate) fn index(busy: bool, files: usize, generation: u64) {
     }
 }
 
-/// Captures the actual current GL context, never a requested backend label.
+/// Captures the actual GL context or WGPU adapter, never a requested backend label.
 /// Called by the native AppCreator after context initialization.
 pub(crate) fn record_creation_context(cc: &eframe::CreationContext<'_>) {
     if !enabled() {
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(state) = &cc.wgpu_render_state {
+        let info = state.adapter.get_info();
+        event(
+            "renderer",
+            json!({"backend":format!("{:?}", info.backend), "vendor":info.vendor,
+                   "renderer":info.name, "version":info.driver,
+                   "device_type":format!("{:?}", info.device_type)}),
+        );
         return;
     }
     if let Some(gl) = &cc.gl {

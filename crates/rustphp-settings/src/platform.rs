@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlatformSettings {
-    /// Appearance › "Use software rendering": start with a CPU OpenGL implementation
-    /// (Mesa llvmpipe on Linux) instead of the GPU driver. Takes effect on restart.
+    /// Appearance › "Use software rendering": start with a CPU renderer
+    /// (Windows WARP or Linux Mesa llvmpipe). Takes effect on restart.
     pub software_rendering: bool,
     /// Warn when the file watcher hits the inotify watch limit ("Don't show again" clears it).
     pub warn_inotify_limit: bool,

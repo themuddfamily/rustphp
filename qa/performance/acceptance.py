@@ -51,6 +51,8 @@ def evaluate(rows, run):
     software_names = ("llvmpipe", "softpipe", "swrast", "software rasterizer", "gdi generic", "swiftshader")
     actual = renderer[-1].get("renderer", "") if renderer else ""
     software = any(name in actual.lower() for name in software_names)
+    if renderer and renderer[-1].get("backend") == "Dx12":
+        software = renderer[-1].get("device_type") == "Cpu"
     check("actual_renderer", bool(actual) and (software if run["renderer"] == "software" else not software), actual, run["renderer"])
     if run["stage"] in ("native10k", "memory100k"):
         expected = 10_000 if run["stage"] == "native10k" else 100_000

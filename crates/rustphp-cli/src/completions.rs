@@ -142,7 +142,7 @@ _rustphp() {
     '(-c --column)'{-c+,--column=}'[caret column in the next file]:column number:' \
     '(-w --wait)'{-w,--wait}'[return when the files are closed]' \
     '--new-window[start a separate window]' \
-    '--software-rendering[draw with software OpenGL]' \
+    '--software-rendering[draw using the CPU]' \
     '(- *)'{-h,--help}'[show help]' \
     '(- *)'{-V,--version}'[print the version]' \
     '1: :->first' \
@@ -255,7 +255,7 @@ complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -s l -l line 
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -s c -l column -x -d 'Caret column in the next file'
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -s w -l wait -d 'Return when the files are closed'
 complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -l new-window -d 'Start a separate window'
-complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -l software-rendering -d 'Draw with software OpenGL'
+complete -c rustphp -n "not __fish_seen_subcommand_from $commands" -l software-rendering -d 'Draw using the CPU'
 complete -c rustphp -n "__fish_seen_subcommand_from diff merge" -F
 complete -c rustphp -n "__fish_seen_subcommand_from format" -F
 complete -c rustphp -n "__fish_seen_subcommand_from format" -o s -o settings -r -F -d 'Code style file'

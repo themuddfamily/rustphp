@@ -81,17 +81,55 @@ impl RenderMode {
     /// Applies the mode to the native options and, for software rendering,
     /// to this process's environment before any OpenGL library is loaded.
     pub(super) fn apply(&self, options: &mut eframe::NativeOptions) {
+        // Enabling both eframe backends changes its default to Wgpu. Preserve
+        // the normal Glow path, including the existing Mesa acceptance runs.
+        options.renderer = eframe::Renderer::Glow;
         if self.software_reason().is_none() {
             return;
         }
-        // A config without hardware acceleration (EGL/WGL/CGL honour it).
-        options.glow_options.hardware_acceleration = eframe::egui_glow::HardwareAcceleration::Off;
+        #[cfg(windows)]
+        configure_windows_software(options);
+        #[cfg(not(windows))]
+        {
+            options.glow_options.hardware_acceleration =
+                eframe::egui_glow::HardwareAcceleration::Off;
+        }
         // Mesa: llvmpipe instead of the GPU driver, for GLX and EGL alike.
         #[cfg(all(unix, not(target_os = "macos")))]
         if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_none() {
             std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
         }
     }
+}
+
+/// Windows ships an OpenGL 1.1 software driver, too old for egui_glow.
+/// Request the DX12 CPU adapter (WARP) directly, without probing OpenGL
+/// again or silently substituting a hardware adapter for software mode.
+#[cfg(windows)]
+fn configure_windows_software(options: &mut eframe::NativeOptions) {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+    options.renderer = eframe::Renderer::Wgpu;
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    // Use the Windows compiler without depending on redistributable DXC DLLs.
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .shader_compiler = wgpu::Dx12Compiler::Fxc;
+    setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+        adapters
+            .iter()
+            .find(|adapter| {
+                let info = adapter.get_info();
+                info.backend == wgpu::Backend::Dx12
+                    && info.device_type == wgpu::DeviceType::Cpu
+                    && surface.is_none_or(|surface| adapter.is_surface_supported(surface))
+            })
+            .cloned()
+            .ok_or_else(|| "No compatible Direct3D 12 software adapter (WARP) is available".into())
+    }));
+    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
 }
 
 /// How starting the native window failed.
@@ -224,6 +262,29 @@ mod tests {
             RenderMode::select(false, false, empty),
             RenderMode::Software(SoftwareReason::Fallback("unknown error".into()))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_software_uses_dx12_without_relaxing_cpu_selection() {
+        use eframe::egui_wgpu::WgpuSetup;
+        let mut options = eframe::NativeOptions::default();
+        RenderMode::Hardware.apply(&mut options);
+        assert!(matches!(options.renderer, eframe::Renderer::Glow));
+        for reason in [
+            SoftwareReason::Flag,
+            SoftwareReason::Setting,
+            SoftwareReason::Fallback("OpenGL 1.1".into()),
+        ] {
+            RenderMode::Software(reason).apply(&mut options);
+            assert!(matches!(options.renderer, eframe::Renderer::Wgpu));
+            let WgpuSetup::CreateNew(setup) = &options.wgpu_options.wgpu_setup else {
+                panic!("expected fresh DX12 setup")
+            };
+            assert_eq!(setup.instance_descriptor.backends, wgpu::Backends::DX12);
+            let select = setup.native_adapter_selector.as_ref().unwrap();
+            assert!(select(&[], None).unwrap_err().contains("WARP"));
+        }
     }
 
     #[test]
