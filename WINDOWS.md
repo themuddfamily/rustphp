@@ -84,7 +84,12 @@ Settings › Appearance and restart. This requires an available Direct3D 12
 software adapter. If the retry fails, the IDE reports the error and stops.
 
 The Windows packaging workflow checks both startup modes before adding Mesa.
-Native acceptance of this fallback is pending.
+On December 16, 2026, [Windows Server 2025 acceptance](https://github.com/themuddfamily/rustphp/actions/runs/49781435641)
+captured both forced mode and an automatic retry after OpenGL initialization
+failed. Both used the Microsoft Basic Render Driver (DX12 CPU). The same
+packages passed 26 checks. Production Authenticode signing remains pending.
+[Native Arm64 MSIX acceptance](https://github.com/themuddfamily/rustphp/actions/runs/49772820286)
+also passed installation, identity, CLI launch and removal with a test certificate.
 
 ## Windows release packages
 

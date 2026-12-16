@@ -1,7 +1,7 @@
 # RustPHP handoff
 
 RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
-2026-10-22. This handoff reflects the roadmap through 2026-12-15. Consult
+2026-10-22. This handoff reflects the roadmap through 2026-12-16. Consult
 [roadmap.md](roadmap.md) for feature scope and the latest evidence.
 
 ## Current implementation
@@ -25,54 +25,54 @@ RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
 - All 141 inherited completed rows were re-verified in RustPHP in November 2026;
   evidence lives in [qa/reverify/](qa/reverify/). RustPy's historical evidence remains
   available through `git show 52d68af3:HANDOFF.md` and `git show 52d68af3:roadmap.md`.
-- The latest recorded three-OS CI matrix is green on Linux, Windows and macOS at
-  17964ba18 (run 49017475947), following the December 12 performance and accessibility
-  changes. This covers formatting, strict Clippy, full suites, PHP-only gating and
-  binary builds. These are recorded results, not a fresh verification of later commits.
-- Linux performance targets pass, including the quiet-machine GPU runs. Windows and
-  macOS have hosted-runner measurements with remaining misses and acceptance gaps.
-  Platform packaging and screen-reader evidence is linked from the roadmap.
-- Seven roadmap rows remain partial. Preserve existing evidence and keep `[~]` until
-  the remaining implementation and required acceptance checks are complete.
-
-## December 15 implementation awaiting verification
-
-The v3 PHP runtime bundle covers 175 groups including Brotli, Zstandard and
-OpenTelemetry. Manual-derived constants use placeholder values. Quick Documentation
-combines member and class availability and shows alternate signatures. The index
-uses the first signature. See [PHP help](docs/help/php.md) for coverage limits.
-
-The updater shares the product identity and default feed with the rest of the IDE.
-Crash drafts require user action. The editor borrows keymaps, blame lines and cache
-keys and reuses PHP test discovery. No new latency measurements are available.
-
-- Run Windows packaging acceptance before adding Mesa as described in
-  [WINDOWS.md](WINDOWS.md). Inspect `results/warp` for adapter traces and screenshots.
-  Forced mode exercises Direct3D 12 WARP. Automatic retry needs a machine on which
-  OpenGL startup fails. Also run the native Arm64 MSIX workflow and Windows
-  performance with `perf_only=native10k-untracked`.
-- Check VoiceOver Settings announcements and selection with the default editor.
-  Repeat with `native_editor_text=true` to probe caret tracking and typed echo.
-  The experimental editor is opt-in via `RUSTPHP_MACOS_NATIVE_EDITOR_TEXT=1`.
-  Keep the default until native speech and editing behavior are confirmed.
+- [Three-OS CI on f6103c7f5](https://github.com/themuddfamily/rustphp/actions/runs/49772808887)
+  passed strict Clippy on all platforms. All three suites failed the same new overload
+  assertion. Commit 0f773dd1d corrected the expected signature for a mixed parameter.
+  The last green three-OS run was 49017475947 on 17964ba18. Hosted results below
+  cover f6103c7f5. The local fixes still need a fresh three-OS run.
+- Local Linux verification at 1b85c3c04 passed formatting, strict Clippy in both
+  configurations, the product build, binary gating, 6,798 workspace tests (123
+  ignored), 8,017 Python-enabled library tests (94 ignored), 16 script tests,
+  29 performance harness tests and the notices check. The new VoiceOver guard
+  has a mocked focus-loss test and still needs a native run.
+- Five roadmap rows remain partial. The two completed rows cover the bundled PHP
+  runtime and documentation. Pinned regeneration reproduced the v3 archive exactly.
+  The 175 groups include Brotli, Zstandard and OpenTelemetry. Third-party coverage
+  depends on upstream declarations. Manual-derived constant values are placeholders
+  and the index uses the first signature. See [PHP help](docs/help/php.md).
+- The Linux GUI check in `scripts/qa/php-docs-gui.sh` verified PHP availability,
+  an APCu overload and the URL delivered by Shift+F1 to an intercepted opener.
+  The check caught a false Composer ext-zend warning and disabled native URL handling.
+  Both fixes passed the GUI rerun.
 
 ## Remaining work
 
-- Release services and identity: live acceptance of GitHub update, feedback and crash
-  links and production release signing remain. The Partner Center identity is configured as `themuddfamily.RustPHP`;
-  Store package 1.1.0.0 was install-verified and submitted by the owner on December 14.
-  Certification is pending; do not describe the Store identity as a placeholder.
-- Distribution: macOS Developer ID signing/notarization and real-hardware acceptance;
-  Windows Arm acceptance and verification of software fallback without OpenGL 2.0.
-- Performance: Windows typing tails on the software renderer, the Windows 10k-untracked
-  files case, macOS cancellation samples and popup misses, and real Windows/Mac hardware
-  and GPU acceptance. See [qa/performance/REPORT-php.md](qa/performance/REPORT-php.md).
-- Accessibility: VoiceOver typed echo/caret tracking, its failing Settings Accessibility
-  page selection step, and by-ear checks on real machines. Linux Orca and Windows NVDA
-  already have passing automated acceptance evidence.
-- Runtime stubs and bundled documentation: the independent bundle has narrower coverage
-  for some third-party extensions and varying documentation/return-type precision;
-  bundled-documentation GUI verification remains deferred.
+- **Product identity.** GitHub returned HTTP 200 for the empty release feed.
+  The feedback and crash links reached sign-in with the correct return addresses.
+  No issues were submitted. After the first release, run
+  `python3 scripts/qa/probe_identity_endpoints.py --output endpoints.json` again.
+- **Packaging identity.** Production signing and Store certification remain open.
+  The owner submitted `themuddfamily.RustPHP` version 1.1.0.0 on December 14.
+  Test certificates and unsigned packages cover installation and package identity.
+- **Distribution.** [Windows Arm64 MSIX](https://github.com/themuddfamily/rustphp/actions/runs/49772820286)
+  and [Windows x64 packages](https://github.com/themuddfamily/rustphp/actions/runs/49781435641)
+  passed, including DX12 WARP fallback. The initial x64 run had an intermittent
+  version-only PHP probe result. The same packages passed on a second runner.
+  Other Arm64 formats, macOS Developer ID signing and notarization, and real
+  hardware checks remain. See [WINDOWS.md](WINDOWS.md).
+- **Performance.** Retain the previous Linux results. The Windows 10k untracked
+  workload missed the 16 ms typing p95 target in one of three runs.
+  [macOS runs](https://github.com/themuddfamily/rustphp/actions/runs/49785288913)
+  met typing and popup targets but captured no cancellation samples even in the
+  extended sweeps. Both sets of measurements predate the local editor fixes.
+  Physical Windows and Mac hardware and GPU acceptance remain outstanding.
+- **Accessibility.** Orca has prior passing evidence. [NVDA](https://github.com/themuddfamily/rustphp/actions/runs/49772950367)
+  passed 68/68 steps and [default VoiceOver](https://github.com/themuddfamily/rustphp/actions/runs/49784512777)
+  passed 52/52 steps including Settings. Dictation setup took focus during
+  [native text control acceptance](https://github.com/themuddfamily/rustphp/actions/runs/49772945464).
+  Keep `RUSTPHP_MACOS_NATIVE_EDITOR_TEXT=1` opt-in. Repeat with
+  `native_editor_text=true` on a Mac with setup dialogs cleared to verify
+  caret tracking and typed echo. By-ear checks remain outstanding.
 
 ## Continuing work
 
