@@ -1185,7 +1185,8 @@ ExtensionStore::put([]);
             ),
             (
                 "put([])",
-                "public static function put(string $key, mixed $value): bool",
+                // param_text omits mixed in the resolved primary signature.
+                "public static function put(string $key, $value): bool",
                 "public static function put(array $values): bool",
             ),
         ] {
