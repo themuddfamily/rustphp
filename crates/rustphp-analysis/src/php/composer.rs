@@ -115,13 +115,38 @@ const BUNDLED: &[&str] = &[
 
 /// The extension a stub file declares (`…/php-runtime-stubs-<commit>/mbstring/mbstring.php` → `mbstring`).
 fn stub_extension(path: &Path) -> Option<String> {
-    let text = path.to_string_lossy();
-    if !rustphp_core::php_names::path_in_stubs(&text) {
-        return None;
+    // The bundle keeps source subdirectories such as Core/Zend. Only
+    // the directory immediately below the stub root names the extension.
+    let extension = path.parent()?.ancestors().find(|dir| {
+        dir.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(rustphp_core::php_names::is_stubs_dir)
+    })?;
+    Some(
+        extension
+            .file_name()?
+            .to_string_lossy()
+            .to_ascii_lowercase(),
+    )
+}
+
+#[test]
+fn composer_uses_the_stub_root_extension_for_nested_sources() {
+    for (path, expected) in [
+        (
+            "php-runtime-stubs-abc/Core/Zend/zend_builtin_functions.php",
+            Some("core"),
+        ),
+        (
+            "php-runtime-stubs-abc/mbstring/lib/mb.php",
+            Some("mbstring"),
+        ),
+        ("stubs/local.php", None),
+        ("src/Zend/file.php", None),
+    ] {
+        assert_eq!(stub_extension(Path::new(path)).as_deref(), expected);
     }
-    path.parent()?
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
 }
 
 /// `vendor/acme/lib/…` → `acme/lib`.
