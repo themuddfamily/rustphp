@@ -7,7 +7,10 @@ binary="$(realpath "${1:?provide an existing RustPHP binary}")"
 out="$(realpath -m "${2:?provide an output directory}")"
 mkdir -p "$out" "${TMPDIR:?set TMPDIR inside the shared RustPHP root}"
 export CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=2 RUST_TEST_THREADS=2
-mkdir -p "$out/project" "$out/bin"
+mkdir "$out/project" "$out/bin"
+printf '%s\n' '{"require":{"ext-apcu":"*"}}' > "$out/project/composer.json"
+export RUSTPHP_SYSTEM_DIR="$out/system" RUSTPHP_LOG_DIR="$out/log"
+export LP_NUM_THREADS=2
 # Both desktop opener paths are intercepted: no real browser is started.
 cat > "$out/bin/xdg-open" <<'OPEN'
 #!/bin/sh
@@ -41,7 +44,7 @@ wait 3
 STEPS
     fi
     export RUSTPHP_CONFIG_DIR="$out/config-$name"
-    xvfb-run -a -s '-screen 0 1400x900x24' timeout 65 "$binary" \
+    xvfb-run -a -s '-screen 0 1400x900x24' timeout 65 "$binary" --new-window \
         "$out/project" --open-file "$out/project/$name.php" \
         --input-script "$out/$name.steps" --screenshot "$out/$name.png" \
         > "$out/$name.log" 2>&1
@@ -49,6 +52,7 @@ STEPS
 }
 capture bundled strlen no
 capture version str_contains no
+capture overload apcu_add no
 capture external strlen yes
 # This assertion proves the external action reached the URL opener, without a browser.
 if ! grep -Eq 'https?://[^ ]*php.net/[^ ]*strlen' "$RUSTPHP_DOC_URL_LOG"; then
@@ -61,6 +65,6 @@ Review bundled.png: Ctrl+Q should show native strlen documentation and PHP manua
 Review version.png: str_contains documentation should include its PHP availability boundary.
 Review external.png and external-urls.txt: Shift+F1 should reach the strlen manual URL.
 Reject welcome/trust/settings screens or an empty/missing documentation popup.
-Overload rendering has separate semantic fixtures; this GUI fixture does not claim it.
+Review overload.png for the alternate array signature of apcu_add under Overloads.
 REVIEW
 printf 'Captures ready for visual review: %s\n' "$out"
