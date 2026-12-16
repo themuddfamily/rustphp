@@ -75,8 +75,10 @@ def signature(node):
         raw = raw.replace('...', '')
         if not IDENT.fullmatch(raw):
             raw = 'arg' + str(index + 1)
-        if raw in seen:
-            raw += str(index + 1)
+        base, suffix = raw, index + 1
+        while raw in seen:
+            raw = base + str(suffix)
+            suffix += 1
         seen.add(raw)
         typ = typename(param.find('type'))
         ref = '&' if parameter is not None and parameter.get('role') == 'reference' else ''

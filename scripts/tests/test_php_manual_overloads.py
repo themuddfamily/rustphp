@@ -15,6 +15,18 @@ spec.loader.exec_module(manual)
 
 
 class ManualOverloads(unittest.TestCase):
+    def test_parameter_fallback_names_remain_unique(self):
+        node = ET.fromstring("""<methodsynopsis><methodname>fetch</methodname>
+          <methodparam><parameter>x</parameter></methodparam>
+          <methodparam><parameter>x</parameter></methodparam>
+          <methodparam><parameter>x2</parameter></methodparam>
+          <methodparam><parameter>x23</parameter></methodparam>
+          <methodparam><parameter>invalid name</parameter></methodparam>
+          <methodparam><parameter>arg5</parameter></methodparam>
+        </methodsynopsis>""")
+        self.assertEqual(manual.signature(node)[1],
+                         'function fetch($x, $x2, $x23, $x234, $arg5, $arg56) {}')
+
     def test_constant_fields_exclude_properties_and_invalid_names(self):
         node = ET.fromstring('''<classsynopsis>
           <fieldsynopsis><modifier>public</modifier><modifier>const</modifier><type>int</type><varname>Example::FLAG</varname></fieldsynopsis>
