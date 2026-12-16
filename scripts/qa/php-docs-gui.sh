@@ -55,7 +55,7 @@ capture version str_contains no
 capture overload apcu_add no
 capture external strlen yes
 # This assertion proves the external action reached the URL opener, without a browser.
-if ! grep -Eq 'https?://[^ ]*php.net/[^ ]*strlen' "$RUSTPHP_DOC_URL_LOG"; then
+if [[ "$(cat "$RUSTPHP_DOC_URL_LOG")" != "https://www.php.net/manual/en/function.strlen.php" ]]; then
     echo 'External docs URL was not captured; inspect external.log and external.png.' >&2
     exit 1
 fi

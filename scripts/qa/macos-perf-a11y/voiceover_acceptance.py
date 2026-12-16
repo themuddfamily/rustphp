@@ -255,16 +255,25 @@ def allow_prompts(stop, clicks):
         stop.wait(1.5)
 
 
-def send_key(combo):
+def require_ide_focus(app):
+    # Dictation setup can take focus mid-probe. Never continue the sequence
+    # into a system dialog or interpret its speech as editor output.
+    if not ax(app, "AXFrontmost"):
+        raise RuntimeError("RustPHP lost foreground focus before keyboard input")
+
+
+def send_key(app, combo):
     """`cmd+opt+s`, `down`, … as a real key event through System Events."""
+    require_ide_focus(app)
     parts = combo.lower().split("+")
     key, mods = parts[-1], [MODIFIERS[m] for m in parts[:-1]]
     using = f" using {{{', '.join(mods)}}}" if mods else ""
     return osa(f'tell application "System Events" to key code {KEY_CODES[key]}{using}')
 
 
-def send_text(value):
+def send_text(app, value):
     for char in value:
+        require_ide_focus(app)
         osa(f'tell application "System Events" to keystroke "{char}"')
         time.sleep(0.06)
 
@@ -334,12 +343,12 @@ def main():
             if key.startswith("sleep:"):
                 time.sleep(float(key[6:]))
             else:
-                code, _, err = send_key(key)
+                code, _, err = send_key(app, key)
                 if code != 0:
                     log("key failed", key, err)
                 time.sleep(0.3)
         if text:
-            send_text(text)
+            send_text(app, text)
         start = time.time()
         while True:
             time.sleep(0.4)
