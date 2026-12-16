@@ -1688,12 +1688,18 @@ pub fn show(
             let s = state.doc.offset_to_position(d.range.start());
             let e = state.doc.offset_to_position(d.range.end());
             let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) else { continue };
-            let text = state.doc.line_text(s.line as usize);
-            if ll.visual.is_some(){let end_col=if e.line==s.line{e.column as usize}else{text.chars().count()};let color=match d.severity{rustphp_core::Severity::Error=>rgb(cfg.scheme.editor.error_underline),rustphp_core::Severity::Warning=>rgb(cfg.scheme.editor.warning_underline),rustphp_core::Severity::Typo=>rgb(cfg.scheme.editor.typo_underline),_=>rgb(cfg.scheme.editor.weak_warning_underline)};for rect in visual_source_rects(ll,&text,s.column as usize,end_col,tab_size){let rect=rect.translate(ll.origin.to_vec2());let mut points=Vec::new();let mut x=rect.left();while x<=rect.right(){points.push(Pos2::new(x,rect.bottom()-2.0-if points.len()%2==0{0.0}else{2.0}));x+=2.0;}painter.add(egui::Shape::line(points,Stroke::new(1.0,color)));}continue;}
-            let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
+            if ll.visual.is_some(){let text = state.doc.line_text(ll.line);let end_col=if e.line==s.line{e.column as usize}else{text.chars().count()};let color=match d.severity{rustphp_core::Severity::Error=>rgb(cfg.scheme.editor.error_underline),rustphp_core::Severity::Warning=>rgb(cfg.scheme.editor.warning_underline),rustphp_core::Severity::Typo=>rgb(cfg.scheme.editor.typo_underline),_=>rgb(cfg.scheme.editor.weak_warning_underline)};for rect in visual_source_rects(ll,&text,s.column as usize,end_col,tab_size){let rect=rect.translate(ll.origin.to_vec2());let mut points=Vec::new();let mut x=rect.left();while x<=rect.right(){points.push(Pos2::new(x,rect.bottom()-2.0-if points.len()%2==0{0.0}else{2.0}));x+=2.0;}painter.add(egui::Shape::line(points,Stroke::new(1.0,color)));}continue;}
+            // Ordinary lines have a one-to-one mapping between source columns
+            // and galley cursors. Avoid copying and rescanning an entire long
+            // line for every diagnostic. Tabs and hints use the layout map.
+            let pos = |col: usize| {
+                let index = mapped_display_column(ll, col).unwrap_or(col);
+                ll.galley.pos_from_cursor(CCursor::new(index)).min
+            };
+            let p0 = pos(s.column as usize);
             let x0 = p0.x;
-            let end_col = if e.line == s.line { e.column as usize } else { text.chars().count() };
-            let p1 = pos_of_col(ll, &text, end_col, tab_size);
+            let end_col = if e.line == s.line { e.column as usize } else { state.doc.line_slice(ll.line).len_chars() };
+            let p1 = pos(end_col);
             let mut x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
             if x1 - x0 < char_w * 0.6 {
                 x1 = x0 + char_w;
@@ -1705,6 +1711,9 @@ pub fn show(
                 _ => rgb(cfg.scheme.editor.weak_warning_underline),
             };
             let y = ll.origin.y + p0.y + line_h - 2.0;
+            if ll.origin.x + x0 > clip.right() + 1.0 || ll.origin.x + x1 < clip.left() - 1.0 {
+                continue;
+            }
             let mut pts = Vec::new();
             let mut x = ll.origin.x + x0;
             let mut up = false;
@@ -3699,12 +3708,23 @@ fn glyph_span_rects(ll: &LineLayout, index: usize, len: usize) -> Vec<Rect> {
     }
     rects
 }
-fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) -> String {
+fn expand_source_segment(
+    text: &str,
+    start: usize,
+    end: usize,
+    tab_size: usize,
+) -> std::borrow::Cow<'_, str> {
+    // Only a tab needs the display width of the preceding source. Scanning
+    // that prefix for every syntax token makes long Unicode lines quadratic.
+    let segment = &text[start..end];
+    if !segment.contains('\t') {
+        return std::borrow::Cow::Borrowed(segment);
+    }
     let mut column = text[..start]
         .chars()
         .fold(0, |n, c| n + char_width(c, tab_size.max(1), n));
     let mut output = String::new();
-    for c in text[start..end].chars() {
+    for c in segment.chars() {
         let width = char_width(c, tab_size.max(1), column);
         if c == '\t' {
             output.extend(std::iter::repeat_n(' ', width));
@@ -3713,7 +3733,22 @@ fn expand_source_segment(text: &str, start: usize, end: usize, tab_size: usize) 
         }
         column += width;
     }
-    output
+    std::borrow::Cow::Owned(output)
+}
+
+#[test]
+fn source_segments_only_expand_tabs_in_the_requested_range() {
+    let text = "a\t😀x\tb";
+    let start = "a\t".len();
+    let end = "a\t😀x".len();
+    assert!(matches!(
+        expand_source_segment(text, start, end, 4),
+        std::borrow::Cow::Borrowed("😀x")
+    ));
+    let combined = expand_source_segment(text, 0, text.len(), 4);
+    let tail = expand_source_segment(text, end, text.len(), 4);
+    assert_eq!(combined, format!("a   😀x{tail}"));
+    assert_eq!(expand_source_segment("ab\tc", 2, 4, 4), "  c");
 }
 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
@@ -3811,12 +3846,18 @@ fn caret_pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) ->
     Pos2::new(r.min.x, r.min.y)
 }
 
+fn mapped_display_column(ll: &LineLayout, col: usize) -> Option<usize> {
+    let map = ll.map.as_ref()?;
+    Some(
+        map.partition_point(|source| *source < col)
+            .min(map.len().saturating_sub(1)),
+    )
+}
+
 /// Galley character index of source column `col` (tabs expanded, inlay hints before it).
 fn logical_display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
-    if let Some(map) = &ll.map {
-        return map
-            .partition_point(|source| *source < col)
-            .min(map.len().saturating_sub(1));
+    if let Some(index) = mapped_display_column(ll, col) {
+        return index;
     }
     let mut display_col = 0usize;
     let mut vis = 0usize;
