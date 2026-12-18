@@ -10292,6 +10292,9 @@ impl IdeApp {
             };
             crate::performance_trace::phase("editor_view_inputs");
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+            // Input has changed the document before the next inspection tick.
+            // Stop work on the old text before drawing popups or waiting for another frame.
+            self.php_inspections.cancel_if_edited(&tab.state.doc);
             crate::performance_trace::phase("editor_view");
         }
         self.reconcile_document_markers();

@@ -146,6 +146,41 @@ mod trust_tests {
             }));
     }
 
+    #[test]
+    fn same_frame_cancellation_requires_an_edit_to_the_inspected_document() {
+        let doc = rustphp_text::Document::new("<?php");
+        let other = rustphp_text::Document::new("<?php");
+        let handle = rustphp_core::TaskManager::global()
+            .task("PHP inspection edit fixture")
+            .hidden()
+            .spawn(|progress| {
+                while !progress.token().is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok((Vec::new(), Vec::new()))
+            });
+        let token = handle.token().clone();
+        let mut inspections = PhpInspections {
+            job: Some((
+                "test.php".into(),
+                doc.identity(),
+                doc.version(),
+                None,
+                79,
+                handle,
+            )),
+            ..Default::default()
+        };
+        inspections.cancel_if_edited(&doc);
+        assert!(!token.is_cancelled());
+        inspections.job.as_mut().unwrap().2 += 1;
+        inspections.cancel_if_edited(&other);
+        assert!(!token.is_cancelled());
+        inspections.cancel_if_edited(&doc);
+        assert!(token.is_cancelled());
+        assert!(!inspections.busy());
+    }
+
     /// An obsolete worker that already ended (the edit arrived in the same
     /// frame as its result) is discarded, not cancelled: no cancellation
     /// event claims to have interrupted it.
@@ -352,6 +387,14 @@ impl PhpInspections {
     #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub(super) fn cancel_if_edited(&mut self, doc: &rustphp_text::Document) {
+        if self.job.as_ref().is_some_and(|(_, id, version, _, _, _)| {
+            *id == doc.identity() && *version != doc.version()
+        }) {
+            self.cancel_pending();
+        }
     }
 
     /// Stops the worker in flight. A worker that already ended (its result
