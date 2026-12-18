@@ -29,16 +29,12 @@ through Microsoft. The standalone updater uses a separate GitHub Releases feed.
 - All 141 inherited completed rows were re-verified in RustPHP in November 2026;
   evidence lives in [qa/reverify/](qa/reverify/). RustPy's historical evidence remains
   available through `git show 52d68af3:HANDOFF.md` and `git show 52d68af3:roadmap.md`.
-- [Three-OS CI on f6103c7f5](https://github.com/themuddfamily/rustphp/actions/runs/49772808887)
-  passed strict Clippy on all platforms. All three suites failed the same new overload
-  assertion. Commit 0f773dd1d corrected the expected signature for a mixed parameter.
-  The last green three-OS run was 49017475947 on 17964ba18. Hosted results below
-  cover f6103c7f5. The local fixes still need a fresh three-OS run.
-- Local Linux verification at 1b85c3c04 passed formatting, strict Clippy in both
-  configurations, the product build, binary gating, 6,798 workspace tests (123
-  ignored), 8,017 Python-enabled library tests (94 ignored), 16 script tests,
-  29 performance harness tests and the notices check. The new VoiceOver guard
-  has a mocked focus-loss test and still needs a native run.
+- [Three-OS CI on 279667c12](https://github.com/themuddfamily/rustphp/actions/runs/50307870918)
+  repeats the suites after the mixed-parameter fixture correction in 0f773dd1d.
+- Local Linux verification through ffb3d91f0 passed formatting, strict Clippy in
+  both configurations, the product build, binary gating, 6,800 workspace tests
+  (123 ignored), 8,019 Python-enabled library tests (94 ignored), 49 script and
+  harness tests, the notices check, release note extraction and PowerShell parsing.
 - Five roadmap rows remain partial. The two completed rows cover the bundled PHP
   runtime and documentation. Pinned regeneration reproduced the v3 archive exactly.
   The 175 groups include Brotli, Zstandard and OpenTelemetry. Third-party coverage
@@ -53,26 +49,32 @@ through Microsoft. The standalone updater uses a separate GitHub Releases feed.
 
 - **Product identity.** GitHub returned HTTP 200 for the empty release feed.
   The feedback and crash links reached sign-in with the correct return addresses.
-  No issues were submitted. After the first GitHub release, run
+  No issues were submitted. The [first standalone draft](packaging/releases/v0.1.0-draft.md)
+  includes the offline asset and checksum checks. After publication, run
   `python3 scripts/qa/probe_identity_endpoints.py --output endpoints.json` again.
 - **Packaging identity.** Production signing for standalone Windows packages remains
-  open. The Store submission used the `themuddfamily.RustPHP` identity.
+  open. [Staged signing](packaging/README.md#sign-standalone-windows-packages)
+  passed mock tests. A trusted certificate and timestamp service are still required.
+  The Store submission used the `themuddfamily.RustPHP` identity.
 - **Distribution.** [Windows Arm64 MSIX](https://github.com/themuddfamily/rustphp/actions/runs/49772820286)
   and [Windows x64 packages](https://github.com/themuddfamily/rustphp/actions/runs/49781435641)
   passed, including DX12 WARP fallback. The initial x64 run had an intermittent
   version-only PHP probe result. The same packages passed on a second runner.
-  Other Arm64 formats, macOS Developer ID signing and notarization, and real
-  hardware checks remain. See [WINDOWS.md](WINDOWS.md).
-- **Performance.** Retain the previous Linux results. The Windows 10k untracked
-  workload missed the 16 ms typing p95 target in one of three runs.
+  Run the expanded Arm64 workflow for portable WARP, MSI and Inno acceptance.
+  macOS Developer ID signing, notarization and physical hardware checks remain. See [WINDOWS.md](WINDOWS.md).
+- **Performance.** Retain the previous Linux results. The [Windows 10k untracked
+  workload](https://github.com/themuddfamily/rustphp/actions/runs/50308017707)
+  on 279667c12 missed typing in two runs and completion in all three.
   [macOS runs](https://github.com/themuddfamily/rustphp/actions/runs/49785288913)
   met typing and popup targets but captured no cancellation samples even in the
-  extended sweeps. Both sets of measurements predate the local editor fixes.
+  extended sweeps. Both sets of measurements predate the shared
+  keymap tables and same-frame PHP inspection cancellation.
   Physical Windows and Mac hardware and GPU acceptance remain outstanding.
-- **Accessibility.** Orca has prior passing evidence. [NVDA](https://github.com/themuddfamily/rustphp/actions/runs/49772950367)
+- **Accessibility.** Orca has prior passing evidence. [NVDA](https://github.com/themuddfamily/rustphp/actions/runs/50308017707)
   passed 68/68 steps and [default VoiceOver](https://github.com/themuddfamily/rustphp/actions/runs/49784512777)
   passed 52/52 steps including Settings. Dictation setup took focus during
   [native text control acceptance](https://github.com/themuddfamily/rustphp/actions/runs/49772945464).
+  The revised probe avoids the interaction chord and leaves system prompts alone.
   Keep `RUSTPHP_MACOS_NATIVE_EDITOR_TEXT=1` opt-in. Repeat with
   `native_editor_text=true` on a Mac with setup dialogs cleared to verify
   caret tracking and typed echo. By-ear checks remain outstanding.
