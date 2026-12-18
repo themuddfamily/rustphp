@@ -10,6 +10,8 @@ optional `python` Cargo feature. [roadmap.md](roadmap.md) tracks implemented and
 features (`[x]`), partial items or outstanding verification (`[~]`), and open work (`[ ]`).
 Platform acceptance, release ownership and remaining limitations are recorded there.
 
+Windows users can [install RustPHP for free from the Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6).
+
 ![Editor](docs/images/editor.png)
 
 ## Highlights

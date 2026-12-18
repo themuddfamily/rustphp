@@ -1,10 +1,14 @@
 # RustPHP handoff
 
 RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
-2026-10-22. This handoff reflects the roadmap through 2026-12-16. Consult
+2026-10-22. This handoff reflects the roadmap through 2026-12-18. Consult
 [roadmap.md](roadmap.md) for feature scope and the latest evidence.
 
 ## Current implementation
+
+RustPHP is published on the [Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6).
+The free listing was verified on 2026-12-18. Store installations receive updates
+through Microsoft. The standalone updater uses a separate GitHub Releases feed.
 
 - The rename and PHP retargeting are implemented. The default product is PHP-only;
   Python support is an explicit opt-in feature. Shared language-neutral infrastructure
@@ -49,11 +53,10 @@ RustPHP is a PHP IDE in Rust, forked from RustPy at commit 52d68af3 on
 
 - **Product identity.** GitHub returned HTTP 200 for the empty release feed.
   The feedback and crash links reached sign-in with the correct return addresses.
-  No issues were submitted. After the first release, run
+  No issues were submitted. After the first GitHub release, run
   `python3 scripts/qa/probe_identity_endpoints.py --output endpoints.json` again.
-- **Packaging identity.** Production signing and Store certification remain open.
-  The owner submitted `themuddfamily.RustPHP` version 1.1.0.0 on December 14.
-  Test certificates and unsigned packages cover installation and package identity.
+- **Packaging identity.** Production signing for standalone Windows packages remains
+  open. The Store submission used the `themuddfamily.RustPHP` identity.
 - **Distribution.** [Windows Arm64 MSIX](https://github.com/themuddfamily/rustphp/actions/runs/49772820286)
   and [Windows x64 packages](https://github.com/themuddfamily/rustphp/actions/runs/49781435641)
   passed, including DX12 WARP fallback. The initial x64 run had an intermittent

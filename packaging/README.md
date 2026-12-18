@@ -314,9 +314,11 @@ builds a test-signed package on Windows on Arm, checks the executable and manife
 architecture, installs it, checks its alias and Store update policy, then removes it.
 GUI startup and other installer formats still need separate Arm64 acceptance.
 
-**Submission status (2026-12-14).** Package `1.1.0.0` was built and install-verified
-with the Partner Center identity on windows-2025 (run `49273022260`). The owner
-submitted it for Store certification; the result is pending.
+**Published on the [Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6).**
+The free listing was verified on 2026-12-18. The owner submitted package
+`1.1.0.0` on December 14 after installation checks on windows-2025
+(run `49273022260`). Check Partner Center for the current package version
+before choosing the next one.
 
 **Submission steps for subsequent releases:** keep `identity.env` aligned with the
 reserved product; build the x64 and arm64 packages and the `.msixbundle` (or upload both

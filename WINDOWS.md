@@ -93,6 +93,9 @@ also passed installation, identity, CLI launch and removal with a test certifica
 
 ## Windows release packages
 
+RustPHP is available for free on the [Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6).
+The Store handles updates for Store installations. Standalone builds use GitHub Releases.
+
 The [Windows packaging guide](packaging/README.md#windows) covers the MSVC
 builds for x64 and Arm64, including installers, portable ZIPs and Microsoft
 Store packages. The [release workflow](.github/workflows/release.yml) describes
