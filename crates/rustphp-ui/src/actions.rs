@@ -9,6 +9,7 @@ mod reference;
 mod shortcuts;
 
 use std::fmt;
+use std::sync::Arc;
 
 use egui::{Key, Modifiers};
 use rustc_hash::FxHashMap;
@@ -765,11 +766,11 @@ impl fmt::Display for KeyChord {
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
     pub name: String,
-    bindings: FxHashMap<KeyChord, Action>,
-    by_action: FxHashMap<Action, Vec<KeyChord>>,
+    bindings: Arc<FxHashMap<KeyChord, Action>>,
+    by_action: Arc<FxHashMap<Action, Vec<KeyChord>>>,
     /// The preset's own shortcuts per action: what the user's changes are
     /// measured against (custom shortcuts, Reset).
-    base: FxHashMap<Action, Vec<KeyChord>>,
+    base: Arc<FxHashMap<Action, Vec<KeyChord>>>,
     extended: Vec<(Action, shortcuts::Shortcut)>,
     base_extended: Vec<(Action, shortcuts::Shortcut)>,
 }
@@ -935,20 +936,23 @@ impl Keymap {
             shortcuts::Shortcut::Shared(c) => *c != chord,
             _ => true,
         });
-        if let Some(old) = self.bindings.insert(chord, action) {
-            if let Some(list) = self.by_action.get_mut(&old) {
+        if let Some(old) = Arc::make_mut(&mut self.bindings).insert(chord, action) {
+            if let Some(list) = Arc::make_mut(&mut self.by_action).get_mut(&old) {
                 list.retain(|c| *c != chord);
             }
         }
-        self.by_action.entry(action).or_default().push(chord);
+        Arc::make_mut(&mut self.by_action)
+            .entry(action)
+            .or_default()
+            .push(chord);
     }
 
     /// Removes every shortcut of `action`.
     pub fn clear_action(&mut self, action: Action) {
         self.extended.retain(|(a, _)| *a != action);
-        if let Some(list) = self.by_action.remove(&action) {
+        if let Some(list) = Arc::make_mut(&mut self.by_action).remove(&action) {
             for c in list {
-                self.bindings.remove(&c);
+                Arc::make_mut(&mut self.bindings).remove(&c);
             }
         }
     }
@@ -1421,6 +1425,22 @@ mod tests {
         for k in [Key::F, Key::Escape, Key::F12, Key::Backspace] {
             assert!(!is_modifier_key(k), "{k:?}");
         }
+    }
+
+    #[test]
+    fn menu_snapshot_keeps_its_bindings_when_the_user_reassigns_a_key() {
+        let mut km = Keymap::default_keymap();
+        let menu = km.clone();
+        assert!(Arc::ptr_eq(&km.bindings, &menu.bindings));
+        assert!(Arc::ptr_eq(&km.by_action, &menu.by_action));
+        let chord = KeyChord::parse("Ctrl+Shift+F").unwrap();
+        let original = menu.lookup(chord).unwrap();
+        km.set_shortcut(Action::CloseProject, chord);
+        assert_eq!(menu.lookup(chord), Some(original));
+        assert!(menu.shortcuts(original).contains(&chord));
+        assert!(!km.shortcuts(original).contains(&chord));
+        assert!(km.preset_shortcuts(original).contains(&chord));
+        assert!(Arc::ptr_eq(&km.base, &menu.base));
     }
 
     #[test]

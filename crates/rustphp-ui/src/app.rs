@@ -8829,6 +8829,7 @@ impl IdeApp {
             return;
         }
         self.sync_shared_editors();
+        crate::performance_trace::phase("shortcut_editor_sync");
         if self.notebook_global_shortcuts(ui) {
             return;
         }
@@ -9117,6 +9118,7 @@ impl IdeApp {
         if self.keymap_sequence(ui, editor_focused) {
             return;
         }
+        crate::performance_trace::phase("shortcut_context");
         if editor_focused && self.macro_shortcut(ui) {
             return;
         }
@@ -10082,6 +10084,7 @@ impl IdeApp {
         self.npm_editor_banner(ui, i);
         self.php_ini_toolbar(ui, i);
         self.data_files_toolbar(ui, i);
+        crate::performance_trace::phase("editor_file_toolbars");
         if ui
             .add_enabled_ui(controls_available, |ui| self.csv_table_area(ui, i))
             .inner

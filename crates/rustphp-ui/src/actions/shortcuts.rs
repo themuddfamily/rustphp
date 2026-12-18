@@ -1,6 +1,7 @@
 //! Extended shortcut grammar. The serialized strings live in the same overrides
 //! as ordinary chords, so copying, resetting and importing never lose them.
 use super::{Action, KeyChord, Keymap};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shortcut {
@@ -175,9 +176,9 @@ impl Keymap {
                 .retain(|(a, s)| *a != action || *s != shortcut);
         } else if let Some(chord) = KeyChord::parse(text) {
             if self.lookup(chord) == Some(action) {
-                self.bindings.remove(&chord);
+                Arc::make_mut(&mut self.bindings).remove(&chord);
             }
-            if let Some(keys) = self.by_action.get_mut(&action) {
+            if let Some(keys) = Arc::make_mut(&mut self.by_action).get_mut(&action) {
                 keys.retain(|c| *c != chord);
             }
         }
