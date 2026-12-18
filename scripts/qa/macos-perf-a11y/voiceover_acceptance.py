@@ -279,8 +279,6 @@ def main():
     app = AXUIElementCreateApplication(ide.pid)
     vo = VoiceOver(run / "voiceover-phrases.jsonl")
     steps = report["steps"]
-    stop_prompts = threading.Event()
-    report["consent_prompts"] = []
     # Consent and Dictation dialogs must be provisioned outside acceptance.
     # Never click Allow/OK on unrelated system windows.
 
@@ -489,7 +487,6 @@ def main():
         steps.append({"step": f"aborted: {error!r}", "pass": False, "log_tail": tail})
         log("ABORT", repr(error), tail)
     finally:
-        stop_prompts.set()
         vo.stop()
         if ide.poll() is None:
             try:
