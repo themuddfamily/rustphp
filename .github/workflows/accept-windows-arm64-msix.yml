@@ -23,6 +23,12 @@ jobs:
           toolchain: 1.99.1
           targets: aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
+      - name: Install packaging tools
+        shell: pwsh
+        run: |
+          choco install innosetup --version=6.6.1 -y --no-progress
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
       - name: Build and test-sign the native Arm64 package
         shell: pwsh
         run: |
@@ -31,6 +37,11 @@ jobs:
           }
           packaging/windows/build-msix.ps1 -Target $env:TARGET -TestSign
           Copy-Item qa/windows/run-msix-acceptance.ps1 target/msix/
+          packaging/windows/build.ps1 -Target $env:TARGET -NoBuild
+          packaging/windows/build-msi.ps1 -Target $env:TARGET -NoBuild
+      - name: Portable GUI and native MSI and Inno install checks
+        shell: pwsh
+        run: scripts/qa/windows-pack/Test-Arm64Packages.ps1 -Pack target/windows -Out results/arm64
       - name: Install, check package identity and CLI, then remove
         shell: powershell
         run: |
@@ -40,5 +51,7 @@ jobs:
         if: always()
         with:
           name: arm64-msix-acceptance
-          path: target/msix/msix-acceptance-*
+          path: |
+            target/msix/msix-acceptance-*
+            results/arm64
           if-no-files-found: error
