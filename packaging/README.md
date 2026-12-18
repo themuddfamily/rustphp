@@ -335,8 +335,8 @@ The manual [Windows Arm64 package check](../.github/workflows/accept-windows-arm
 builds a test-signed package on Windows on Arm, checks the executable and manifest
 architecture, installs it, checks its alias and Store update policy, then removes it.
 The expanded workflow also checks portable GUI startup with WARP and installs,
-launches and removes the MSI and Inno packages. Only the MSIX checks have a
-recorded Arm64 pass so far.
+launches and removes the MSI and Inno packages. [All four formats passed](https://github.com/themuddfamily/rustphp/actions/runs/50316762850)
+on Windows on Arm on December 18, 2026.
 
 **Published on the [Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6).**
 The free listing was verified on 2026-12-18. The owner submitted package

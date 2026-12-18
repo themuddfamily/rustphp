@@ -106,7 +106,8 @@ The [standalone signing procedure](packaging/README.md#sign-standalone-windows-p
 uses an installed Authenticode certificate and a timestamp service. The
 [Arm64 workflow](.github/workflows/accept-windows-arm64-msix.yml) now covers
 portable GUI startup, MSI and Inno installation and removal as well as MSIX.
-The expanded checks still need a native run.
+[All four formats passed on Windows on Arm](https://github.com/themuddfamily/rustphp/actions/runs/50316762850)
+on December 18, 2026. That run used a test certificate for MSIX.
 
 ## Check the build
 
