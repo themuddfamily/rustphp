@@ -221,40 +221,6 @@ class VoiceOver:
         subprocess.run(["pkill", "-x", "VoiceOver"], capture_output=True)
 
 
-ALLOW_PROMPT = """
-tell application "System Events"
-    set clicked to 0
-    repeat with host in {"UserNotificationCenter", "CoreServicesUIAgent"}
-        if exists process host then
-            tell process host
-                repeat with w in windows
-                    if exists button "Allow" of w then
-                        click button "Allow" of w
-                        set clicked to clicked + 1
-                    else if exists button "OK" of w then
-                        click button "OK" of w
-                        set clicked to clicked + 1
-                    end if
-                end repeat
-            end tell
-        end if
-    end repeat
-    return clicked
-end tell
-"""
-
-
-def allow_prompts(stop, clicks):
-    """Automation-consent prompts ("… wants access to control VoiceOver") take
-    the keyboard focus on a fresh runner: answer them."""
-    while not stop.is_set():
-        code, out, _ = osa(ALLOW_PROMPT, 15)
-        if code == 0 and out.isdigit() and int(out):
-            clicks.append({"t": time.time(), "clicked": int(out)})
-            log("answered a consent prompt")
-        stop.wait(1.5)
-
-
 def require_ide_focus(app):
     # Dictation setup can take focus mid-probe. Never continue the sequence
     # into a system dialog or interpret its speech as editor output.
@@ -315,7 +281,8 @@ def main():
     steps = report["steps"]
     stop_prompts = threading.Event()
     report["consent_prompts"] = []
-    threading.Thread(target=allow_prompts, args=(stop_prompts, report["consent_prompts"]), daemon=True).start()
+    # Consent and Dictation dialogs must be provisioned outside acceptance.
+    # Never click Allow/OK on unrelated system windows.
 
     def check(label, ok, **info):
         report["checks"].append({"check": label, "pass": bool(ok), **info})
@@ -405,7 +372,7 @@ def main():
             log("VoiceOver scripted:", started, vo.error or "")
             if started:
                 # The first scripted queries raise the consent prompt (answered
-                # by allow_prompts); give it time before the keyboard is used.
+                # outside acceptance); give it time before the keyboard is used.
                 time.sleep(10)
                 activate()
                 time.sleep(3)
@@ -419,10 +386,11 @@ def main():
             check("native probes have scripted VoiceOver", vo.running)
             native = focused(app)
             check("native editor is an AXTextArea", native and native["role"] == "AXTextArea", focus=native)
-            # VoiceOver must interact with the text area; focusing it alone on
-            # hosted runners did not enable native character/caret speech.
-            step("VoiceOver interacts with native editor", ["ctrl+opt+shift+down"],
-                 expect=[r"text|edit"], expect_focus=[r"source editor"])
+            # Native text areas participate in automatic VoiceOver interaction.
+            # A synthesized VO+Shift+Down chord triggered Dictation setup on
+            # hosted Macs. Probe actual text speech directly instead; failures
+            # remain failures rather than accepting a setup dialog.
+            require_ide_focus(app)
             step("native caret: next line read", ["cmd+home", "down"], expect=[r"function greet"])
 
             def selected_range():
@@ -453,7 +421,7 @@ def main():
                   and before[1] == after[1] == 0 and after[0] == before[0] + 1,
                   before=before, after=after)
             step("native typing: remove probe", ["delete"], expect=[])
-            step("VoiceOver stops interacting with native editor", ["ctrl+opt+shift+up"], expect=[])
+            require_ide_focus(app)
         else:
             step("caret: next line read", ["cmd+home", "down"], expect=[r"line 2.*function greet"])
             step("caret: previous line read", ["up"], expect=[r"line 1.*php"])
