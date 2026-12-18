@@ -14,7 +14,12 @@ def validate(directory, version):
     expected = {f'rustphp-{version}-linux-{arch}.tar.gz' for arch in ('x86_64', 'aarch64')}
     expected |= {f'rustphp-{version}-windows-{arch}-setup.exe' for arch in ('x86_64', 'arm64')}
     expected.add(f'RustPHP-{version}-universal.dmg')
-    files = {p.name: p for p in directory.iterdir() if p.is_file()}
+    files = {}
+    for path in directory.iterdir():
+        if path.is_symlink() or not path.is_file():
+            errors.append(f'expected a regular file: {path.name}')
+        else:
+            files[path.name] = path
     errors.extend(f'missing updater asset: {name}' for name in sorted(expected - files.keys()))
     index = files.get('SHA256SUMS')
     entries = {}

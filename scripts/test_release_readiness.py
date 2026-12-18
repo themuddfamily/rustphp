@@ -24,6 +24,8 @@ class ReadinessTests(unittest.TestCase):
             original = ''.join(f'{checksum}  {name}\n' for name in names)
             index.write_text(original)
             self.assertEqual(module.validate(root, '0.1.0'), [])
+            (root / 'nested').mkdir()
+            self.assertIn('expected a regular file: nested', module.validate(root, '0.1.0'))
             (root / names[0]).write_bytes(b'changed')
             self.assertTrue(any('mismatched' in e for e in module.validate(root, '0.1.0')))
             (root / names[1]).unlink()

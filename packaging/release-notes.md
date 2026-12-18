@@ -12,22 +12,20 @@ section above it (see the [release checklist](README.md#release-checklist)).
 
 ## [Unreleased]
 
-### Added
+### Highlights
 
-- **Help › Check for Updates…** looks for a newer release on GitHub and shows its release
-  notes, with **Download**, **Ignore This Update** and **Remind Me Later**.
-- **Settings › Appearance & Behavior › System Settings › Updates**: check for updates on
-  startup (at most once a day) on the *Stable Releases* or *Early Access Program* channel,
-  the time of the last check, and the repository that releases come from.
-- **Help › What's New in RustPHP** shows the changes of the running version; it opens by
-  itself once after RustPHP is updated.
-- Linux packages: `.rpm`, a Flatpak manifest, a Snap (classic confinement) and AppStream
-  metadata for software centers; packages for 64-bit Arm (aarch64). *Open With* in file
-  managers offers RustPHP for Python files and Jupyter notebooks.
-- Windows: builds for Windows on Arm (arm64). The installer can associate `.py`, `.pyw`,
-  `.pyi` and `.ipynb` files with RustPHP, add *Edit with RustPHP* and *Open Folder as RustPHP
-  Project* to the Explorer context menu and add RustPHP to `PATH`; the uninstaller removes
-  all of it again.
-- macOS: one universal app for Apple silicon and Intel Macs. Finder's *Open With* lists
-  RustPHP for `.py`, `.pyi` and `.ipynb` files, and the app bundle contains a `rustphp`
-  command-line launcher.
+- Navigate PHP code, inspect types and use Quick Documentation with bundled runtime
+  signatures, version information and extension overloads.
+- Work with Composer projects, Laravel, Symfony, Blade and Twig. Run PHPUnit and
+  Pest tests and debug PHP with Xdebug.
+- Use the integrated terminal, Git tools and database browser. Install PHP and
+  Composer separately or configure a remote interpreter.
+
+### Installation and updates
+
+- [Install RustPHP from the Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6)
+  for Store-managed Windows updates. Standalone installations use GitHub Releases.
+- Windows installers offer PHP, PHTML and Twig file associations and Explorer context
+  menus. Use `--software-rendering` to start the IDE with Direct3D 12 WARP.
+- The universal macOS build supports Intel and Apple silicon. Linux tarballs require
+  the unixODBC runtime library.
