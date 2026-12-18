@@ -102,6 +102,12 @@ Store packages. The [release workflow](.github/workflows/release.yml) describes
 those builds. Its jobs are disabled and tags do not publish a release.
 Use the MinGW script above for a local x64 ZIP.
 
+The [standalone signing procedure](packaging/README.md#sign-standalone-windows-packages)
+uses an installed Authenticode certificate and a timestamp service. The
+[Arm64 workflow](.github/workflows/accept-windows-arm64-msix.yml) now covers
+portable GUI startup, MSI and Inno installation and removal as well as MSIX.
+The expanded checks still need a native run.
+
 ## Check the build
 
 These checks run entirely inside WSL:

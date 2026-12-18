@@ -182,6 +182,28 @@ holds `rustphp.exe`, a `README.txt` and `rustphp-portable.cmd`. That launcher po
 `%LOCALAPPDATA%\Programs`, or `PATH`), it compiles `rustphp.iss` into
 `target\windows\rustphp-<version>-windows-<arch>-setup.exe`.
 
+### Sign standalone Windows packages
+
+On Windows, install the Windows SDK with `signtool.exe` on PATH, Inno Setup and
+WiX with its UI extension. Use a trusted code-signing certificate with an accessible
+private key in `CurrentUser\My`. Supply the certificate thumbprint and the issuer's
+RFC 3161 service URL. Use an unused output directory for each target.
+
+```powershell
+.\packaging\windows\build-signed.ps1 -Target x86_64-pc-windows-msvc `
+  -Thumbprint $env:RUSTPHP_SIGNER_THUMBPRINT -TimestampUrl $env:RUSTPHP_TIMESTAMP_URL `
+  -OutDir .\target\signed-x64
+```
+
+For Arm64 use `aarch64-pc-windows-msvc` and a separate directory. The script signs
+a staged copy of the release executable before packaging. It signs the setup EXE
+and MSI, checks the signer and timestamp, and compares the portable ZIP's executable
+with the signed copy. It leaves the Cargo binary unchanged. Use `-NoBuild` only
+with a verified release build of the intended commit. Test the resulting packages
+on Windows before generating release checksums. Store MSIX signing is separate.
+
+### Inno Setup
+
 The installer (`rustphp.iss`):
 
 - installs per user into `%LOCALAPPDATA%\Programs\RustPHP` without administrator rights. An
@@ -309,10 +331,12 @@ whose subject is exactly the manifest `Publisher`, sign a `*-test-signed.msix` c
 store) before `Add-AppxPackage`; `qa/windows/run-msix-acceptance.ps1` does this and removes
 it again.
 
-The manual [Windows Arm64 MSIX check](../.github/workflows/accept-windows-arm64-msix.yml)
+The manual [Windows Arm64 package check](../.github/workflows/accept-windows-arm64-msix.yml)
 builds a test-signed package on Windows on Arm, checks the executable and manifest
 architecture, installs it, checks its alias and Store update policy, then removes it.
-GUI startup and other installer formats still need separate Arm64 acceptance.
+The expanded workflow also checks portable GUI startup with WARP and installs,
+launches and removes the MSI and Inno packages. Only the MSIX checks have a
+recorded Arm64 pass so far.
 
 **Published on the [Microsoft Store](https://apps.microsoft.com/detail/9n1dzvsm34k6).**
 The free listing was verified on 2026-12-18. The owner submitted package
@@ -453,21 +477,21 @@ files in this folder.
 
 ## Release checklist
 
-1. Bump `version` in the root `Cargo.toml`. Run `cargo clippy --workspace --all-targets`,
-   `cargo test --workspace` and the headless smoke test (`scripts/smoke.sh`).
-2. Tag `vX.Y.Z`. `.github/workflows/release.yml` is a manual (`workflow_dispatch`) recipe
-   whose jobs are disabled (`if: ${{ false }}`) until a release operator enables them; it
-   builds the Linux archives and packages, the Windows installers and the macOS disk image and
-   writes their `SHA256SUMS`. The updater needs `SHA256SUMS` attached to the release.
-   Its `msix-bundle` job produces the unsigned `.msixbundle` for the Store submission
-   (see *MSIX (Microsoft Store)*), which is not attached to the GitHub release.
-3. Write the release notes from `packaging/release-notes-template.md` into `packaging/release-notes.md`
-   (`scripts/release-notes.sh X.Y.Z` prints the section for the GitHub release body) and add a
-   `<release>` entry to `linux/dev.rustphp.RustPHP.metainfo.xml`.
-4. Build the packages on each platform with the scripts above and upload them, for example
-   `gh release upload vX.Y.Z target/appimage/*.AppImage target/debian/*.deb`.
-5. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup
-   `.exe` in a Windows VM. On macOS, mount the `.dmg` and run `spctl -a -vv RustPHP.app`.
+For the first standalone release use the [0.1.0 draft](releases/v0.1.0-draft.md).
+The manual `.github/workflows/release.yml` jobs remain disabled.
+
+1. Confirm the workspace version, run strict Clippy, workspace tests and
+   `scripts/smoke.sh`, and review platform acceptance on the intended commit.
+2. Finalize `packaging/release-notes.md` and the AppStream entry in
+   `linux/dev.rustphp.RustPHP.metainfo.xml`. Preview with `scripts/release-notes.sh X.Y.Z`.
+3. Build and sign the packages. Inspect the Debian package contents, test Windows
+   installation in a VM and assess the mounted macOS app with `spctl -a -vv RustPHP.app`.
+4. Collect only standalone assets in a flat directory. Keep the Store bundle separate.
+   Run the checksum and readiness commands in the draft. The gate requires both
+   Linux tarballs, both Windows setup executables and the universal DMG. It also
+   checks the hashes of every additional asset.
+5. Once approved, tag the verified commit and publish the assets with the combined
+   `SHA256SUMS` file. Check release discovery and updater selection.
 
 ## Bundled resource notices
 
