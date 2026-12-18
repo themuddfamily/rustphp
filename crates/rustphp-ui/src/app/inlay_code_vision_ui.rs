@@ -500,6 +500,9 @@ impl IdeApp {
             runtime.cancel();
             return;
         };
+        if self.php_editor.edit_pending {
+            return;
+        }
         let index_tab = index;
         let mut editors: Vec<_> = self
             .tabs

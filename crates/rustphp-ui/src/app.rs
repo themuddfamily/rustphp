@@ -14259,6 +14259,12 @@ impl eframe::App for IdeApp {
         self.py_console.configure_output(&self.settings.run_console);
         self.sync_editor_preferences();
         crate::performance_trace::phase("panels_poll");
+        // Do not prepare PHP decorations for a snapshot about to be edited.
+        // A follow-up frame also covers input consumed by another widget.
+        ctx.input(|input| self.php_editor.note_input(&input.events));
+        if self.php_editor.edit_pending && self.active.is_some_and(|i| self.php_tab(i)) {
+            ctx.request_repaint();
+        }
         self.sync_analysis(now);
         crate::performance_trace::phase("sync_analysis");
         // Existing annotation lifecycle owns parsing; lenses only capture a

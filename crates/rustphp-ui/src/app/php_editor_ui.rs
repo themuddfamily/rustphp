@@ -88,6 +88,8 @@ type HintsJob = (
 
 #[derive(Default)]
 pub(super) struct PhpEditorUi {
+    /// Text input has arrived but the editor has not applied it yet.
+    pub(super) edit_pending: bool,
     /// `(document, version)` the inlay hints were computed for.
     hints_for: Option<(rustphp_text::DocumentId, u64, u64)>,
     /// Inlay hints being computed off the UI thread for that key.
@@ -111,6 +113,15 @@ pub(super) struct PhpEditorUi {
 }
 
 impl PhpEditorUi {
+    pub(super) fn note_input(&mut self, events: &[egui::Event]) {
+        self.edit_pending = events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+            )
+        });
+    }
+
     /// Inlay hints are being computed off the UI thread.
     #[cfg(test)]
     pub(super) fn hints_busy(&self) -> bool {
@@ -127,7 +138,7 @@ fn indent_unit(options: &EditOptions) -> String {
 }
 
 impl IdeApp {
-    fn php_tab(&self, i: usize) -> bool {
+    pub(super) fn php_tab(&self, i: usize) -> bool {
         self.tabs
             .get(i)
             .is_some_and(|t| t.state.language == Language::Php && !t.state.is_large_file())
@@ -235,6 +246,7 @@ impl IdeApp {
             }
         }
         if native
+            && !self.php_editor.edit_pending
             && self.php_editor.hints_for != Some(key)
             && self.php_editor.hints_job.is_none()
             // A completion being computed has the CPU first.
@@ -1198,6 +1210,27 @@ fn php_writes_at(text: &str, range: TextRange) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_input_defers_hint_preparation_until_the_next_quiet_frame() {
+        let (mut app, _dir, _) = php_app("<?php strlen('hello');");
+        let i = app.active.unwrap();
+        app.last_edit_time = -10.0;
+        app.settings.editor.inlay_parameter_hints = true;
+        for event in [
+            egui::Event::Text("x".into()),
+            egui::Event::Paste("y".into()),
+            egui::Event::Cut,
+        ] {
+            app.php_editor.note_input(&[event]);
+            app.php_editor_tick(i, 100.0);
+            assert!(app.php_editor.hints_for.is_none());
+            assert!(!app.php_editor.hints_busy());
+        }
+        app.php_editor.note_input(&[]);
+        app.php_editor_tick(i, 101.0);
+        assert!(app.php_editor.hints_for.is_some());
+    }
 
     #[test]
     fn php_caret_highlights_in_file_usages_with_write_access() {
