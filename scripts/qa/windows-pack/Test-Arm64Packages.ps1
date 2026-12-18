@@ -22,8 +22,8 @@ function ArmExe($path) {
             throw "Not a native Arm64 PE: $path"
         }
     } finally { $reader.Dispose() }
-    & $path --version
-    if ($LASTEXITCODE -ne 0) { throw "CLI failed: $path" }
+    $version = & $path --headless --version | Out-String
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch 'RustPHP') { throw "CLI failed: $path" }
 }
 function Run($exe, $arguments) {
     $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
@@ -36,8 +36,8 @@ ArmExe (Join-Path $portable 'rustphp.exe')
 & "$PSScriptRoot/Test-SoftwareRenderer.ps1" -Exe (Join-Path $portable 'rustphp.exe') -Out (Join-Path $Out 'gui')
 $msi = Single '*-arm64.msi'
 $msiDir = Join-Path $Out 'msi-installed'
+Run msiexec.exe @('/i', "`"$msi`"", '/qn', '/norestart', "INSTALLFOLDER=`"$msiDir`"", '/l*v', "`"$Out/msi-install.log`"")
 try {
-    Run msiexec.exe @('/i', "`"$msi`"", '/qn', '/norestart', "INSTALLFOLDER=`"$msiDir`"", '/l*v', "`"$Out/msi-install.log`"")
     ArmExe (Join-Path $msiDir 'rustphp.exe')
     if ((Get-Content (Join-Path $msiDir 'rustphp-install.kind') -Raw).Trim() -ne 'msi') { throw 'Wrong MSI marker' }
 } finally { Run msiexec.exe @('/x', "`"$msi`"", '/qn', '/norestart') }

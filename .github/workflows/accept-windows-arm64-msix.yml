@@ -26,7 +26,9 @@ jobs:
       - name: Install packaging tools
         shell: pwsh
         run: |
-          choco install innosetup --version=6.6.1 -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; if ($LASTEXITCODE) { throw "Inno Setup install failed" } }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.UI.wixext/5.0.2
       - name: Build and test-sign the native Arm64 package
@@ -53,5 +55,7 @@ jobs:
           name: arm64-msix-acceptance
           path: |
             target/msix/msix-acceptance-*
-            results/arm64
+            results/arm64/gui
+            results/arm64/summary.txt
+            results/arm64/msi-install.log
           if-no-files-found: error
